@@ -1,8 +1,7 @@
-# BOT LIST DSE v8 - SUKSES = MANUAL (admin klik tombol), sisanya OTOMATIS
-# MANUAL: pesan PENGERJAAN SUKSES cuma keluar kalau admin klik tombol / ketik /sukses - TIDAK PERNAH otomatis
-# OTOMATIS: sapa pendatang, proses list, LIST DITERIMA, HARAP BERSABAR, ORDERAN DIPROSES
+# BOT LIST DSE v10 - Teks berjalan CEPAT + anti nyangkut (retry kalau kena limit Telegram)
+# SUKSES = MANUAL (admin klik tombol), sisanya OTOMATIS
 # Provider: ISAT - XL - AXIS - SF (TSEL tidak dilayani)
-import os, re, csv, json, asyncio
+import os, re, csv, json, asyncio, time
 from datetime import datetime, timezone, timedelta
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton, BotCommand, MenuButtonCommands
 from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
@@ -12,6 +11,8 @@ NL = chr(10)
 DIV = '━━━━━━━━━━━━━━━━'
 FILE_LIST = 'lists.csv'
 FILE_SAPA = 'disapa.json'
+LAST_SUKSES = {}
+COOLDOWN_SUKSES = 5
 
 # Format list: NOMOR SPASI 4 ICCID TERAKHIR - nomor boleh disensor pake * kayak 0857******* 6479
 POLA_LIST = re.compile(r'^08[0-9*]{7,11}\s+\d{4}$')
@@ -63,6 +64,15 @@ KEYBOARD = ReplyKeyboardMarkup([[KeyboardButton(TOMBOL_TEKS)]], resize_keyboard=
 # Tombol inline di balasan LIST DITERIMA (MANUAL, khusus admin)
 TOMBOL_SUKSES = InlineKeyboardMarkup([[InlineKeyboardButton(TOMBOL_TEKS + ' - KIRIM', callback_data='sukses_bayar')]])
 
+def kena_cooldown(user_id):
+    # Anti spam: tombol sukses ditekan berkali-kali dalam 5 detik cuma dikirim 1x
+    sekarang = time.time()
+    terakhir = LAST_SUKSES.get(user_id, 0)
+    if sekarang - terakhir < COOLDOWN_SUKSES:
+        return True
+    LAST_SUKSES[user_id] = sekarang
+    return False
+
 async def cek_admin(context, chat, user_id):
     # Cek admin grup - di chat pribadi selalu boleh, di grup cuma admin/creator yang boleh kirim SUKSES
     if chat.type in ('group', 'supergroup'):
@@ -87,8 +97,11 @@ async def pasang_menu_garis_tiga(app):
     except Exception:
         pass
 
-async def kirim_mengetik(msg, teks, per_huruf=8, jeda=0.12, reply_markup=None):
-    # Efek ketikan berjalan: kirim dulu, lalu edit pesannya nambah huruf demi huruf
+async def kirim_mengetik(msg, teks, per_huruf=30, jeda=0.25, reply_markup=None):
+    # Efek ketikan berjalan CEPAT:
+    # - 30 huruf sekali edit + jeda 0,25 detik -> pesan sukses kelar ~1 detik, keliatan ngebut
+    # - kalau Telegram bilang 'kebanyakan edit, tunggu dulu', bot nurut nunggu terus LANJUTIN (gak berhenti)
+    # - kalau edit gagal total, langsung kirim teks LENGKAP (pesan gak nyangkut di tengah kayak 'MOHON DI')
     try:
         await msg.chat.send_action('typing')
     except Exception:
@@ -98,7 +111,24 @@ async def kirim_mengetik(msg, teks, per_huruf=8, jeda=0.12, reply_markup=None):
         await asyncio.sleep(jeda)
         try:
             await kirim.edit_text(teks[:i + per_huruf], reply_markup=reply_markup)
-        except Exception:
+        except Exception as e:
+            tunggu = getattr(e, 'retry_after', None)
+            if tunggu:
+                await asyncio.sleep(float(tunggu) + 0.1)
+                try:
+                    await kirim.edit_text(teks[:i + per_huruf], reply_markup=reply_markup)
+                    continue
+                except Exception:
+                    pass
+            # Edit gagal total -> kirim ulang teks lengkap, jangan biarkan nyangkut
+            try:
+                await kirim.edit_text(teks, reply_markup=reply_markup)
+            except Exception:
+                try:
+                    await kirim.delete()
+                except Exception:
+                    pass
+                await msg.reply_text(teks, reply_markup=reply_markup)
             break
     return kirim
 
@@ -155,6 +185,9 @@ async def sukses_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await cek_admin(context, msg.chat, msg.from_user.id):
         await msg.reply_text('Perintah ini khusus admin 🙏')
         return
+    if kena_cooldown(msg.from_user.id):
+        await msg.reply_text('Pesan sukses udah dikirim, tunggu bentar ⏳')
+        return
     await kirim_mengetik(msg, PESAN_SUKSES, reply_markup=KEYBOARD)
 
 async def sukses_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -162,6 +195,9 @@ async def sukses_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     if not await cek_admin(context, q.message.chat, q.from_user.id):
         await q.answer('Tombol ini khusus admin 🙏', show_alert=True)
+        return
+    if kena_cooldown(q.from_user.id):
+        await q.answer('Udah dikirim, tunggu bentar ⏳')
         return
     await q.answer('Pesan sukses dikirim ✅')
     await kirim_mengetik(q.message, PESAN_SUKSES, reply_markup=KEYBOARD)
@@ -177,6 +213,9 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if teks == TOMBOL_TEKS or teks.startswith('✅'):
         if not await cek_admin(context, msg.chat, user.id):
             await msg.reply_text('Tombol ini khusus admin 🙏')
+            return
+        if kena_cooldown(user.id):
+            await msg.reply_text('Pesan sukses udah dikirim, tunggu bentar ⏳')
             return
         await kirim_mengetik(msg, PESAN_SUKSES, reply_markup=KEYBOARD)
         return
