@@ -1,9 +1,10 @@
-# BOT LIST DSE v4 - Judul BESAR TEBAL + efek ketikan berjalan + sapa otomatis pendatang
+# BOT LIST DSE v5 - 1 tombol klik PENGERJAAN SUKSES + judul BESAR TEBAL + ketikan berjalan
+# Tombolnya khusus admin (bukan anggota) - sekali klik kirim pesan sukses tebal miring
 # Provider: ISAT - XL - AXIS - SF (TSEL tidak dilayani)
 import os, re, csv, json, asyncio
 from datetime import datetime, timezone, timedelta
-from telegram import Update
-from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, filters
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
 
 TOKEN = os.getenv('TOKEN_LIST') or os.getenv('TOKEN') or ''
 NL = chr(10)
@@ -23,7 +24,7 @@ PROVIDER = {
 }
 
 def tebal(s):
-    # Ubah huruf biasa jadi huruf BESAR TEBAL (bold) biar judul nongol di Telegram
+    # Huruf BESAR TEBAL (bold) biar judul nongol di Telegram
     out = []
     for c in s:
         if 'A' <= c <= 'Z':
@@ -36,19 +37,37 @@ def tebal(s):
             out.append(c)
     return ''.join(out)
 
+def tebal_miring(s):
+    # Huruf BESAR TEBAL MIRING SEDIKIT (bold italic) buat pesan sukses
+    out = []
+    for c in s:
+        if 'A' <= c <= 'Z':
+            out.append(chr(0x1D63C + ord(c) - 65))
+        elif 'a' <= c <= 'z':
+            out.append(chr(0x1D656 + ord(c) - 97))
+        elif '0' <= c <= '9':
+            out.append(chr(0x1D7CE + ord(c) - 48))
+        else:
+            out.append(c)
+    return ''.join(out)
+
 SAPAAAN = tebal('TERIMA KASIH TELAH MENGHUBUNGI BOT LIST DSE') + NL + NL + tebal('SILAHKAN MASUKKAN LIST ANDA SESUAI FORMAT') + NL + NL + 'FORMAT:' + NL + 'NOMOR SPASI 4 ICCID TERAKHIR' + NL + 'Contoh: 0857******* 6479' + NL + NL + 'Provider: ISAT - XL - AXIS - SF' + NL + '(TSEL tidak dilayani)'
 
-async def kirim_mengetik(msg, teks, per_huruf=8, jeda=0.12):
+PESAN_SUKSES = tebal_miring('MOHON DIPERIKSA KEMBALI') + NL + tebal_miring('PENGERJAAN SUKSES') + ' ✅' + NL + tebal_miring('SEGERA LAKUKAN PEMBAYARAN') + NL + tebal_miring('KIRIM BUKTI TRANSFER KE GRUB BIOMETRIK DSE') + NL + NL + tebal_miring('TERIMA KASIH') + ' 🙏'
+
+TOMBOL_SUKSES = InlineKeyboardMarkup([[InlineKeyboardButton('✅ PENGERJAAN SUKSES - KIRIM', callback_data='sukses_bayar')]])
+
+async def kirim_mengetik(msg, teks, per_huruf=8, jeda=0.12, reply_markup=None):
     # Efek ketikan berjalan: kirim dulu, lalu edit pesannya nambah huruf demi huruf
     try:
         await msg.chat.send_action('typing')
     except Exception:
         pass
-    kirim = await msg.reply_text(teks[:per_huruf])
+    kirim = await msg.reply_text(teks[:per_huruf], reply_markup=reply_markup)
     for i in range(per_huruf, len(teks), per_huruf):
         await asyncio.sleep(jeda)
         try:
-            await kirim.edit_text(teks[:i + per_huruf])
+            await kirim.edit_text(teks[:i + per_huruf], reply_markup=reply_markup)
         except Exception:
             break
     return kirim
@@ -95,6 +114,25 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tandai_disapa(update.message.from_user.id)
     await kirim_mengetik(update.message, SAPAAAN)
 
+async def sukses_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # /sukses - kirim pesan sukses langsung tanpa tombol
+    await kirim_mengetik(update.message, PESAN_SUKSES)
+
+async def sukses_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # 1 tombol klik: PENGERJAAN SUKSES - khusus admin, bukan anggota
+    q = update.callback_query
+    chat = q.message.chat
+    if chat.type in ('group', 'supergroup'):
+        try:
+            m = await context.bot.get_chat_member(chat.id, q.from_user.id)
+            if m.status not in ('administrator', 'creator'):
+                await q.answer('Tombol ini khusus admin 🙏', show_alert=True)
+                return
+        except Exception:
+            pass
+    await q.answer('Pesan sukses dikirim ✅')
+    await kirim_mengetik(q.message, PESAN_SUKSES)
+
 async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
     teks = (msg.text or '').strip()
@@ -133,6 +171,7 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not ok and not salah and not tsel:
         return
     balasan = []
+    tombol = None
     if ok:
         hitung = {}
         for _, _, p in ok:
@@ -141,6 +180,7 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
         balasan.append(tebal('LIST DITERIMA') + f' - {len(ok)} PCS ({ringkas})')
         balasan.append(tebal('HARAP BERSABAR'))
         balasan.append(tebal('ORDERAN ANDA DIPROSES'))
+        tombol = TOMBOL_SUKSES
     if tsel:
         balasan.append('TSEL TIDAK DILAYANI:')
         balasan.extend(tsel[:10])
@@ -149,7 +189,7 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
         balasan.extend(salah[:10])
         balasan.append('Format: NOMOR SPASI 4 ICCID TERAKHIR')
         balasan.append('Contoh: 0857******* 6479')
-    await kirim_mengetik(msg, NL.join(balasan))
+    await kirim_mengetik(msg, NL.join(balasan), reply_markup=tombol)
 
 async def bot_masuk_grup(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
@@ -168,6 +208,8 @@ def main():
     app.add_handler(CommandHandler('start', start_cmd))
     app.add_handler(CommandHandler('format', start_cmd))
     app.add_handler(CommandHandler('help', start_cmd))
+    app.add_handler(CommandHandler('sukses', sukses_cmd))
+    app.add_handler(CallbackQueryHandler(sukses_callback, pattern='^sukses_bayar$'))
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, bot_masuk_grup))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, terima_list))
     app.run_polling()
