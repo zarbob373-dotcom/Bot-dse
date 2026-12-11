@@ -1,23 +1,57 @@
-# BOT LIST ANGGOTA v1 - TANPA TSEL - KHUSUS MENGERJAKAN LIST ANGGOTA - TOKEN BEDA DARI BOT UTAMA - JANGAN PAKE TOKEN BOT MENU
-import os, re, csv
+# BOT LIST DSE v4 - Judul BESAR TEBAL + efek ketikan berjalan + sapa otomatis pendatang
+# Provider: ISAT - XL - AXIS - SF (TSEL tidak dilayani)
+import os, re, csv, json, asyncio
 from datetime import datetime, timezone, timedelta
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, ContextTypes, filters
 
-TOKEN = os.getenv("TOKEN_LIST") or os.getenv("TOKEN") or ""
+TOKEN = os.getenv('TOKEN_LIST') or os.getenv('TOKEN') or ''
 NL = chr(10)
-DIV = "━━━━━━━━━━━━━━━━"
-FILE_LIST = "lists.csv"
+DIV = '━━━━━━━━━━━━━━━━'
+FILE_LIST = 'lists.csv'
+FILE_SAPA = 'disapa.json'
 
 # Format list: NOMOR SPASI 4 ICCID TERAKHIR - nomor boleh disensor pake * kayak 0857******* 6479
-POLA_LIST = re.compile(r"^08[0-9*]{7,11}\s+\d{4}$")
+POLA_LIST = re.compile(r'^08[0-9*]{7,11}\s+\d{4}$')
 
 PROVIDER = {
-    "ISAT": {"0814", "0815", "0816", "0855", "0856", "0857", "0858"},
-    "XL": {"0817", "0818", "0819", "0859", "0877", "0878"},
-    "AXIS": {"0831", "0832", "0833", "0838"},
-    "SF": {"0881", "0882", "0887", "0888", "0889"},
+    'ISAT': {'0814', '0815', '0816', '0855', '0856', '0857', '0858'},
+    'XL': {'0817', '0818', '0819', '0859', '0877', '0878'},
+    'AXIS': {'0831', '0832', '0833', '0838'},
+    'TSEL': {'0811', '0812', '0813', '0821', '0822', '0823', '0851', '0852', '0853'},
+    'SF': {'0881', '0882', '0887', '0888', '0889'},
 }
+
+def tebal(s):
+    # Ubah huruf biasa jadi huruf BESAR TEBAL (bold) biar judul nongol di Telegram
+    out = []
+    for c in s:
+        if 'A' <= c <= 'Z':
+            out.append(chr(0x1D5A0 + ord(c) - 65))
+        elif 'a' <= c <= 'z':
+            out.append(chr(0x1D5CA + ord(c) - 97))
+        elif '0' <= c <= '9':
+            out.append(chr(0x1D7CE + ord(c) - 48))
+        else:
+            out.append(c)
+    return ''.join(out)
+
+SAPAAAN = tebal('TERIMA KASIH TELAH MENGHUBUNGI BOT LIST DSE') + NL + NL + tebal('SILAHKAN MASUKKAN LIST ANDA SESUAI FORMAT') + NL + NL + 'FORMAT:' + NL + 'NOMOR SPASI 4 ICCID TERAKHIR' + NL + 'Contoh: 0857******* 6479' + NL + NL + 'Provider: ISAT - XL - AXIS - SF' + NL + '(TSEL tidak dilayani)'
+
+async def kirim_mengetik(msg, teks, per_huruf=8, jeda=0.12):
+    # Efek ketikan berjalan: kirim dulu, lalu edit pesannya nambah huruf demi huruf
+    try:
+        await msg.chat.send_action('typing')
+    except Exception:
+        pass
+    kirim = await msg.reply_text(teks[:per_huruf])
+    for i in range(per_huruf, len(teks), per_huruf):
+        await asyncio.sleep(jeda)
+        try:
+            await kirim.edit_text(teks[:i + per_huruf])
+        except Exception:
+            break
+    return kirim
 
 def cek_provider(nomor):
     awalan = nomor[:4]
@@ -27,69 +61,116 @@ def cek_provider(nomor):
     return None
 
 def jam_wib():
-    return (datetime.now(timezone.utc) + timedelta(hours=7)).strftime("%Y-%m-%d %H:%M:%S")
+    return (datetime.now(timezone.utc) + timedelta(hours=7)).strftime('%Y-%m-%d %H:%M:%S')
 
 def simpan_list(user_id, username, nomor, iccid4, provider):
     baru = not os.path.exists(FILE_LIST)
-    with open(FILE_LIST, "a", newline="", encoding="utf-8") as f:
+    with open(FILE_LIST, 'a', newline='', encoding='utf-8') as f:
         w = csv.writer(f)
         if baru:
-            w.writerow(["waktu", "user_id", "username", "nomor", "iccid_4", "provider", "status"])
-        w.writerow([jam_wib(), user_id, username, nomor, iccid4, provider, "MENUNGGU PROSES"])
+            w.writerow(['waktu', 'user_id', 'username', 'nomor', 'iccid_4', 'provider', 'status'])
+        w.writerow([jam_wib(), user_id, username, nomor, iccid4, provider, 'MENUNGGU PROSES'])
 
-START_TEXT = "💎 BOT LIST ANGGOTA - BIOMETRIK DSE" + NL + "Kirim list kamu di sini, formatnya:" + NL + "" + NL + "NOMOR SPASI 4 ICCID TERAKHIR" + NL + "Contoh: 0857******* 6479" + NL + "" + NL + "Boleh kirim banyak list sekaligus," + NL + "satu list satu baris." + NL + "━━━━━━━━━━━━━━━━" + NL + "Order / tanya: @list_bio_dse_bot"
+def sudah_disapa(user_id):
+    try:
+        with open(FILE_SAPA, 'r') as f:
+            return str(user_id) in json.load(f)
+    except Exception:
+        return False
+
+def tandai_disapa(user_id):
+    try:
+        data = []
+        if os.path.exists(FILE_SAPA):
+            with open(FILE_SAPA, 'r') as f:
+                data = json.load(f)
+        if str(user_id) not in data:
+            data.append(str(user_id))
+        with open(FILE_SAPA, 'w') as f:
+            json.dump(data, f)
+    except Exception:
+        pass
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(START_TEXT)
+    tandai_disapa(update.message.from_user.id)
+    await kirim_mengetik(update.message, SAPAAAN)
 
 async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
-    teks = (msg.text or "").strip()
+    teks = (msg.text or '').strip()
     if not teks:
         return
     user = msg.from_user
-    username = ("@" + user.username) if user.username else (user.first_name or "-")
-    ok, salah = [], []
+    username = ('@' + user.username) if user.username else (user.first_name or '-')
+    # Sapa otomatis pendatang baru, baru proses listnya
+    if not sudah_disapa(user.id):
+        tandai_disapa(user.id)
+        await kirim_mengetik(msg, SAPAAAN)
+    # Tunjukin status 'sedang mengetik...' selagi proses list
+    try:
+        await msg.chat.send_action('typing')
+        await asyncio.sleep(1)
+    except Exception:
+        pass
+    ok, salah, tsel = [], [], []
     for baris in teks.splitlines():
         baris = baris.strip()
         if not baris:
             continue
         if not POLA_LIST.match(baris):
-            salah.append(baris + " - format salah")
+            salah.append(baris + ' - format salah')
             continue
         nomor, iccid4 = baris.split()
         provider = cek_provider(nomor)
         if not provider:
-            salah.append(baris + " - nomor tidak dikenal")
+            salah.append(baris + ' - nomor tidak dikenal')
+            continue
+        if provider == 'TSEL':
+            tsel.append(baris + ' - TSEL tidak dilayani')
             continue
         simpan_list(user.id, username, nomor, iccid4, provider)
         ok.append((nomor, iccid4, provider))
-    if not ok and not salah:
+    if not ok and not salah and not tsel:
         return
     balasan = []
     if ok:
         hitung = {}
         for _, _, p in ok:
             hitung[p] = hitung.get(p, 0) + 1
-        ringkas = ", ".join(f"{p} {j} PCS" for p, j in hitung.items())
-        balasan.append(f"LIST DITERIMA - {len(ok)} PCS ({ringkas})")
-        balasan.append("SEDANG DIPROSES MOHON TUNGGU")
+        ringkas = ', '.join(f'{p} {j} PCS' for p, j in hitung.items())
+        balasan.append(tebal('LIST DITERIMA') + f' - {len(ok)} PCS ({ringkas})')
+        balasan.append(tebal('HARAP BERSABAR'))
+        balasan.append(tebal('ORDERAN ANDA DIPROSES'))
+    if tsel:
+        balasan.append('TSEL TIDAK DILAYANI:')
+        balasan.extend(tsel[:10])
     if salah:
-        balasan.append("FORMAT SALAH:")
+        balasan.append('FORMAT SALAH:')
         balasan.extend(salah[:10])
-        balasan.append("Format: NOMOR SPASI 4 ICCID TERAKHIR")
-        balasan.append("Contoh: 0857******* 6479")
-    await msg.reply_text(NL.join(balasan))
+        balasan.append('Format: NOMOR SPASI 4 ICCID TERAKHIR')
+        balasan.append('Contoh: 0857******* 6479')
+    await kirim_mengetik(msg, NL.join(balasan))
+
+async def bot_masuk_grup(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.message
+    if not msg or not msg.new_chat_members:
+        return
+    me = await context.bot.get_me()
+    for m in msg.new_chat_members:
+        if m.id == me.id:
+            await kirim_mengetik(msg, SAPAAAN)
+            return
 
 def main():
     if not TOKEN:
-        raise SystemExit("TOKEN_LIST kosong di Railway Variables - isi pake token bot baru dari @BotFather")
+        raise SystemExit('TOKEN_LIST kosong di Railway Variables - isi pake token bot baru dari @BotFather')
     app = Application.builder().token(TOKEN).build()
-    app.add_handler(CommandHandler("start", start_cmd))
-    app.add_handler(CommandHandler("help", start_cmd))
-    # Semua chat teks dianggap list - bot ini cuma ngerjain list anggota
+    app.add_handler(CommandHandler('start', start_cmd))
+    app.add_handler(CommandHandler('format', start_cmd))
+    app.add_handler(CommandHandler('help', start_cmd))
+    app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS, bot_masuk_grup))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, terima_list))
     app.run_polling()
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()
