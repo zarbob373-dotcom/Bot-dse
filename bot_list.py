@@ -1,9 +1,10 @@
-# BOT LIST DSE v5 - 1 tombol klik PENGERJAAN SUKSES + judul BESAR TEBAL + ketikan berjalan
-# Tombolnya khusus admin (bukan anggota) - sekali klik kirim pesan sukses tebal miring
+# BOT LIST DSE v8 - SUKSES = MANUAL (admin klik tombol), sisanya OTOMATIS
+# MANUAL: pesan PENGERJAAN SUKSES cuma keluar kalau admin klik tombol / ketik /sukses - TIDAK PERNAH otomatis
+# OTOMATIS: sapa pendatang, proses list, LIST DITERIMA, HARAP BERSABAR, ORDERAN DIPROSES
 # Provider: ISAT - XL - AXIS - SF (TSEL tidak dilayani)
 import os, re, csv, json, asyncio
 from datetime import datetime, timezone, timedelta
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton, BotCommand, MenuButtonCommands
 from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
 
 TOKEN = os.getenv('TOKEN_LIST') or os.getenv('TOKEN') or ''
@@ -14,6 +15,7 @@ FILE_SAPA = 'disapa.json'
 
 # Format list: NOMOR SPASI 4 ICCID TERAKHIR - nomor boleh disensor pake * kayak 0857******* 6479
 POLA_LIST = re.compile(r'^08[0-9*]{7,11}\s+\d{4}$')
+TOMBOL_TEKS = '✅ PENGERJAAN SUKSES'
 
 PROVIDER = {
     'ISAT': {'0814', '0815', '0816', '0855', '0856', '0857', '0858'},
@@ -55,7 +57,35 @@ SAPAAAN = tebal('TERIMA KASIH TELAH MENGHUBUNGI BOT LIST DSE') + NL + NL + tebal
 
 PESAN_SUKSES = tebal_miring('MOHON DIPERIKSA KEMBALI') + NL + tebal_miring('PENGERJAAN SUKSES') + ' ✅' + NL + tebal_miring('SEGERA LAKUKAN PEMBAYARAN') + NL + tebal_miring('KIRIM BUKTI TRANSFER KE GRUB BIOMETRIK DSE') + NL + NL + tebal_miring('TERIMA KASIH') + ' 🙏'
 
-TOMBOL_SUKSES = InlineKeyboardMarkup([[InlineKeyboardButton('✅ PENGERJAAN SUKSES - KIRIM', callback_data='sukses_bayar')]])
+# TOMBOL PERMANEN - nempel terus di bawah keyboard Telegram, sekali tap kirim pesan sukses (MANUAL, khusus admin)
+KEYBOARD = ReplyKeyboardMarkup([[KeyboardButton(TOMBOL_TEKS)]], resize_keyboard=True, one_time_keyboard=False)
+
+# Tombol inline di balasan LIST DITERIMA (MANUAL, khusus admin)
+TOMBOL_SUKSES = InlineKeyboardMarkup([[InlineKeyboardButton(TOMBOL_TEKS + ' - KIRIM', callback_data='sukses_bayar')]])
+
+async def cek_admin(context, chat, user_id):
+    # Cek admin grup - di chat pribadi selalu boleh, di grup cuma admin/creator yang boleh kirim SUKSES
+    if chat.type in ('group', 'supergroup'):
+        try:
+            m = await context.bot.get_chat_member(chat.id, user_id)
+            return m.status in ('administrator', 'creator')
+        except Exception:
+            return True
+    return True
+
+async def pasang_menu_garis_tiga(app):
+    # Pasang tombol menu GARIS TIGA di pojok bawah chat + daftar perintahnya
+    # Jalan otomatis tiap bot start, gak perlu setting ke BotFather
+    try:
+        await app.bot.set_my_commands([
+            BotCommand('menu', 'Lihat menu bot list DSE'),
+            BotCommand('sukses', 'Kirim pesan pengerjaan sukses (manual, admin)'),
+            BotCommand('format', 'Lihat format list'),
+            BotCommand('help', 'Bantuan'),
+        ])
+        await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+    except Exception:
+        pass
 
 async def kirim_mengetik(msg, teks, per_huruf=8, jeda=0.12, reply_markup=None):
     # Efek ketikan berjalan: kirim dulu, lalu edit pesannya nambah huruf demi huruf
@@ -111,27 +141,30 @@ def tandai_disapa(user_id):
         pass
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # OTOMATIS: /start langsung sapa + tombol permanen muncul
     tandai_disapa(update.message.from_user.id)
-    await kirim_mengetik(update.message, SAPAAAN)
+    await kirim_mengetik(update.message, SAPAAAN, reply_markup=KEYBOARD)
+
+async def menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # OTOMATIS: /menu langsung bales sapaan + tombol permanen
+    await kirim_mengetik(update.message, SAPAAAN, reply_markup=KEYBOARD)
 
 async def sukses_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    # /sukses - kirim pesan sukses langsung tanpa tombol
-    await kirim_mengetik(update.message, PESAN_SUKSES)
+    # MANUAL: /sukses cuma admin yang boleh - pesan sukses TIDAK PERNAH keluar otomatis
+    msg = update.message
+    if not await cek_admin(context, msg.chat, msg.from_user.id):
+        await msg.reply_text('Perintah ini khusus admin 🙏')
+        return
+    await kirim_mengetik(msg, PESAN_SUKSES, reply_markup=KEYBOARD)
 
 async def sukses_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    # 1 tombol klik: PENGERJAAN SUKSES - khusus admin, bukan anggota
+    # MANUAL: 1 tombol klik inline PENGERJAAN SUKSES - khusus admin, bukan anggota
     q = update.callback_query
-    chat = q.message.chat
-    if chat.type in ('group', 'supergroup'):
-        try:
-            m = await context.bot.get_chat_member(chat.id, q.from_user.id)
-            if m.status not in ('administrator', 'creator'):
-                await q.answer('Tombol ini khusus admin 🙏', show_alert=True)
-                return
-        except Exception:
-            pass
+    if not await cek_admin(context, q.message.chat, q.from_user.id):
+        await q.answer('Tombol ini khusus admin 🙏', show_alert=True)
+        return
     await q.answer('Pesan sukses dikirim ✅')
-    await kirim_mengetik(q.message, PESAN_SUKSES)
+    await kirim_mengetik(q.message, PESAN_SUKSES, reply_markup=KEYBOARD)
 
 async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
@@ -140,11 +173,18 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     user = msg.from_user
     username = ('@' + user.username) if user.username else (user.first_name or '-')
-    # Sapa otomatis pendatang baru, baru proses listnya
+    # MANUAL: TAP TOMBOL PERMANEN - cuma admin yang boleh kirim pesan sukses
+    if teks == TOMBOL_TEKS or teks.startswith('✅'):
+        if not await cek_admin(context, msg.chat, user.id):
+            await msg.reply_text('Tombol ini khusus admin 🙏')
+            return
+        await kirim_mengetik(msg, PESAN_SUKSES, reply_markup=KEYBOARD)
+        return
+    # OTOMATIS: sapa pendatang baru, baru proses listnya
     if not sudah_disapa(user.id):
         tandai_disapa(user.id)
-        await kirim_mengetik(msg, SAPAAAN)
-    # Tunjukin status 'sedang mengetik...' selagi proses list
+        await kirim_mengetik(msg, SAPAAAN, reply_markup=KEYBOARD)
+    # OTOMATIS: tunjukin status 'sedang mengetik...' selagi proses list
     try:
         await msg.chat.send_action('typing')
         await asyncio.sleep(1)
@@ -170,6 +210,7 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ok.append((nomor, iccid4, provider))
     if not ok and not salah and not tsel:
         return
+    # OTOMATIS: balasan list - pesan SUKSES TIDAK ikut dikirim di sini, nunggu admin klik tombol
     balasan = []
     tombol = None
     if ok:
@@ -192,20 +233,22 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await kirim_mengetik(msg, NL.join(balasan), reply_markup=tombol)
 
 async def bot_masuk_grup(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # OTOMATIS: bot baru masuk grup langsung sapa
     msg = update.message
     if not msg or not msg.new_chat_members:
         return
     me = await context.bot.get_me()
     for m in msg.new_chat_members:
         if m.id == me.id:
-            await kirim_mengetik(msg, SAPAAAN)
+            await kirim_mengetik(msg, SAPAAAN, reply_markup=KEYBOARD)
             return
 
 def main():
     if not TOKEN:
         raise SystemExit('TOKEN_LIST kosong di Railway Variables - isi pake token bot baru dari @BotFather')
-    app = Application.builder().token(TOKEN).build()
+    app = Application.builder().token(TOKEN).post_init(pasang_menu_garis_tiga).build()
     app.add_handler(CommandHandler('start', start_cmd))
+    app.add_handler(CommandHandler('menu', menu_cmd))
     app.add_handler(CommandHandler('format', start_cmd))
     app.add_handler(CommandHandler('help', start_cmd))
     app.add_handler(CommandHandler('sukses', sukses_cmd))
