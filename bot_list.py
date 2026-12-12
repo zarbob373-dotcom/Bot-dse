@@ -1,8 +1,9 @@
-# BOT LIST DSE v25 - YANG SALAH LANGSUNG TERHAPUS + BOT NGELIST ULANG NOMOR FORMAT BENAR + TEKS KETIKAN + /versi
+# BOT LIST DSE v26 - BOT TIDAK MENULIS LAGI NOMOR YANG SALAH, LANGSUNG DIPERBAIKI + TEKS KETIKAN + /versi
 # CARA PASANG: download file ini, di GitHub HAPUS bot_list.py lama, upload file ini,
 # lalu RENAME jadi bot_list.py (klik file-nya, ikon pensil, ganti nama). JANGAN COPY-PASTE.
 # ATURAN v25: semua balasan bot muncul kayak lagi DIKETIK: huruf muncul satu-satu,
-# Yang salah LANGSUNG TERHAPUS (tidak ditampilkan lagi), bot NGELIST ULANG semua nomor yang benar
+# Bot TIDAK PERNAH menulis lagi nomor yang salah: langsung DIPERBAIKI, yang tampil cuma nomor benar.
+# Yang salah LANGSUNG TERHAPUS, bot NGELIST ULANG semua nomor yang benar
 # dengan format NOMOR SPASI 4 ICCID TERAKHIR, biar bisa langsung dicopy.
 # awal cepat, makin ke belakang makin lambat. Bot LANGSUNG HAPUS karakter salah (# / - , + dll),
 # BERITAHU format salah, SIMPAN yang benar, HAPUS yang salah.
@@ -85,7 +86,7 @@ def tebal_miring(s):
             out.append(c)
     return ''.join(out)
 
-SAPAAAN = tebal('TERIMA KASIH TELAH MENGHUBUNGI BOT LIST DSE') + NL + NL + tebal('SILAHKAN MASUKKAN LIST ANDA SESUAI FORMAT') + NL + NL + 'FORMAT:' + NL + 'NOMOR SPASI 4 ICCID TERAKHIR' + NL + 'Contoh: 0857******* 6479' + NL + NL + 'Karakter selain angka dan spasi (# / - , + dll) langsung DIHAPUS bot' + NL + 'Yang salah langsung DIHAPUS bot, lalu bot ngelist ulang nomor dengan format benar' + NL + NL + 'Provider: ISAT - XL - AXIS - SF' + NL + '(TSEL tidak dilayani)'
+SAPAAAN = tebal('TERIMA KASIH TELAH MENGHUBUNGI BOT LIST DSE') + NL + NL + tebal('SILAHKAN MASUKKAN LIST ANDA SESUAI FORMAT') + NL + NL + 'FORMAT:' + NL + 'NOMOR SPASI 4 ICCID TERAKHIR' + NL + 'Contoh: 0857******* 6479' + NL + NL + 'Karakter selain angka dan spasi (# / - , + dll) langsung DIHAPUS bot' + NL + 'Nomor yang salah tidak ditulis lagi, langsung DIPERBAIKI bot lalu di-list ulang dengan format benar' + NL + NL + 'Provider: ISAT - XL - AXIS - SF' + NL + '(TSEL tidak dilayani)'
 
 PESAN_SUKSES = tebal_miring('MOHON DIPERIKSA KEMBALI') + NL + tebal_miring('PENGERJAAN SUKSES') + ' ✅' + NL + tebal_miring('SEGERA LAKUKAN PEMBAYARAN') + NL + tebal_miring('KIRIM BUKTI TRANSFER KE GRUB BIOMETRIK DSE') + NL + NL + tebal_miring('TERIMA KASIH') + ' 🙏'
 
@@ -261,7 +262,7 @@ async def menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await kirim_mengetik(update.message, SAPAAAN, reply_markup=KEYBOARD)
 
 async def versi_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text('BOT LIST DSE v25 ✅ - yang salah langsung terhapus, bot ngelist ulang nomor format benar, teks ketikan huruf per huruf, bot langsung hapus karakter salah (# / - , + dll), beritahu format salah, simpan yang benar')
+    await update.message.reply_text('BOT LIST DSE v26 ✅ - bot tidak menulis lagi nomor yang salah, langsung diperbaiki, yang salah langsung terhapus, bot ngelist ulang nomor format benar, teks ketikan huruf per huruf, bot langsung hapus karakter salah (# / - , + dll)')
 
 async def ceklist_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
@@ -337,17 +338,13 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if karakter_dihapus:
             balasan.append('Karakter yang dihapus bot: ' + ' '.join(sorted(karakter_dihapus)))
         if diperbaiki:
-            balasan.append('YANG SUDAH DIHAPUS KARAKTERNYA (tapi ikut tertolak):')
-            balasan.extend(diperbaiki[:10])
+            balasan.append('Sudah diperbaiki bot tapi ikut tertolak: ' + str(len(diperbaiki)) + ' baris')
         if duplikat:
-            balasan.append('SUDAH ADA:')
-            balasan.extend(duplikat[:10])
+            balasan.append('SUDAH ADA: ' + str(len(duplikat)) + ' baris')
         if tsel:
-            balasan.append('TSEL TIDAK DILAYANI:')
-            balasan.extend(tsel[:10])
+            balasan.append('TSEL TIDAK DILAYANI: ' + str(len(tsel)) + ' baris')
         if salah:
-            balasan.append('TIDAK BISA DISUSUN BOT:')
-            balasan.extend(salah[:10])
+            balasan.append('TIDAK BISA DISUSUN BOT: ' + str(len(salah)) + ' baris')
         balasan.append('Tidak ada yang benar, belum ada yang disimpan.')
         balasan.append('Perbaiki yang tidak bisa disusun, lalu kirim ulang.')
         balasan.append('Format: NOMOR SPASI 4 ICCID TERAKHIR')
@@ -365,8 +362,7 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 notif.append('Tidak bisa disusun: ' + str(len(salah)) + ' baris')
             if tsel:
                 notif.append('TSEL ditolak: ' + str(len(tsel)) + ' baris')
-            for s in (diperbaiki + duplikat + tsel + salah)[:10]:
-                notif.append(s)
+            notif.append('Nomor yang salah tidak ditulis lagi, langsung diperbaiki/dihapus bot')
             await kirim_ke_admin(context, NL.join(notif))
         return
     for nomor, iccid4, provider in ok:
@@ -378,7 +374,7 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
     balasan = []
     if diperbaiki_ok:
         balasan.append(tebal('FORMAT SALAH - SUDAH DIPERBAIKI BOT'))
-        balasan.extend(diperbaiki_ok[:10])
+        balasan.append('Langsung diperbaiki bot, nomor yang salah tidak ditulis lagi')
         if karakter_dihapus:
             balasan.append('Karakter yang dihapus bot: ' + ' '.join(sorted(karakter_dihapus)))
     balasan.append(tebal('LIST DITERIMA') + f' - {len(ok)} PCS ({ringkas})')
@@ -406,8 +402,6 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
             notif.append(nomor + ' ' + iccid4 + ' (' + p + ')')
         if diperbaiki_ok:
             notif.append('FORMAT SALAH - diperbaiki bot: ' + str(len(diperbaiki_ok)) + ' baris')
-            for s in diperbaiki_ok[:10]:
-                notif.append(s)
             if karakter_dihapus:
                 notif.append('Karakter yang dihapus bot: ' + ' '.join(sorted(karakter_dihapus)))
         if dihapus:
@@ -418,8 +412,7 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 notif.append('TSEL: ' + str(len(tsel)) + ' baris')
             if salah:
                 notif.append('Tidak bisa disusun: ' + str(len(salah)) + ' baris')
-            for s in dihapus[:10]:
-                notif.append(s)
+            notif.append('Nomor yang dihapus tidak ditulis lagi')
         await kirim_ke_admin(context, NL.join(notif))
 
 async def bot_masuk_grup(update: Update, context: ContextTypes.DEFAULT_TYPE):
