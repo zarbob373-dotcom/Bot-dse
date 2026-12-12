@@ -1,13 +1,11 @@
-# BOT LIST DSE v21 - BOT YANG MENYUSUN LIST YANG SALAH + /versi
+# BOT LIST DSE v22 - SIMPAN YANG BENAR, HAPUS YANG SALAH + /versi
 # CARA PASANG: download file ini, di GitHub HAPUS bot_list.py lama, upload file ini,
 # lalu RENAME jadi bot_list.py (klik file-nya, ikon pensil, ganti nama). JANGAN COPY-PASTE.
-# Bot MENYUSUN SENDIRI list yang salah tapi masih bisa dibaca:
-# nempel (0857123456786479), strip/koma (0857-1234-5678 6479), +62 (+62857...),
-# GARIS MIRING (087895537560/7123), spasi berantakan
-# -> bot susun jadi NOMOR SPASI 4 ICCID TERAKHIR, lalu disimpan. Anggota dikasih tau apa yang dibetulkan.
-# Yang TIDAK bisa disusun (ICCID kurang, nomor tidak jelas) baru ditolak semua, tidak ada yang disimpan.
-# 1 pesan = 1 paket. Kalau setelah disusun masih ada yang gagal, SEMUA ditolak, tidak ada yang disimpan.
-# List diteruskan ke admin + /ceklist - SUKSES = MANUAL (admin klik tombol), sisanya OTOMATIS
+# ATURAN BARU v22: bot TIDAK lagi menolak 1 paket gara-gara ada yang salah.
+# - Yang bisa dibetulkan (nempel, strip/koma, +62, GARIS MIRING, #, spasi berantakan) -> dibetulkan lalu DISIMPAN
+# - Yang tidak bisa dibetulkan / duplikat / TSEL -> DIHAPUS bot, dilaporin ke pengirim + admin
+# - Kalau SEMUA baris salah (tidak ada yang bisa disimpan) baru DITOLAK SEMUA
+# 1 pesan = 1 paket. List diteruskan ke admin + /ceklist - SUKSES = MANUAL (admin klik tombol), sisanya OTOMATIS
 # Provider: ISAT - XL - AXIS - SF (TSEL tidak dilayani)
 import os, re, csv, json, asyncio, time
 from datetime import datetime, timezone, timedelta
@@ -30,7 +28,7 @@ TOMBOL_TEKS = '✅ PENGERJAAN SUKSES'
 def perbaiki_list(baris):
     # Bot menyusun list yang salah jadi format benar. Balik baris yang sudah benar,
     # atau None kalau tidak bisa disusun (ICCID kurang, nomor tidak jelas).
-    # Garis miring / strip / koma / +62 / spasi berantakan semuanya dibuang dulu,
+    # Garis miring / strip / koma / +62 / # / spasi berantakan semuanya dibuang dulu,
     # lalu 4 digit terakhir diambil jadi ICCID, sisanya jadi nomor.
     s = baris.strip()
     if POLA_LIST.match(s):
@@ -88,7 +86,7 @@ def tebal_miring(s):
             out.append(c)
     return ''.join(out)
 
-SAPAAAN = tebal('TERIMA KASIH TELAH MENGHUBUNGI BOT LIST DSE') + NL + NL + tebal('SILAHKAN MASUKKAN LIST ANDA SESUAI FORMAT') + NL + NL + 'FORMAT:' + NL + 'NOMOR SPASI 4 ICCID TERAKHIR' + NL + 'Contoh: 0857******* 6479' + NL + NL + 'Kalau format salah, bot yang menyusun jadi benar' + NL + NL + 'Provider: ISAT - XL - AXIS - SF' + NL + '(TSEL tidak dilayani)'
+SAPAAAN = tebal('TERIMA KASIH TELAH MENGHUBUNGI BOT LIST DSE') + NL + NL + tebal('SILAHKAN MASUKKAN LIST ANDA SESUAI FORMAT') + NL + NL + 'FORMAT:' + NL + 'NOMOR SPASI 4 ICCID TERAKHIR' + NL + 'Contoh: 0857******* 6479' + NL + NL + 'Kalau format salah, bot yang menyusun jadi benar' + NL + 'Yang salah dan tidak bisa disusun akan dihapus bot' + NL + NL + 'Provider: ISAT - XL - AXIS - SF' + NL + '(TSEL tidak dilayani)'
 
 PESAN_SUKSES = tebal_miring('MOHON DIPERIKSA KEMBALI') + NL + tebal_miring('PENGERJAAN SUKSES') + ' ✅' + NL + tebal_miring('SEGERA LAKUKAN PEMBAYARAN') + NL + tebal_miring('KIRIM BUKTI TRANSFER KE GRUB BIOMETRIK DSE') + NL + NL + tebal_miring('TERIMA KASIH') + ' 🙏'
 
@@ -184,9 +182,10 @@ def sudah_ada(nomor, iccid4):
     return False
 
 def validasi_batch(baris_list, cek_ada):
-    # TAHAP 1: bot menyusun dulu semua baris yang salah, baru cek semuanya.
-    # Kalau setelah disusun masih ada yang gagal, seluruh paket DITOLAK, tidak ada yang disimpan.
-    ok, salah, tsel, duplikat, diperbaiki = [], [], [], [], []
+    # v22: bot menyusun dulu semua baris yang salah, lalu pisahkan yang benar dan yang salah.
+    # Yang benar (termasuk yang sudah dibetulkan) -> DISIMPAN.
+    # Yang salah (tidak bisa disusun / duplikat / TSEL) -> DIHAPUS, dilaporin.
+    ok, salah, tsel, duplikat, diperbaiki, diperbaiki_ok = [], [], [], [], [], []
     dilihat = set()
     for baris in baris_list:
         asli = baris.strip()
@@ -207,11 +206,13 @@ def validasi_batch(baris_list, cek_ada):
             tsel.append(disusun + ' - TSEL tidak dilayani')
             continue
         if (nomor, iccid4) in dilihat or cek_ada(nomor, iccid4):
-            duplikat.append(disusun + ' - sudah ada, tidak dibuat lagi')
+            duplikat.append(disusun + ' - sudah ada, dihapus bot')
             continue
         dilihat.add((nomor, iccid4))
         ok.append((nomor, iccid4, provider))
-    return ok, salah, tsel, duplikat, diperbaiki
+        if disusun != asli:
+            diperbaiki_ok.append(asli + ' -> ' + disusun)
+    return ok, salah, tsel, duplikat, diperbaiki, diperbaiki_ok
 
 def simpan_list(user_id, username, nomor, iccid4, provider):
     baru = not os.path.exists(FILE_LIST)
@@ -249,7 +250,7 @@ async def menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await kirim_mengetik(update.message, SAPAAAN, reply_markup=KEYBOARD)
 
 async def versi_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text('BOT LIST DSE v21 ✅ - bot yang menyusun list yang salah (garis miring / strip / koma / +62 / nempel)')
+    await update.message.reply_text('BOT LIST DSE v22 ✅ - simpan yang benar, hapus yang salah (bot perbaiki yang bisa dibetulkan: garis miring / strip / koma / +62 / nempel / #)')
 
 async def ceklist_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
@@ -317,12 +318,12 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await asyncio.sleep(1)
     except Exception:
         pass
-    # TAHAP 1: bot menyusun dulu semua baris yang salah, baru cek semuanya.
-    ok, salah, tsel, duplikat, diperbaiki = validasi_batch(teks.splitlines(), sudah_ada)
+    # v22: bot menyusun dulu semua baris, lalu SIMPAN yang benar, HAPUS yang salah.
+    ok, salah, tsel, duplikat, diperbaiki, diperbaiki_ok = validasi_batch(teks.splitlines(), sudah_ada)
     if not ok and not salah and not tsel and not duplikat:
         return
-    # Kalau setelah disusun masih ada yang gagal: TOLAK SEMUA, tidak ada yang disimpan.
-    if salah or tsel or duplikat:
+    # Kalau SEMUA baris salah (tidak ada yang bisa disimpan) baru DITOLAK SEMUA.
+    if not ok:
         balasan = [tebal('DITOLAK SEMUA - TIDAK ADA YANG DISIMPAN')]
         if diperbaiki:
             balasan.append('YANG SUDAH DISUSUN BOT (tapi ikut tertolak):')
@@ -336,8 +337,8 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if salah:
             balasan.append('TIDAK BISA DISUSUN BOT:')
             balasan.extend(salah[:10])
-        balasan.append('Yang benar tadi ikut tertolak, belum disimpan.')
-        balasan.append('Perbaiki yang tidak bisa disusun, lalu kirim ulang SEMUA list yang benar.')
+        balasan.append('Tidak ada yang benar, belum ada yang disimpan.')
+        balasan.append('Perbaiki yang tidak bisa disusun, lalu kirim ulang.')
         balasan.append('Format: NOMOR SPASI 4 ICCID TERAKHIR')
         balasan.append('Contoh: 0857******* 6479')
         await kirim_mengetik(msg, NL.join(balasan), reply_markup=None)
@@ -355,7 +356,7 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 notif.append(s)
             await kirim_ke_admin(context, NL.join(notif))
         return
-    # TAHAP 2: semua baris benar semua (termasuk yang sudah disusun bot), baru simpan semuanya.
+    # v22: ada yang benar -> SIMPAN yang benar, HAPUS yang salah, laporin semuanya.
     for nomor, iccid4, provider in ok:
         simpan_list(user.id, username, nomor, iccid4, provider)
     hitung = {}
@@ -367,17 +368,37 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
         tebal('HARAP BERSABAR'),
         tebal('ORDERAN ANDA DIPROSES'),
     ]
-    if diperbaiki:
+    if diperbaiki_ok:
         balasan.append('DIBETULKAN / DISUSUN BOT:')
-        balasan.extend(diperbaiki[:10])
+        balasan.extend(diperbaiki_ok[:10])
+    dihapus = duplikat + tsel + salah
+    if dihapus:
+        balasan.append('DIHAPUS BOT (' + str(len(dihapus)) + ' baris salah):')
+        if duplikat:
+            balasan.append('Duplikat: ' + str(len(duplikat)) + ' baris')
+        if tsel:
+            balasan.append('TSEL: ' + str(len(tsel)) + ' baris')
+        if salah:
+            balasan.append('Tidak bisa disusun: ' + str(len(salah)) + ' baris')
+        balasan.extend(dihapus[:10])
     await kirim_mengetik(msg, NL.join(balasan), reply_markup=TOMBOL_SUKSES)
     if user.id != ADMIN_ID:
-        notif = ['📥 LIST BARU dari ' + username]
+        notif = ['📥 LIST BARU dari ' + username + ' - ' + str(len(ok)) + ' PCS DISIMPAN']
         for nomor, iccid4, p in ok:
             notif.append(nomor + ' ' + iccid4 + ' (' + p + ')')
-        if diperbaiki:
-            notif.append('Disusun bot: ' + str(len(diperbaiki)) + ' baris')
-            for s in diperbaiki[:10]:
+        if diperbaiki_ok:
+            notif.append('Disusun bot: ' + str(len(diperbaiki_ok)) + ' baris')
+            for s in diperbaiki_ok[:10]:
+                notif.append(s)
+        if dihapus:
+            notif.append('DIHAPUS BOT: ' + str(len(dihapus)) + ' baris')
+            if duplikat:
+                notif.append('Duplikat: ' + str(len(duplikat)) + ' baris')
+            if tsel:
+                notif.append('TSEL: ' + str(len(tsel)) + ' baris')
+            if salah:
+                notif.append('Tidak bisa disusun: ' + str(len(salah)) + ' baris')
+            for s in dihapus[:10]:
                 notif.append(s)
         await kirim_ke_admin(context, NL.join(notif))
 
