@@ -1,6 +1,6 @@
-# BOT LIST DSE v37 - TEKS SINGKAT TANPA PENGULANGAN: tiap info disebut 1x, kata "bot" dihapus dari teks anggota, kalimat dipangkas.: tiap klik tombol menu, teks lama di pesan yang sama dihalus (di-edit bertahap) jadi teks menu baru, bukan numpuk pesan baru. Foto QRIS lama dihapus dulu baru kirim foto baru. Konfirmasi list / DITOLAK / SUKSES tetap kirim pesan baru (tidak ketimpa menu). PENGERJAAN SUKSES khusus admin: tombolnya hanya muncul di chat pribadi admin, anggota tidak melihat tombolnya; cek admin diperketat (chat pribadi hanya ADMIN_ID). Tombol MENU permanen di bawah (keyboard): tap MENU langsung muncul menu, tanpa ketik /menu. RIWAYAT LIST diatur per tanggal: HARI INI, KEMARIN, lalu tanggal sebelumnya masing-masing jadi kelompok.  tiap list masuk otomatis kecatat jadi riwayat per paket (1 pesan = 1 paket). Anggota: /riwayat = riwayat kamu. Admin: /riwayat = semua, /riwayat @username = 1 anggota. Provider: ISAT - XL - AXIS. REKAP PEMBAYARAN + DETEKSI PEMBAYARAN: anggota kirim FOTO bukti transfer -> bot deteksi otomatis -> admin konfirmasi LUNAS via tombol -> bot rekap per anggota (/rekap admin, /cekbayar anggota) + /versi
-# HARGA REKAP: ISAT Rp4.700, XL/AXIS Rp5.000. PROMO: total >= 50 PCS -> potongan Rp500/PCS.
-# HARGA_LAMA hanya untuk rekap list lama yang providernya SF/SMARTFREN, provider itu sudah tidak dilayani.
+# BOT LIST DSE v39 - HARGA TERBARU: ISAT 4500, XL/AXIS 5000, SMARTFREN 4500 (SMARTFREN dilayani lagi).: klik menu cukup 1x edit (bukan 40x edit, Telegram tidak nolak flood), kirim baru ngembaliin pesan yang benar (bukan pesan yang sudah dihapus), kunci per chat biar tap cepat tidak balapan kirim pesan baru. TEKS SINGKAT TANPA PENGULANGAN.: tiap info disebut 1x, kata "bot" dihapus dari teks anggota, kalimat dipangkas.: tiap klik tombol menu, teks lama di pesan yang sama dihalus (di-edit bertahap) jadi teks menu baru, bukan numpuk pesan baru. Foto QRIS lama dihapus dulu baru kirim foto baru. Konfirmasi list / DITOLAK / SUKSES tetap kirim pesan baru (tidak ketimpa menu). PENGERJAAN SUKSES khusus admin: tombolnya hanya muncul di chat pribadi admin, anggota tidak melihat tombolnya; cek admin diperketat (chat pribadi hanya ADMIN_ID). Tombol MENU permanen di bawah (keyboard): tap MENU langsung muncul menu, tanpa ketik /menu. RIWAYAT LIST diatur per tanggal: HARI INI, KEMARIN, lalu tanggal sebelumnya masing-masing jadi kelompok.  tiap list masuk otomatis kecatat jadi riwayat per paket (1 pesan = 1 paket). Anggota: /riwayat = riwayat kamu. Admin: /riwayat = semua, /riwayat @username = 1 anggota. Provider: ISAT - XL - AXIS. REKAP PEMBAYARAN + DETEKSI PEMBAYARAN: anggota kirim FOTO bukti transfer -> bot deteksi otomatis -> admin konfirmasi LUNAS via tombol -> bot rekap per anggota (/rekap admin, /cekbayar anggota) + /versi
+# HARGA REKAP: ISAT Rp4.500, XL/AXIS Rp5.000, SMARTFREN Rp4.500. PROMO: total >= 50 PCS -> potongan Rp500/PCS.
+# HARGA_LAMA hanya untuk rekap baris lama berlabel SF (sebelumnya).
 # CATATAN JUJUR: bot TIDAK bisa cek saldo DANA langsung. Deteksi pembayaran = bot mendeteksi foto bukti transfer + admin konfirmasi LUNAS via tombol.
 # File qris_dse.jpg (barcode QRIS + DANA 089673476666 di bawahnya) harus diupload ke GitHub repo yang sama,
 # sejajar bot_list.py. Kalau file tidak ada, bot kirim teks DANA saja.
@@ -15,7 +15,7 @@
 # Contoh: 085657456540#4924 -> 085657456540 4924 (hapus: #) -> DISIMPAN
 # Kalau SEMUA baris salah baru DITOLAK SEMUA.
 # 1 pesan = 1 paket. List diteruskan ke admin + /ceklist - SUKSES = MANUAL (admin klik tombol), sisanya OTOMATIS
-# Provider: ISAT - XL - AXIS (TSEL tidak dilayani)
+# Provider: ISAT - XL - AXIS - SMARTFREN (TSEL tidak dilayani)
 import os, re, csv, json, asyncio, time
 from datetime import datetime, timezone, timedelta
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton, BotCommand, MenuButtonCommands
@@ -36,8 +36,8 @@ TOMBOL_BAYAR = '💳 PEMBAYARAN'
 TOMBOL_CEK_BAYAR = '💰 CEK PEMBAYARAN'
 TOMBOL_RIWAYAT = '📜 RIWAYAT LIST'
 TOMBOL_MENU = '📋 MENU'
-HARGA = {'ISAT': 4500, 'XL': 5000, 'AXIS': 5000}
-HARGA_LAMA = {'SF': 5000, 'SMARTFREN': 4500}
+HARGA = {'ISAT': 4500, 'XL': 5000, 'AXIS': 5000, 'SMARTFREN': 4500}
+HARGA_LAMA = {'SF': 5000}
 BATAS_PROMO_PCS = 50
 POTONGAN_PROMO_PER_PCS = 500
 NOMOR_DANA = '089673476666'
@@ -71,6 +71,7 @@ PROVIDER = {
     'ISAT': {'0814', '0815', '0816', '0855', '0856', '0857', '0858'},
     'XL': {'0817', '0818', '0819', '0859', '0877', '0878'},
     'AXIS': {'0831', '0832', '0833', '0838'},
+    'SMARTFREN': {'0881', '0882', '0883', '0884', '0885', '0886', '0887', '0888', '0889'},
     'TSEL': {'0811', '0812', '0813', '0821', '0822', '0823', '0851', '0852', '0853'},
 }
 
@@ -100,7 +101,7 @@ def tebal_miring(s):
             out.append(c)
     return ''.join(out)
 
-SAPAAAN = tebal('BOT LIST DSE') + NL + 'Kirim list format:' + NL + 'NOMOR SPASI 4 ICCID TERAKHIR' + NL + 'Contoh: 0857******* 6479' + NL + NL + 'Karakter selain angka & spasi auto terhapus.' + NL + 'Nomor salah auto diperbaiki.' + NL + 'Provider: ISAT - XL - AXIS (tanpa TSEL)' + NL + 'Tombol di bawah: PEMBAYARAN | CEK PEMBAYARAN | RIWAYAT LIST'
+SAPAAAN = tebal('BOT LIST DSE') + NL + 'Kirim list format:' + NL + 'NOMOR SPASI 4 ICCID TERAKHIR' + NL + 'Contoh: 0857******* 6479' + NL + NL + 'Karakter selain angka & spasi auto terhapus.' + NL + 'Nomor salah auto diperbaiki.' + NL + 'Provider: ISAT - XL - AXIS - SMARTFREN (tanpa TSEL)' + NL + 'Tombol di bawah: PEMBAYARAN | CEK PEMBAYARAN | RIWAYAT LIST'
 
 PESAN_SUKSES = tebal_miring('PENGERJAAN SUKSES') + ' ✅' + NL + tebal_miring('Cek hasilnya, lalu bayar.') + NL + tebal_miring('Kirim FOTO bukti ke grub BIOMETRIK DSE') + ' 🙏'
 
@@ -143,6 +144,15 @@ async def kirim_ke_admin(context, teks):
     except Exception:
         pass
 
+MENU_KUNCI = {}  # chat_id -> kunci (biar tap cepat tidak balapan: klik ke-2 nunggu klik ke-1 beres)
+
+def kunci_menu(chat_id):
+    if chat_id is None:
+        return None
+    if chat_id not in MENU_KUNCI:
+        MENU_KUNCI[chat_id] = asyncio.Lock()
+    return MENU_KUNCI[chat_id]
+
 MENU_TERAKHIR = {}  # chat_id -> pesan menu terakhir bot (biar klik menu gantian di pesan yang sama)
 MENU_TEKS_TERAKHIR = {}  # chat_id -> teks menu terakhir (biar klik menu yang sama tidak error 'not modified')
 QRIS_TERAKHIR = {}  # chat_id -> pesan foto QRIS terakhir bot (biar foto QRIS gantian, tidak numpuk)
@@ -150,8 +160,16 @@ QRIS_TERAKHIR = {}  # chat_id -> pesan foto QRIS terakhir bot (biar foto QRIS ga
 async def kirim_bayar(msg):
     # Anggota klik tombol PEMBAYARAN -> bot kirim barcode QRIS, di bawah barcode tertulis DANA 089673476666.
     caption = tebal('PEMBAYARAN') + NL + NL + 'Scan QRIS di atas' + NL + 'DANA ' + NOMOR_DANA + NL + NL + 'Habis bayar, kirim FOTO bukti ke grub BIOMETRIK DSE'
-    # Foto QRIS BERGANTIAN: foto QRIS lama dihapus dulu, baru kirim foto baru.
     chat_id = getattr(msg.chat, 'id', None)
+    kunci = kunci_menu(chat_id)
+    if kunci is not None:
+        async with kunci:
+            await _kirim_bayar_jalan(msg, caption, chat_id)
+    else:
+        await _kirim_bayar_jalan(msg, caption, chat_id)
+
+async def _kirim_bayar_jalan(msg, caption, chat_id):
+    # Foto QRIS BERGANTIAN: foto QRIS lama dihapus dulu, baru kirim foto baru.
     lama_qris = QRIS_TERAKHIR.get(chat_id) if chat_id is not None else None
     if lama_qris is not None:
         try:
@@ -225,15 +243,24 @@ async def kirim_mengetik(msg, teks, per_huruf=1, jeda=0.05, reply_markup=None):
                     await kirim.delete()
                 except Exception:
                     pass
-                await msg.reply_text(teks, reply_markup=reply_markup)
+                # PENTING: kirim baru harus jadi pesan yang dikembalikan, bukan pesan lama yang sudah dihapus.
+                kirim = await msg.reply_text(teks, reply_markup=reply_markup)
             break
     return kirim
 
 async def kirim_menu(msg, teks, per_huruf=1, jeda=0.05, reply_markup=None):
-    # KLIK MENU BERGANTIAN v36: teks lama di pesan yang sama dihalus (di-edit bertahap
-    # kayak efek ketikan) jadi teks menu baru, bukan kirim pesan baru numpuk.
+    # KLIK MENU BERGANTIAN v38: teks lama di pesan yang sama diganti teks baru (1x edit).
+    # v36 dulu pakai 40x edit bertahap -> Telegram nolak flood -> bot hapus pesan & kirim baru -> numpuk.
+    # Sekarang 1x edit saja: teks langsung ganti di pesan yang sama, tidak kena flood, tidak numpuk.
     # Pesan konfirmasi list / DITOLAK / SUKSES TIDAK pakai fungsi ini, tetap kirim baru.
     chat_id = getattr(msg.chat, 'id', None)
+    kunci = kunci_menu(chat_id)
+    if kunci is not None:
+        async with kunci:
+            return await _kirim_menu_jalan(msg, teks, per_huruf, jeda, reply_markup, chat_id)
+    return await _kirim_menu_jalan(msg, teks, per_huruf, jeda, reply_markup, chat_id)
+
+async def _kirim_menu_jalan(msg, teks, per_huruf, jeda, reply_markup, chat_id):
     lama = MENU_TERAKHIR.get(chat_id) if chat_id is not None else None
     if lama is not None:
         try:
@@ -241,30 +268,26 @@ async def kirim_menu(msg, teks, per_huruf=1, jeda=0.05, reply_markup=None):
         except Exception:
             pass
         try:
-            if MENU_TEKS_TERAKHIR.get(chat_id) == teks:
-                # Menu yang sama diklik lagi: probe dulu pesannya masih ada atau sudah dihapus user.
-                # Edit ke teks yang sama: pesan masih ada -> error 'not modified' (berarti sudah benar).
-                # Pesan sudah dihapus -> error lain -> jatuh ke kirim pesan menu baru di bawah.
-                try:
-                    await lama.edit_text(teks)
-                except Exception as e:
-                    if 'not modified' in str(e).lower():
-                        return lama
-                    raise
-                return lama
-            total = len(teks)
-            langkah = max(1, -(-total // 40))
-            i = langkah
-            await lama.edit_text(teks[:i])
-            while i < total:
-                progres = i / total
-                await asyncio.sleep(0.05 + progres * 0.25)
-                i = min(total, i + langkah)
-                await lama.edit_text(teks[:i])
-            MENU_TEKS_TERAKHIR[chat_id] = teks
+            await lama.edit_text(teks)
+            if chat_id is not None:
+                MENU_TEKS_TERAKHIR[chat_id] = teks
             return lama
-        except Exception:
-            pass  # Pesan lama sudah dihapus user / gagal edit -> kirim pesan menu baru
+        except Exception as e:
+            if 'not modified' in str(e).lower():
+                return lama  # Menu yang sama diklik lagi, teks sudah benar
+            tunggu = getattr(e, 'retry_after', None)
+            if tunggu:
+                try:
+                    await asyncio.sleep(float(tunggu) + 0.1)
+                    await lama.edit_text(teks)
+                    if chat_id is not None:
+                        MENU_TEKS_TERAKHIR[chat_id] = teks
+                    return lama
+                except Exception as e2:
+                    if 'not modified' in str(e2).lower():
+                        return lama
+            # Pesan lama sudah dihapus user / gagal edit -> kirim pesan menu baru di bawah
+            pass
     kirim = await kirim_mengetik(msg, teks, per_huruf, jeda, reply_markup)
     if chat_id is not None:
         MENU_TERAKHIR[chat_id] = kirim
@@ -346,7 +369,7 @@ def baca_rows():
             continue
         while len(r) < 9:
             r.append('BELUM BAYAR' if len(r) == 7 else '-')
-        pass  # baris lama provider SF/SMARTFREN dibiarkan, dihitung pakai HARGA_LAMA
+        pass  # baris lama berlabel SF dibiarkan, dihitung pakai HARGA_LAMA
         out.append(r)
     return out
 
@@ -427,7 +450,7 @@ async def menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await kirim_menu(update.message, SAPAAAN, reply_markup=KEYBOARD)
 
 async def versi_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text('BOT LIST DSE v37 ✅ - Teks singkat, tanpa pengulangan. Menu gantian, QRIS gantian, SUKSES khusus admin. Harga ISAT 4700, XL/AXIS 5000, promo 50 PCS potong 500/PCS')
+    await update.message.reply_text('BOT LIST DSE v39 ✅ - Harga terbaru: ISAT 4500, XL/AXIS 5000, SMARTFREN 4500 (SMARTFREN dilayani lagi). Klik menu gantian, teks singkat, QRIS gantian, SUKSES khusus admin. Promo 50 PCS potong 500/PCS')
 
 async def ceklist_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
