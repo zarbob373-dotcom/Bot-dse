@@ -1,4 +1,4 @@
-# BOT LIST DSE v39 - HARGA TERBARU: ISAT 4500, XL/AXIS 5000, SMARTFREN 4500 (SMARTFREN dilayani lagi).: klik menu cukup 1x edit (bukan 40x edit, Telegram tidak nolak flood), kirim baru ngembaliin pesan yang benar (bukan pesan yang sudah dihapus), kunci per chat biar tap cepat tidak balapan kirim pesan baru. TEKS SINGKAT TANPA PENGULANGAN.: tiap info disebut 1x, kata "bot" dihapus dari teks anggota, kalimat dipangkas.: tiap klik tombol menu, teks lama di pesan yang sama dihalus (di-edit bertahap) jadi teks menu baru, bukan numpuk pesan baru. Foto QRIS lama dihapus dulu baru kirim foto baru. Konfirmasi list / DITOLAK / SUKSES tetap kirim pesan baru (tidak ketimpa menu). PENGERJAAN SUKSES khusus admin: tombolnya hanya muncul di chat pribadi admin, anggota tidak melihat tombolnya; cek admin diperketat (chat pribadi hanya ADMIN_ID). Tombol MENU permanen di bawah (keyboard): tap MENU langsung muncul menu, tanpa ketik /menu. RIWAYAT LIST diatur per tanggal: HARI INI, KEMARIN, lalu tanggal sebelumnya masing-masing jadi kelompok.  tiap list masuk otomatis kecatat jadi riwayat per paket (1 pesan = 1 paket). Anggota: /riwayat = riwayat kamu. Admin: /riwayat = semua, /riwayat @username = 1 anggota. Provider: ISAT - XL - AXIS. REKAP PEMBAYARAN + DETEKSI PEMBAYARAN: anggota kirim FOTO bukti transfer -> bot deteksi otomatis -> admin konfirmasi LUNAS via tombol -> bot rekap per anggota (/rekap admin, /cekbayar anggota) + /versi
+# BOT LIST DSE v41 - SEMUA MENU HAPUS + KIRIM BARU: tiap klik menu, pesan menu sebelumnya DIHAPUS, baru kirim pesan menu baru (bukan edit di tempat). GANTIAN PENUH: PEMBAYARAN hapus pesan menu, MENU/CEK/RIWAYAT hapus foto QRIS, jadi cuma 1 pesan bot yang tampil. HARGA TERBARU: ISAT 4500, XL/AXIS 5000, SMARTFREN 4500 (SMARTFREN dilayani lagi).: klik menu cukup 1x edit (bukan 40x edit, Telegram tidak nolak flood), kirim baru ngembaliin pesan yang benar (bukan pesan yang sudah dihapus), kunci per chat biar tap cepat tidak balapan kirim pesan baru. TEKS SINGKAT TANPA PENGULANGAN.: tiap info disebut 1x, kata "bot" dihapus dari teks anggota, kalimat dipangkas.: tiap klik tombol menu, teks lama di pesan yang sama dihalus (di-edit bertahap) jadi teks menu baru, bukan numpuk pesan baru. Foto QRIS lama dihapus dulu baru kirim foto baru. Konfirmasi list / DITOLAK / SUKSES tetap kirim pesan baru (tidak ketimpa menu). PENGERJAAN SUKSES khusus admin: tombolnya hanya muncul di chat pribadi admin, anggota tidak melihat tombolnya; cek admin diperketat (chat pribadi hanya ADMIN_ID). Tombol MENU permanen di bawah (keyboard): tap MENU langsung muncul menu, tanpa ketik /menu. RIWAYAT LIST diatur per tanggal: HARI INI, KEMARIN, lalu tanggal sebelumnya masing-masing jadi kelompok.  tiap list masuk otomatis kecatat jadi riwayat per paket (1 pesan = 1 paket). Anggota: /riwayat = riwayat kamu. Admin: /riwayat = semua, /riwayat @username = 1 anggota. Provider: ISAT - XL - AXIS. REKAP PEMBAYARAN + DETEKSI PEMBAYARAN: anggota kirim FOTO bukti transfer -> bot deteksi otomatis -> admin konfirmasi LUNAS via tombol -> bot rekap per anggota (/rekap admin, /cekbayar anggota) + /versi
 # HARGA REKAP: ISAT Rp4.500, XL/AXIS Rp5.000, SMARTFREN Rp4.500. PROMO: total >= 50 PCS -> potongan Rp500/PCS.
 # HARGA_LAMA hanya untuk rekap baris lama berlabel SF (sebelumnya).
 # CATATAN JUJUR: bot TIDAK bisa cek saldo DANA langsung. Deteksi pembayaran = bot mendeteksi foto bukti transfer + admin konfirmasi LUNAS via tombol.
@@ -169,6 +169,17 @@ async def kirim_bayar(msg):
         await _kirim_bayar_jalan(msg, caption, chat_id)
 
 async def _kirim_bayar_jalan(msg, caption, chat_id):
+    # PEMBAYARAN gantian: pesan menu lama dihapus dulu, baru kirim foto QRIS.
+    # Sebelumnya menu dibiarin, jadi menu + foto QRIS numpuk.
+    menu_lama = MENU_TERAKHIR.get(chat_id) if chat_id is not None else None
+    if menu_lama is not None:
+        try:
+            await menu_lama.delete()
+        except Exception:
+            pass
+        if chat_id is not None:
+            MENU_TERAKHIR.pop(chat_id, None)
+            MENU_TEKS_TERAKHIR.pop(chat_id, None)
     # Foto QRIS BERGANTIAN: foto QRIS lama dihapus dulu, baru kirim foto baru.
     lama_qris = QRIS_TERAKHIR.get(chat_id) if chat_id is not None else None
     if lama_qris is not None:
@@ -249,10 +260,9 @@ async def kirim_mengetik(msg, teks, per_huruf=1, jeda=0.05, reply_markup=None):
     return kirim
 
 async def kirim_menu(msg, teks, per_huruf=1, jeda=0.05, reply_markup=None):
-    # KLIK MENU BERGANTIAN v38: teks lama di pesan yang sama diganti teks baru (1x edit).
-    # v36 dulu pakai 40x edit bertahap -> Telegram nolak flood -> bot hapus pesan & kirim baru -> numpuk.
-    # Sekarang 1x edit saja: teks langsung ganti di pesan yang sama, tidak kena flood, tidak numpuk.
-    # Pesan konfirmasi list / DITOLAK / SUKSES TIDAK pakai fungsi ini, tetap kirim baru.
+    # SEMUA MENU HAPUS + KIRIM BARU v41: tiap klik menu (MENU / PEMBAYARAN / CEK / RIWAYAT),
+    # pesan menu sebelumnya DIHAPUS, baru kirim pesan menu baru. Bukan edit di tempat lagi.
+    # Pesan konfirmasi list / DITOLAK / SUKSES BUKAN menu, tetap kirim baru tanpa hapus menu.
     chat_id = getattr(msg.chat, 'id', None)
     kunci = kunci_menu(chat_id)
     if kunci is not None:
@@ -261,33 +271,25 @@ async def kirim_menu(msg, teks, per_huruf=1, jeda=0.05, reply_markup=None):
     return await _kirim_menu_jalan(msg, teks, per_huruf, jeda, reply_markup, chat_id)
 
 async def _kirim_menu_jalan(msg, teks, per_huruf, jeda, reply_markup, chat_id):
+    # SEMUA MENU: foto QRIS lama dihapus dulu, baru tampil menu baru.
+    foto_qris = QRIS_TERAKHIR.get(chat_id) if chat_id is not None else None
+    if foto_qris is not None:
+        try:
+            await foto_qris.delete()
+        except Exception:
+            pass
+        if chat_id is not None:
+            QRIS_TERAKHIR.pop(chat_id, None)
+    # SEMUA MENU hapus menu sebelumnya: pesan menu lama DIHAPUS, bukan di-edit lagi.
     lama = MENU_TERAKHIR.get(chat_id) if chat_id is not None else None
     if lama is not None:
         try:
-            await msg.chat.send_action('typing')
+            await lama.delete()
         except Exception:
             pass
-        try:
-            await lama.edit_text(teks)
-            if chat_id is not None:
-                MENU_TEKS_TERAKHIR[chat_id] = teks
-            return lama
-        except Exception as e:
-            if 'not modified' in str(e).lower():
-                return lama  # Menu yang sama diklik lagi, teks sudah benar
-            tunggu = getattr(e, 'retry_after', None)
-            if tunggu:
-                try:
-                    await asyncio.sleep(float(tunggu) + 0.1)
-                    await lama.edit_text(teks)
-                    if chat_id is not None:
-                        MENU_TEKS_TERAKHIR[chat_id] = teks
-                    return lama
-                except Exception as e2:
-                    if 'not modified' in str(e2).lower():
-                        return lama
-            # Pesan lama sudah dihapus user / gagal edit -> kirim pesan menu baru di bawah
-            pass
+        if chat_id is not None:
+            MENU_TERAKHIR.pop(chat_id, None)
+            MENU_TEKS_TERAKHIR.pop(chat_id, None)
     kirim = await kirim_mengetik(msg, teks, per_huruf, jeda, reply_markup)
     if chat_id is not None:
         MENU_TERAKHIR[chat_id] = kirim
@@ -450,7 +452,7 @@ async def menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await kirim_menu(update.message, SAPAAAN, reply_markup=KEYBOARD)
 
 async def versi_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text('BOT LIST DSE v39 ✅ - Harga terbaru: ISAT 4500, XL/AXIS 5000, SMARTFREN 4500 (SMARTFREN dilayani lagi). Klik menu gantian, teks singkat, QRIS gantian, SUKSES khusus admin. Promo 50 PCS potong 500/PCS')
+    await update.message.reply_text('BOT LIST DSE v41 ✅ - Semua menu hapus menu sebelumnya + kirim baru (MENU, PEMBAYARAN, CEK, RIWAYAT). Cuma 1 pesan tampil. Harga ISAT 4500, XL/AXIS 5000, SMARTFREN 4500. Promo 50 PCS potong 500/PCS')
 
 async def ceklist_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
