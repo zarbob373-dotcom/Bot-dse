@@ -1,5 +1,6 @@
-# BOT LIST DSE v30 - SF DIHAPUS, GANTI SMARTFREN Rp4.500. REKAP PEMBAYARAN + DETEKSI PEMBAYARAN: anggota kirim FOTO bukti transfer -> bot deteksi otomatis -> admin konfirmasi LUNAS via tombol -> bot rekap per anggota (/rekap admin, /cekbayar anggota) + /versi
-# HARGA REKAP: ISAT Rp4.700, XL/AXIS Rp5.000, SMARTFREN Rp4.500. PROMO: total >= 50 PCS -> potongan Rp500/PCS.
+# BOT LIST DSE v37 - TEKS SINGKAT TANPA PENGULANGAN: tiap info disebut 1x, kata "bot" dihapus dari teks anggota, kalimat dipangkas.: tiap klik tombol menu, teks lama di pesan yang sama dihalus (di-edit bertahap) jadi teks menu baru, bukan numpuk pesan baru. Foto QRIS lama dihapus dulu baru kirim foto baru. Konfirmasi list / DITOLAK / SUKSES tetap kirim pesan baru (tidak ketimpa menu). PENGERJAAN SUKSES khusus admin: tombolnya hanya muncul di chat pribadi admin, anggota tidak melihat tombolnya; cek admin diperketat (chat pribadi hanya ADMIN_ID). Tombol MENU permanen di bawah (keyboard): tap MENU langsung muncul menu, tanpa ketik /menu. RIWAYAT LIST diatur per tanggal: HARI INI, KEMARIN, lalu tanggal sebelumnya masing-masing jadi kelompok.  tiap list masuk otomatis kecatat jadi riwayat per paket (1 pesan = 1 paket). Anggota: /riwayat = riwayat kamu. Admin: /riwayat = semua, /riwayat @username = 1 anggota. Provider: ISAT - XL - AXIS. REKAP PEMBAYARAN + DETEKSI PEMBAYARAN: anggota kirim FOTO bukti transfer -> bot deteksi otomatis -> admin konfirmasi LUNAS via tombol -> bot rekap per anggota (/rekap admin, /cekbayar anggota) + /versi
+# HARGA REKAP: ISAT Rp4.700, XL/AXIS Rp5.000. PROMO: total >= 50 PCS -> potongan Rp500/PCS.
+# HARGA_LAMA hanya untuk rekap list lama yang providernya SF/SMARTFREN, provider itu sudah tidak dilayani.
 # CATATAN JUJUR: bot TIDAK bisa cek saldo DANA langsung. Deteksi pembayaran = bot mendeteksi foto bukti transfer + admin konfirmasi LUNAS via tombol.
 # File qris_dse.jpg (barcode QRIS + DANA 089673476666 di bawahnya) harus diupload ke GitHub repo yang sama,
 # sejajar bot_list.py. Kalau file tidak ada, bot kirim teks DANA saja.
@@ -14,7 +15,7 @@
 # Contoh: 085657456540#4924 -> 085657456540 4924 (hapus: #) -> DISIMPAN
 # Kalau SEMUA baris salah baru DITOLAK SEMUA.
 # 1 pesan = 1 paket. List diteruskan ke admin + /ceklist - SUKSES = MANUAL (admin klik tombol), sisanya OTOMATIS
-# Provider: ISAT - XL - AXIS - SMARTFREN (TSEL tidak dilayani)
+# Provider: ISAT - XL - AXIS (TSEL tidak dilayani)
 import os, re, csv, json, asyncio, time
 from datetime import datetime, timezone, timedelta
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton, BotCommand, MenuButtonCommands
@@ -33,7 +34,10 @@ POLA_LIST = re.compile(r'^08[0-9*]{7,11}\s+\d{4}$')
 TOMBOL_TEKS = '✅ PENGERJAAN SUKSES'
 TOMBOL_BAYAR = '💳 PEMBAYARAN'
 TOMBOL_CEK_BAYAR = '💰 CEK PEMBAYARAN'
-HARGA = {'ISAT': 4700, 'XL': 5000, 'AXIS': 5000, 'SMARTFREN': 4500}
+TOMBOL_RIWAYAT = '📜 RIWAYAT LIST'
+TOMBOL_MENU = '📋 MENU'
+HARGA = {'ISAT': 4700, 'XL': 5000, 'AXIS': 5000}
+HARGA_LAMA = {'SF': 5000, 'SMARTFREN': 4500}
 BATAS_PROMO_PCS = 50
 POTONGAN_PROMO_PER_PCS = 500
 NOMOR_DANA = '089673476666'
@@ -68,7 +72,6 @@ PROVIDER = {
     'XL': {'0817', '0818', '0819', '0859', '0877', '0878'},
     'AXIS': {'0831', '0832', '0833', '0838'},
     'TSEL': {'0811', '0812', '0813', '0821', '0822', '0823', '0851', '0852', '0853'},
-    'SMARTFREN': {'0881', '0882', '0887', '0888', '0889'},
 }
 
 def tebal(s):
@@ -97,11 +100,23 @@ def tebal_miring(s):
             out.append(c)
     return ''.join(out)
 
-SAPAAAN = tebal('TERIMA KASIH TELAH MENGHUBUNGI BOT LIST DSE') + NL + NL + tebal('SILAHKAN MASUKKAN LIST ANDA SESUAI FORMAT') + NL + NL + 'FORMAT:' + NL + 'NOMOR SPASI 4 ICCID TERAKHIR' + NL + 'Contoh: 0857******* 6479' + NL + NL + 'Karakter selain angka dan spasi (# / - , + dll) langsung DIHAPUS bot' + NL + 'Nomor yang salah tidak ditulis lagi, langsung DIPERBAIKI bot lalu di-list ulang dengan format benar' + NL + 'Klik tombol 💳 PEMBAYARAN untuk bayar (QRIS / DANA 089673476666)' + NL + 'Setelah bayar, kirim FOTO bukti transfer ke sini, bot mendeteksi & admin konfirmasi' + NL + 'Klik tombol 💰 CEK PEMBAYARAN untuk liat rekap bayar kamu' + NL + NL + 'Provider: ISAT - XL - AXIS - SMARTFREN' + NL + '(TSEL tidak dilayani)'
+SAPAAAN = tebal('BOT LIST DSE') + NL + 'Kirim list format:' + NL + 'NOMOR SPASI 4 ICCID TERAKHIR' + NL + 'Contoh: 0857******* 6479' + NL + NL + 'Karakter selain angka & spasi auto terhapus.' + NL + 'Nomor salah auto diperbaiki.' + NL + 'Provider: ISAT - XL - AXIS (tanpa TSEL)' + NL + 'Tombol di bawah: PEMBAYARAN | CEK PEMBAYARAN | RIWAYAT LIST'
 
-PESAN_SUKSES = tebal_miring('MOHON DIPERIKSA KEMBALI') + NL + tebal_miring('PENGERJAAN SUKSES') + ' ✅' + NL + tebal_miring('SEGERA LAKUKAN PEMBAYARAN') + NL + tebal_miring('KIRIM BUKTI TRANSFER KE GRUB BIOMETRIK DSE') + NL + NL + tebal_miring('TERIMA KASIH') + ' 🙏'
+PESAN_SUKSES = tebal_miring('PENGERJAAN SUKSES') + ' ✅' + NL + tebal_miring('Cek hasilnya, lalu bayar.') + NL + tebal_miring('Kirim FOTO bukti ke grub BIOMETRIK DSE') + ' 🙏'
 
-KEYBOARD = ReplyKeyboardMarkup([[KeyboardButton(TOMBOL_BAYAR)], [KeyboardButton(TOMBOL_CEK_BAYAR)], [KeyboardButton(TOMBOL_TEKS)]], resize_keyboard=True, one_time_keyboard=False)
+KEYBOARD_MEMBER = ReplyKeyboardMarkup([[KeyboardButton(TOMBOL_MENU)], [KeyboardButton(TOMBOL_BAYAR)], [KeyboardButton(TOMBOL_CEK_BAYAR)], [KeyboardButton(TOMBOL_RIWAYAT)]], resize_keyboard=True, one_time_keyboard=False)
+KEYBOARD_ADMIN = ReplyKeyboardMarkup([[KeyboardButton(TOMBOL_MENU)], [KeyboardButton(TOMBOL_BAYAR)], [KeyboardButton(TOMBOL_CEK_BAYAR)], [KeyboardButton(TOMBOL_RIWAYAT)], [KeyboardButton(TOMBOL_TEKS)]], resize_keyboard=True, one_time_keyboard=False)
+KEYBOARD = KEYBOARD_MEMBER
+
+def pilih_keyboard(msg):
+    # Tombol PENGERJAAN SUKSES khusus admin: hanya muncul di chat pribadi admin.
+    # Di grup selalu keyboard anggota (tanpa SUKSES), admin di grup pakai perintah /sukses.
+    try:
+        if msg and msg.chat and msg.chat.type == 'private' and msg.from_user and msg.from_user.id == ADMIN_ID:
+            return KEYBOARD_ADMIN
+    except Exception:
+        pass
+    return KEYBOARD_MEMBER
 TOMBOL_BAYAR_SUKSES = InlineKeyboardMarkup([[InlineKeyboardButton('💳 PEMBAYARAN - KLIK DI SINI', callback_data='bayar')], [InlineKeyboardButton(TOMBOL_TEKS + ' - KIRIM', callback_data='sukses_bayar')]])
 
 def kena_cooldown(user_id):
@@ -119,7 +134,8 @@ async def cek_admin(context, chat, user_id):
             return m.status in ('administrator', 'creator')
         except Exception:
             return True
-    return True
+    # Chat pribadi: hanya ADMIN_ID yang dianggap admin (sebelumnya semua orang lolos).
+    return user_id == ADMIN_ID
 
 async def kirim_ke_admin(context, teks):
     try:
@@ -127,14 +143,28 @@ async def kirim_ke_admin(context, teks):
     except Exception:
         pass
 
+MENU_TERAKHIR = {}  # chat_id -> pesan menu terakhir bot (biar klik menu gantian di pesan yang sama)
+MENU_TEKS_TERAKHIR = {}  # chat_id -> teks menu terakhir (biar klik menu yang sama tidak error 'not modified')
+QRIS_TERAKHIR = {}  # chat_id -> pesan foto QRIS terakhir bot (biar foto QRIS gantian, tidak numpuk)
+
 async def kirim_bayar(msg):
     # Anggota klik tombol PEMBAYARAN -> bot kirim barcode QRIS, di bawah barcode tertulis DANA 089673476666.
-    caption = tebal('SILAHKAN LAKUKAN PEMBAYARAN') + NL + NL + 'Scan barcode QRIS di atas' + NL + NL + 'DANA ' + NOMOR_DANA + ' (nomor bisa dicopy)' + NL + NL + 'Setelah bayar, kirim bukti transfer ke grub BIOMETRIK DSE'
+    caption = tebal('PEMBAYARAN') + NL + NL + 'Scan QRIS di atas' + NL + 'DANA ' + NOMOR_DANA + NL + NL + 'Habis bayar, kirim FOTO bukti ke grub BIOMETRIK DSE'
+    # Foto QRIS BERGANTIAN: foto QRIS lama dihapus dulu, baru kirim foto baru.
+    chat_id = getattr(msg.chat, 'id', None)
+    lama_qris = QRIS_TERAKHIR.get(chat_id) if chat_id is not None else None
+    if lama_qris is not None:
+        try:
+            await lama_qris.delete()
+        except Exception:
+            pass
     try:
         with open(FILE_QRIS, 'rb') as f:
-            await msg.reply_photo(photo=f, caption=caption)
+            foto = await msg.reply_photo(photo=f, caption=caption)
+        if chat_id is not None:
+            QRIS_TERAKHIR[chat_id] = foto
     except Exception:
-        await msg.reply_text(caption + NL + NL + 'Barcode QRIS belum terpasang, transfer langsung ke DANA di atas')
+        await msg.reply_text(caption + NL + NL + 'QRIS belum terpasang, transfer ke DANA di atas')
 
 async def pasang_menu_garis_tiga(app):
     try:
@@ -146,6 +176,7 @@ async def pasang_menu_garis_tiga(app):
             BotCommand('bayar', 'Barcode pembayaran / DANA'),
             BotCommand('rekap', 'Rekap pembayaran list (admin)'),
             BotCommand('cekbayar', 'Rekap pembayaran kamu'),
+            BotCommand('riwayat', 'Riwayat list kamu / semua (admin)'),
             BotCommand('format', 'Lihat format list'),
             BotCommand('help', 'Bantuan'),
         ])
@@ -157,6 +188,9 @@ async def kirim_mengetik(msg, teks, per_huruf=1, jeda=0.05, reply_markup=None):
     # EFEK TEKS KETIKAN v24: huruf muncul satu-satu kayak orang ngetik.
     # Awal CEPAT, makin ke belakang makin LAMBAT (jeda membesar seiring progres).
     # Edit dibatasi max 40x biar Telegram tidak kena flood, teks panjang tetap kebaca ngetik.
+    # Keyboard otomatis: SUKSES hanya muncul di chat pribadi admin.
+    if reply_markup is KEYBOARD:
+        reply_markup = pilih_keyboard(msg)
     edit_markup = reply_markup if isinstance(reply_markup, InlineKeyboardMarkup) else None
     try:
         await msg.chat.send_action('typing')
@@ -193,6 +227,48 @@ async def kirim_mengetik(msg, teks, per_huruf=1, jeda=0.05, reply_markup=None):
                     pass
                 await msg.reply_text(teks, reply_markup=reply_markup)
             break
+    return kirim
+
+async def kirim_menu(msg, teks, per_huruf=1, jeda=0.05, reply_markup=None):
+    # KLIK MENU BERGANTIAN v36: teks lama di pesan yang sama dihalus (di-edit bertahap
+    # kayak efek ketikan) jadi teks menu baru, bukan kirim pesan baru numpuk.
+    # Pesan konfirmasi list / DITOLAK / SUKSES TIDAK pakai fungsi ini, tetap kirim baru.
+    chat_id = getattr(msg.chat, 'id', None)
+    lama = MENU_TERAKHIR.get(chat_id) if chat_id is not None else None
+    if lama is not None:
+        try:
+            await msg.chat.send_action('typing')
+        except Exception:
+            pass
+        try:
+            if MENU_TEKS_TERAKHIR.get(chat_id) == teks:
+                # Menu yang sama diklik lagi: probe dulu pesannya masih ada atau sudah dihapus user.
+                # Edit ke teks yang sama: pesan masih ada -> error 'not modified' (berarti sudah benar).
+                # Pesan sudah dihapus -> error lain -> jatuh ke kirim pesan menu baru di bawah.
+                try:
+                    await lama.edit_text(teks)
+                except Exception as e:
+                    if 'not modified' in str(e).lower():
+                        return lama
+                    raise
+                return lama
+            total = len(teks)
+            langkah = max(1, -(-total // 40))
+            i = langkah
+            await lama.edit_text(teks[:i])
+            while i < total:
+                progres = i / total
+                await asyncio.sleep(0.05 + progres * 0.25)
+                i = min(total, i + langkah)
+                await lama.edit_text(teks[:i])
+            MENU_TEKS_TERAKHIR[chat_id] = teks
+            return lama
+        except Exception:
+            pass  # Pesan lama sudah dihapus user / gagal edit -> kirim pesan menu baru
+    kirim = await kirim_mengetik(msg, teks, per_huruf, jeda, reply_markup)
+    if chat_id is not None:
+        MENU_TERAKHIR[chat_id] = kirim
+        MENU_TEKS_TERAKHIR[chat_id] = teks
     return kirim
 
 def cek_provider(nomor):
@@ -241,7 +317,7 @@ def validasi_batch(baris_list, cek_ada):
             tsel.append(disusun + ' - TSEL tidak dilayani')
             continue
         if (nomor, iccid4) in dilihat or cek_ada(nomor, iccid4):
-            duplikat.append(disusun + ' - sudah ada, dihapus bot')
+            duplikat.append(disusun + ' - sudah ada')
             continue
         dilihat.add((nomor, iccid4))
         ok.append((nomor, iccid4, provider))
@@ -270,8 +346,7 @@ def baca_rows():
             continue
         while len(r) < 9:
             r.append('BELUM BAYAR' if len(r) == 7 else '-')
-        if r[5] == 'SF':
-            r[5] = 'SMARTFREN'
+        pass  # baris lama provider SF/SMARTFREN dibiarkan, dihitung pakai HARGA_LAMA
         out.append(r)
     return out
 
@@ -293,7 +368,7 @@ def hitung_rekap(rows, uid=None):
         else:
             g['belum'] += 1
     for g in grup.values():
-        bruto = sum(j * HARGA.get(p, 0) for p, j in g['per_provider'].items())
+        bruto = sum(j * HARGA.get(p, HARGA_LAMA.get(p, 0)) for p, j in g['per_provider'].items())
         potongan = POTONGAN_PROMO_PER_PCS * g['total'] if g['total'] >= BATAS_PROMO_PCS else 0
         g['bruto'] = bruto
         g['potongan'] = potongan
@@ -304,7 +379,7 @@ def hitung_rekap(rows, uid=None):
 def blok_rekap(uid, g):
     b = ['👤 ' + g['username'] + ' - ' + g['status']]
     for p, j in g['per_provider'].items():
-        b.append('  ' + p + ' ' + str(j) + ' PCS x ' + rupiah(HARGA.get(p, 0)) + ' = ' + rupiah(j * HARGA.get(p, 0)))
+        b.append('  ' + p + ' ' + str(j) + ' PCS x ' + rupiah(HARGA.get(p, HARGA_LAMA.get(p, 0))) + ' = ' + rupiah(j * HARGA.get(p, HARGA_LAMA.get(p, 0))))
     if g['potongan']:
         b.append('  PROMO 50 PCS: -' + rupiah(g['potongan']))
     b.append('  TOTAL: ' + str(g['total']) + ' PCS | TAGIHAN: ' + rupiah(g['tagihan']) + ' | LUNAS: ' + str(g['lunas']) + ' PCS | BELUM: ' + str(g['belum']) + ' PCS')
@@ -346,13 +421,13 @@ def tandai_disapa(user_id):
 
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     tandai_disapa(update.message.from_user.id)
-    await kirim_mengetik(update.message, SAPAAAN, reply_markup=KEYBOARD)
+    await kirim_menu(update.message, SAPAAAN, reply_markup=KEYBOARD)
 
 async def menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await kirim_mengetik(update.message, SAPAAAN, reply_markup=KEYBOARD)
+    await kirim_menu(update.message, SAPAAAN, reply_markup=KEYBOARD)
 
 async def versi_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text('BOT LIST DSE v30 ✅ - SF dihapus, ganti SMARTFREN 4500, rekap pembayaran + deteksi pembayaran: kirim FOTO bukti transfer, bot deteksi otomatis, admin konfirmasi LUNAS, rekap via /rekap & /cekbayar, harga ISAT 4700, XL/AXIS 5000, SMARTFREN 4500, promo 50 PCS potong 500/PCS')
+    await update.message.reply_text('BOT LIST DSE v37 ✅ - Teks singkat, tanpa pengulangan. Menu gantian, QRIS gantian, SUKSES khusus admin. Harga ISAT 4700, XL/AXIS 5000, promo 50 PCS potong 500/PCS')
 
 async def ceklist_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
@@ -372,7 +447,7 @@ async def ceklist_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for r in data[-20:]:
         if len(r) >= 6:
             teks.append(r[0] + ' | ' + r[2] + ' | ' + r[3] + ' ' + r[4] + ' (' + r[5] + ')')
-    teks.append('Ketik /ceklist kapan aja buat liat lagi')
+    teks.append('Lihat lagi: /ceklist')
     await kirim_mengetik(msg, NL.join(teks), reply_markup=KEYBOARD)
 
 async def sukses_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -381,7 +456,7 @@ async def sukses_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await msg.reply_text('Perintah ini khusus admin 🙏')
         return
     if kena_cooldown(msg.from_user.id):
-        await msg.reply_text('Pesan sukses udah dikirim, tunggu bentar ⏳')
+        await msg.reply_text('Sudah dikirim, tunggu bentar ⏳')
         return
     await kirim_mengetik(msg, PESAN_SUKSES, reply_markup=KEYBOARD)
 
@@ -409,14 +484,14 @@ async def cekbayar_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = msg.from_user
     grup = hitung_rekap(baca_rows(), uid=user.id)
     if not grup:
-        await kirim_mengetik(msg, tebal('BELUM ADA LIST') + NL + 'Belum ada list atas nama kamu 🙏', reply_markup=KEYBOARD)
+        await kirim_menu(msg, tebal('BELUM ADA LIST') + ' 🙏', reply_markup=KEYBOARD)
         return
     g = list(grup.values())[0]
     teks = [tebal('REKAP PEMBAYARAN KAMU')]
     teks += blok_rekap(user.id, g)
     if g['belum']:
-        teks.append('Klik tombol 💳 PEMBAYARAN untuk bayar, lalu kirim FOTO bukti transfer ke sini')
-    await kirim_mengetik(msg, NL.join(teks), reply_markup=KEYBOARD)
+        teks.append('Bayar via 💳 PEMBAYARAN')
+    await kirim_menu(msg, NL.join(teks), reply_markup=KEYBOARD)
 
 async def rekap_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = update.message
@@ -452,8 +527,95 @@ async def rekap_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     teks.append(DIV)
     teks.append('TOTAL TAGIHAN SEMUA: ' + rupiah(total_tagihan))
     teks.append('LUNAS: ' + str(total_lunas_pcs) + ' PCS | BELUM BAYAR: ' + str(total_belum_pcs) + ' PCS')
-    teks.append('Ketik /rekap @username untuk rekap 1 anggota')
+    teks.append('Rekap 1 anggota: /rekap @username')
     await kirim_mengetik(msg, NL.join(teks), reply_markup=KEYBOARD)
+
+def paket_riwayat(rows, uid=None):
+    # Kelompokkan baris lists.csv per paket: 1 pesan = 1 paket (user + menit yang sama).
+    paket = {}
+    for r in rows:
+        if uid is not None and str(r[1]) != str(uid):
+            continue
+        kunci = (str(r[1]), r[2], r[0][:16])
+        if kunci not in paket:
+            paket[kunci] = {'username': r[2], 'waktu': r[0][:16], 'per_provider': {}, 'total': 0, 'lunas': 0, 'belum': 0}
+        p = paket[kunci]
+        p['per_provider'][r[5]] = p['per_provider'].get(r[5], 0) + 1
+        p['total'] += 1
+        if r[7] == 'LUNAS':
+            p['lunas'] += 1
+        else:
+            p['belum'] += 1
+    return sorted(paket.values(), key=lambda p: p['waktu'], reverse=True)
+
+def baris_paket(p, tampil_user=False):
+    ringkas = ', '.join(f'{prov} {j}' for prov, j in p['per_provider'].items())
+    status = 'LUNAS ✅' if p['belum'] == 0 else ('SEBAGIAN LUNAS ⏳' if p['lunas'] > 0 else 'BELUM BAYAR ❌')
+    awalan = '📦 ' + p['waktu']
+    if tampil_user:
+        awalan += ' | ' + p['username']
+    return awalan + ' - ' + str(p['total']) + ' PCS (' + ringkas + ') - ' + status
+
+def teks_riwayat_grup(paket_list, tampil_user=False):
+    # Atur paket per tanggal: HARI INI dulu, lalu KEMARIN, lalu tanggal sebelumnya masing-masing jadi kelompok.
+    hari_ini = jam_wib()[:10]
+    kemarin = (datetime.now(timezone.utc) + timedelta(hours=7) - timedelta(days=1)).strftime('%Y-%m-%d')
+    grup = {}
+    for p in paket_list:
+        grup.setdefault(p['waktu'][:10], []).append(p)
+    out = []
+    for tgl in sorted(grup, reverse=True):
+        total = sum(p['total'] for p in grup[tgl])
+        if tgl == hari_ini:
+            out.append('📅 HARI INI - ' + tgl + ' | ' + str(total) + ' PCS')
+        elif tgl == kemarin:
+            out.append('📅 KEMARIN - ' + tgl + ' | ' + str(total) + ' PCS')
+        else:
+            out.append('📅 ' + tgl + ' | ' + str(total) + ' PCS')
+        for p in grup[tgl]:
+            out.append(baris_paket(p, tampil_user=tampil_user))
+    return out
+
+async def riwayat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.message
+    user = msg.from_user
+    rows = baca_rows()
+    if not rows:
+        await kirim_menu(msg, tebal('BELUM ADA RIWAYAT') + ' 🙏', reply_markup=KEYBOARD)
+        return
+    if user.id == ADMIN_ID and context.args:
+        cari = context.args[0].lstrip('@').lower()
+        uid_target = None
+        nama_target = None
+        for r in rows:
+            if r[2].lstrip('@').lower() == cari or str(r[1]) == cari:
+                uid_target = r[1]
+                nama_target = r[2]
+                break
+        if uid_target is None:
+            await msg.reply_text('Username tidak ketemu di riwayat 🙏')
+            return
+        milik = paket_riwayat(rows, uid=uid_target)
+        teks = [tebal('RIWAYAT LIST') + ' - ' + nama_target + ' - ' + str(len(milik)) + ' PAKET']
+        teks += teks_riwayat_grup(milik[:10])
+        teks.append('Rekap bayar: /rekap @username')
+        await kirim_menu(msg, NL.join(teks), reply_markup=KEYBOARD)
+        return
+    if user.id == ADMIN_ID:
+        semua = paket_riwayat(rows)
+        teks = [tebal('RIWAYAT LIST SEMUA') + ' - ' + str(len(semua)) + ' PAKET']
+        teks += teks_riwayat_grup(semua[:20], tampil_user=True)
+        teks.append('Riwayat 1 anggota: /riwayat @username')
+        await kirim_menu(msg, NL.join(teks), reply_markup=KEYBOARD)
+        return
+    milik = paket_riwayat(rows, uid=user.id)
+    if not milik:
+        await kirim_menu(msg, tebal('BELUM ADA RIWAYAT') + ' 🙏', reply_markup=KEYBOARD)
+        return
+    teks = [tebal('RIWAYAT LIST KAMU') + ' - ' + str(len(milik)) + ' PAKET']
+    teks += teks_riwayat_grup(milik[:10])
+    teks.append('Rekap bayar: /cekbayar')
+    await kirim_menu(msg, NL.join(teks), reply_markup=KEYBOARD)
 
 async def terima_bukti(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # DETEKSI PEMBAYARAN: anggota kirim FOTO -> bot anggap bukti transfer, teruskan ke admin + tombol konfirmasi.
@@ -464,13 +626,13 @@ async def terima_bukti(update: Update, context: ContextTypes.DEFAULT_TYPE):
     username = ('@' + user.username) if user.username else (user.first_name or '-')
     grup = hitung_rekap(baca_rows(), uid=user.id)
     if not grup or list(grup.values())[0]['belum'] == 0:
-        await msg.reply_text('Kamu belum ada list yang belum dibayar, bukti tidak diproses 🙏' + NL + 'Kirim list dulu, baru kirim foto bukti transfer setelah bayar.')
+        await msg.reply_text('Belum ada list belum bayar, bukti tidak diproses 🙏' + NL + 'Kirim list dulu, baru kirim FOTO bukti.')
         return
     g = list(grup.values())[0]
-    await kirim_mengetik(msg, tebal('BUKTI TRANSFER TERDETEKSI') + NL + 'Foto bukti transfer kamu sudah diterima bot' + NL + 'List yang akan dilunasi: ' + str(g['belum']) + ' PCS | Tagihan: ' + rupiah(g['tagihan']) + NL + 'Menunggu konfirmasi admin 🙏', reply_markup=KEYBOARD)
+    await kirim_mengetik(msg, tebal('BUKTI DITERIMA') + NL + 'Lunasi: ' + str(g['belum']) + ' PCS | Tagihan: ' + rupiah(g['tagihan']) + NL + 'Menunggu konfirmasi admin 🙏', reply_markup=KEYBOARD)
     tombol = InlineKeyboardMarkup([[InlineKeyboardButton('✅ PEMBAYARAN DITERIMA - LUNAS', callback_data='lunas_' + str(user.id))], [InlineKeyboardButton('❌ BUKTI TIDAK VALID', callback_data='tolakbukti_' + str(user.id))]])
     try:
-        await context.bot.send_photo(ADMIN_ID, photo=msg.photo[-1].file_id, caption='📸 BUKTI TRANSFER dari ' + username + NL + 'List BELUM BAYAR: ' + str(g['belum']) + ' PCS | Tagihan: ' + rupiah(g['tagihan']) + NL + 'Klik LUNAS kalau pembayaran sudah diterima, klik TIDAK VALID kalau bukti salah / tidak jelas.', reply_markup=tombol)
+        await context.bot.send_photo(ADMIN_ID, photo=msg.photo[-1].file_id, caption='📸 BUKTI dari ' + username + NL + 'BELUM BAYAR: ' + str(g['belum']) + ' PCS | Tagihan: ' + rupiah(g['tagihan']) + NL + 'LUNAS = diterima | TIDAK VALID = salah / tidak jelas', reply_markup=tombol)
     except Exception:
         pass
 
@@ -489,21 +651,21 @@ async def lunas_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         kena = tandai_lunas(uid)
         await q.answer('Ditandai LUNAS ✅')
         try:
-            await q.message.edit_caption(caption=q.message.caption + NL + NL + '✅ SUDAH DIKONFIRMASI LUNAS oleh admin - ' + str(kena) + ' PCS')
+            await q.message.edit_caption(caption=q.message.caption + NL + NL + '✅ LUNAS - ' + str(kena) + ' PCS')
         except Exception:
             pass
         try:
-            await context.bot.send_message(int(uid), tebal('PEMBAYARAN DITERIMA ✅') + NL + 'Pembayaran kamu sudah dikonfirmasi admin' + NL + 'List kamu: ' + str(g['total']) + ' PCS | Tagihan: ' + rupiah(g['tagihan']) + ' - LUNAS' + NL + 'Terima kasih 🙏')
+            await context.bot.send_message(int(uid), tebal('PEMBAYARAN DITERIMA ✅') + NL + str(g['total']) + ' PCS | Tagihan: ' + rupiah(g['tagihan']) + ' - LUNAS 🙏')
         except Exception:
             pass
     else:
         await q.answer('Bukti ditolak ❌')
         try:
-            await q.message.edit_caption(caption=q.message.caption + NL + NL + '❌ BUKTI DITOLAK admin - minta kirim ulang')
+            await q.message.edit_caption(caption=q.message.caption + NL + NL + '❌ BUKTI DITOLAK - kirim ulang')
         except Exception:
             pass
         try:
-            await context.bot.send_message(int(uid), tebal('BUKTI TRANSFER TIDAK VALID ❌') + NL + 'Bukti transfer kamu ditolak admin, mungkin tidak jelas / salah' + NL + 'Kirim ulang FOTO bukti transfer yang jelas ke sini 🙏')
+            await context.bot.send_message(int(uid), tebal('BUKTI TIDAK VALID ❌') + NL + 'Mungkin tidak jelas / salah' + NL + 'Kirim ulang FOTO bukti yang jelas 🙏')
         except Exception:
             pass
 
@@ -520,18 +682,24 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if teks == TOMBOL_CEK_BAYAR:
         await cekbayar_cmd(update, context)
         return
+    if teks == TOMBOL_RIWAYAT:
+        await riwayat_cmd(update, context)
+        return
+    if teks in (TOMBOL_MENU, 'MENU'):
+        await menu_cmd(update, context)
+        return
     if teks == TOMBOL_TEKS or teks.startswith('✅'):
         if not await cek_admin(context, msg.chat, user.id):
             await msg.reply_text('Tombol ini khusus admin 🙏')
             return
         if kena_cooldown(user.id):
-            await msg.reply_text('Pesan sukses udah dikirim, tunggu bentar ⏳')
+            await msg.reply_text('Sudah dikirim, tunggu bentar ⏳')
             return
         await kirim_mengetik(msg, PESAN_SUKSES, reply_markup=KEYBOARD)
         return
     if not sudah_disapa(user.id):
         tandai_disapa(user.id)
-        await kirim_mengetik(msg, SAPAAAN, reply_markup=KEYBOARD)
+        await kirim_menu(msg, SAPAAAN, reply_markup=KEYBOARD)
     try:
         await msg.chat.send_action('typing')
         await asyncio.sleep(1)
@@ -541,35 +709,32 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not ok and not salah and not tsel and not duplikat:
         return
     if not ok:
-        balasan = [tebal('DITOLAK SEMUA - TIDAK ADA YANG DISIMPAN')]
-        if karakter_dihapus:
-            balasan.append('Karakter yang dihapus bot: ' + ' '.join(sorted(karakter_dihapus)))
+        balasan = [tebal('DITOLAK SEMUA - 0 TERSIMPAN')]
         if diperbaiki:
-            balasan.append('Sudah diperbaiki bot tapi ikut tertolak: ' + str(len(diperbaiki)) + ' baris')
+            balasan.append('Diperbaiki tapi tertolak: ' + str(len(diperbaiki)) + ' baris')
+        if karakter_dihapus:
+            balasan.append('Karakter terhapus: ' + ' '.join(sorted(karakter_dihapus)))
         if duplikat:
-            balasan.append('SUDAH ADA: ' + str(len(duplikat)) + ' baris')
+            balasan.append('Duplikat: ' + str(len(duplikat)) + ' baris')
         if tsel:
-            balasan.append('TSEL TIDAK DILAYANI: ' + str(len(tsel)) + ' baris')
+            balasan.append('TSEL: ' + str(len(tsel)) + ' baris')
         if salah:
-            balasan.append('TIDAK BISA DISUSUN BOT: ' + str(len(salah)) + ' baris')
-        balasan.append('Tidak ada yang benar, belum ada yang disimpan.')
-        balasan.append('Perbaiki yang tidak bisa disusun, lalu kirim ulang.')
+            balasan.append('Tidak bisa disusun: ' + str(len(salah)) + ' baris')
         balasan.append('Format: NOMOR SPASI 4 ICCID TERAKHIR')
         balasan.append('Contoh: 0857******* 6479')
         await kirim_mengetik(msg, NL.join(balasan), reply_markup=None)
         if user.id != ADMIN_ID:
-            notif = ['📥 PAKET DITOLAK SEMUA dari ' + username + ' - tidak ada yang disimpan']
-            if karakter_dihapus:
-                notif.append('Karakter yang dihapus bot: ' + ' '.join(sorted(karakter_dihapus)))
+            notif = ['📥 DITOLAK SEMUA dari ' + username]
             if diperbaiki:
-                notif.append('Sudah dihapus karakternya: ' + str(len(diperbaiki)) + ' baris')
+                notif.append('Diperbaiki tapi tertolak: ' + str(len(diperbaiki)) + ' baris')
+            if karakter_dihapus:
+                notif.append('Karakter terhapus: ' + ' '.join(sorted(karakter_dihapus)))
             if duplikat:
                 notif.append('Duplikat: ' + str(len(duplikat)) + ' baris')
             if salah:
                 notif.append('Tidak bisa disusun: ' + str(len(salah)) + ' baris')
             if tsel:
-                notif.append('TSEL ditolak: ' + str(len(tsel)) + ' baris')
-            notif.append('Nomor yang salah tidak ditulis lagi, langsung diperbaiki/dihapus bot')
+                notif.append('TSEL: ' + str(len(tsel)) + ' baris')
             await kirim_ke_admin(context, NL.join(notif))
         return
     for nomor, iccid4, provider in ok:
@@ -580,47 +745,43 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ringkas = ', '.join(f'{p} {j} PCS' for p, j in hitung.items())
     balasan = []
     if diperbaiki_ok:
-        balasan.append(tebal('FORMAT SALAH - SUDAH DIPERBAIKI BOT'))
-        balasan.append('Langsung diperbaiki bot, nomor yang salah tidak ditulis lagi')
-        if karakter_dihapus:
-            balasan.append('Karakter yang dihapus bot: ' + ' '.join(sorted(karakter_dihapus)))
+        balasan.append('Diperbaiki: ' + str(len(diperbaiki_ok)) + ' baris')
+    if karakter_dihapus:
+        balasan.append('Karakter terhapus: ' + ' '.join(sorted(karakter_dihapus)))
     balasan.append(tebal('LIST DITERIMA') + f' - {len(ok)} PCS ({ringkas})')
-    balasan.append(tebal('LIST SUDAH DISUSUN BOT') + f' - {len(ok)} PCS:')
     for nomor, iccid4, _ in ok[:150]:
         balasan.append(nomor + ' ' + iccid4)
     if len(ok) > 150:
-        balasan.append(f'... +{len(ok) - 150} PCS lagi, cek /ceklist')
-    balasan.append(tebal('HARAP LAKUKAN PEMBAYARAN'))
-    balasan.append(tebal('DAN ORDERAN ANDA AKAN SEGERA DIPROSES'))
-    balasan.append('Setelah bayar, kirim FOTO bukti transfer ke sini, bot mendeteksi & admin konfirmasi')
+        balasan.append(f'... +{len(ok) - 150} PCS lagi (/ceklist)')
+    balasan.append('Silakan bayar, kirim FOTO bukti ke grub BIOMETRIK DSE')
     dihapus = duplikat + tsel + salah
     if dihapus:
-        balasan.append('YANG SALAH LANGSUNG DIHAPUS BOT (' + str(len(dihapus)) + ' baris):')
+        bagian = []
         if duplikat:
-            balasan.append('Duplikat: ' + str(len(duplikat)) + ' baris')
+            bagian.append('Duplikat ' + str(len(duplikat)))
         if tsel:
-            balasan.append('TSEL: ' + str(len(tsel)) + ' baris')
+            bagian.append('TSEL ' + str(len(tsel)))
         if salah:
-            balasan.append('Tidak bisa disusun: ' + str(len(salah)) + ' baris')
+            bagian.append('Tidak bisa disusun ' + str(len(salah)))
+        balasan.append('Dihapus: ' + ' | '.join(bagian))
     await kirim_mengetik(msg, NL.join(balasan), reply_markup=TOMBOL_BAYAR_SUKSES)
     if user.id != ADMIN_ID:
-        notif = ['📥 LIST BARU dari ' + username + ' - ' + str(len(ok)) + ' PCS DISIMPAN']
-        notif.append('LIST SUDAH DISUSUN BOT:')
+        notif = ['📥 LIST BARU dari ' + username + ' - ' + str(len(ok)) + ' PCS']
         for nomor, iccid4, p in ok:
             notif.append(nomor + ' ' + iccid4 + ' (' + p + ')')
         if diperbaiki_ok:
-            notif.append('FORMAT SALAH - diperbaiki bot: ' + str(len(diperbaiki_ok)) + ' baris')
-            if karakter_dihapus:
-                notif.append('Karakter yang dihapus bot: ' + ' '.join(sorted(karakter_dihapus)))
+            notif.append('Diperbaiki: ' + str(len(diperbaiki_ok)) + ' baris')
+        if karakter_dihapus:
+            notif.append('Karakter terhapus: ' + ' '.join(sorted(karakter_dihapus)))
         if dihapus:
-            notif.append('DIHAPUS BOT: ' + str(len(dihapus)) + ' baris')
+            bagian = []
             if duplikat:
-                notif.append('Duplikat: ' + str(len(duplikat)) + ' baris')
+                bagian.append('Duplikat ' + str(len(duplikat)))
             if tsel:
-                notif.append('TSEL: ' + str(len(tsel)) + ' baris')
+                bagian.append('TSEL ' + str(len(tsel)))
             if salah:
-                notif.append('Tidak bisa disusun: ' + str(len(salah)) + ' baris')
-            notif.append('Nomor yang dihapus tidak ditulis lagi')
+                bagian.append('Tidak bisa disusun ' + str(len(salah)))
+            notif.append('Dihapus: ' + ' | '.join(bagian))
         await kirim_ke_admin(context, NL.join(notif))
 
 async def bot_masuk_grup(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -630,7 +791,7 @@ async def bot_masuk_grup(update: Update, context: ContextTypes.DEFAULT_TYPE):
     me = await context.bot.get_me()
     for m in msg.new_chat_members:
         if m.id == me.id:
-            await kirim_mengetik(msg, SAPAAAN, reply_markup=KEYBOARD)
+            await kirim_menu(msg, SAPAAAN, reply_markup=KEYBOARD)
             return
 
 def main():
@@ -647,6 +808,7 @@ def main():
     app.add_handler(CommandHandler('bayar', bayar_cmd))
     app.add_handler(CommandHandler('rekap', rekap_cmd))
     app.add_handler(CommandHandler('cekbayar', cekbayar_cmd))
+    app.add_handler(CommandHandler('riwayat', riwayat_cmd))
     app.add_handler(CallbackQueryHandler(sukses_callback, pattern='^sukses_bayar$'))
     app.add_handler(CallbackQueryHandler(bayar_callback, pattern='^bayar$'))
     app.add_handler(CallbackQueryHandler(lunas_callback, pattern='^(lunas|tolakbukti)_'))
