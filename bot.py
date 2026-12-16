@@ -30,6 +30,7 @@ DB_PATH = BASE_DIR / "biometrik_dse.sqlite3"
 PENDING_STAGE6 = {}
 PENDING_STAGE5_PROCESSED = set()
 PENDING_STAGE8_ORDERS = {}  # payment proof awaiting admin decision; keyed by member Telegram ID
+PENDING_STAGE8_COLLECTING = set()
 
 
 def init_db() -> None:
@@ -84,10 +85,12 @@ logging.basicConfig(
 logger = logging.getLogger("biometrik_dse")
 
 
-def provider_keyboard() -> InlineKeyboardMarkup:
+def provider_keyboard(user_id: int | None = None) -> InlineKeyboardMarkup:
     rows = []
     for key, (label, price) in PROVIDERS.items():
         rows.append([InlineKeyboardButton(f"{label} — {price}", callback_data=f"provider:{key}")])
+    if user_id is not None and get_balance(user_id) > 0:
+        rows.append([InlineKeyboardButton("💰 CEK SALDO", callback_data="provider:balance")])
     rows.append([InlineKeyboardButton("❌ Batal", callback_data="provider:cancel")])
     return InlineKeyboardMarkup(rows)
 
@@ -129,7 +132,7 @@ WELCOME_TEXT = (
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    keyboard = provider_keyboard()
+    keyboard = provider_keyboard(update.effective_user.id if update.effective_user else None)
     if update.effective_message is None:
         return
 
@@ -158,6 +161,14 @@ async def provider_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     await query.answer()
     action = query.data.split(":", 1)[1]
     selected = context.user_data.setdefault("selected_providers", [])
+
+    if action == "balance":
+        balance = get_balance(query.from_user.id)
+        await query.message.reply_text(
+            f"💰 SALDO ANDA SAAT INI: Rp{balance:,}".replace(",", "."),
+            reply_markup=provider_keyboard(query.from_user.id),
+        )
+        return
 
     if action == "topup":
         if not context.user_data.get("awaiting_payment"):
@@ -469,17 +480,24 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     member_id = int(raw_member_id)
     if action == "process":
         if member_id not in PENDING_STAGE8_ORDERS:
-            await query.message.reply_text("Data order tidak tersedia. Kirim ulang order dari bot/member.")
+            await query.message.reply_text("Data order tidak tersedia.")
             return
+        if member_id in PENDING_STAGE8_COLLECTING:
+            await query.answer("Hasil order sedang diinput. Lanjutkan pada pesan sebelumnya.", show_alert=True)
+            return
+        PENDING_STAGE8_COLLECTING.add(member_id)
         context.user_data["stage8_collect_member"] = member_id
+        context.user_data["stage8_success"] = []
+        context.user_data["stage8_failed"] = []
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("✅ SUKSES", callback_data=f"stage8:inputsuccess:{member_id}")],
+            [InlineKeyboardButton("❌ GAGAL", callback_data=f"stage8:inputfailed:{member_id}")],
+            [InlineKeyboardButton("❌ BATAL", callback_data=f"stage8:cancel:{member_id}")],
+        ])
         await query.message.reply_text(
-            "📋 KIRIM HASIL ORDER DENGAN FORMAT INI:\\n\\n"
-            "SUKSES\\n"
-            "0857xxxxxxxx 1234\\n"
-            "GAGAL\\n"
-            "0858xxxxxxxx 5678 | alasan gagal\\n\\n"
-            "Masukkan semua nomor yang berhasil dan gagal. "
-            "Setiap nomor harus berasal dari list order member. Ketik /batal untuk membatalkan."
+            "📋 HASIL ORDER MEMBER\nPilih SUKSES untuk memasukkan nomor berhasil, "
+            "atau GAGAL untuk memasukkan nomor gagal beserta keterangannya.",
+            reply_markup=kb
         )
     elif action == "cancel":
         await context.bot.send_message(chat_id=member_id,
@@ -492,43 +510,56 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
 async def receive_stage8_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     message = update.effective_message
     member_id = context.user_data.get("stage8_collect_member")
-    if message is None or member_id is None or update.effective_user.id not in ADMIN_IDS:
+    section = context.user_data.get("stage8_input_section")
+    if message is None or member_id is None or section not in ("success", "failed") or update.effective_user.id not in ADMIN_IDS:
         return False
     order = PENDING_STAGE8_ORDERS.get(int(member_id))
     if not order:
         context.user_data.pop("stage8_collect_member", None)
+        context.user_data.pop("stage8_input_section", None)
         await message.reply_text("Data order tidak tersedia.")
         return True
-    success, failed, section = [], [], None
-    for raw_line in (message.text or "").splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        if line.upper() in ("SUKSES", "BERHASIL"):
-            section = "success"
-        elif line.upper() in ("GAGAL", "FAILED"):
-            section = "failed"
-        elif section == "success":
-            success.append(line)
-        elif section == "failed":
-            failed.append(line)
-        else:
-            await message.reply_text("Format: mulai dengan SUKSES, lalu daftar; kemudian GAGAL, lalu nomor | alasan.")
-            return True
-    expected = {f"{p} {i}" for p, i in order["number_list"]}
-    got = set(success) | {x.split("|", 1)[0].strip() for x in failed}
-    if got != expected or len(success) + len(failed) != len(got):
-        await message.reply_text(
-            f"List belum cocok. Belum tercatat: {len(expected-got)}; nomor asing/duplikat: {len(got-expected)}. Kirim ulang semua hasil."
-        )
+    lines = [line.strip() for line in (message.text or "").splitlines() if line.strip()]
+    if not lines:
+        await message.reply_text("Kirim daftar nomor. Jangan kosong.")
         return True
-    context.user_data["stage8_draft"] = {"member_id": int(member_id), "success": success, "failed": failed}
-    context.user_data.pop("stage8_collect_member", None)
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("📨 KIRIM REKAP KE MEMBER", callback_data=f"stage8:send:{member_id}")],
-        [InlineKeyboardButton("❌ BATAL", callback_data=f"stage8:cancel:{member_id}")],
-    ])
-    await message.reply_text(f"Periksa hasil: {len(success)} sukses, {len(failed)} gagal.", reply_markup=kb)
+    if section == "failed" and any("|" not in line or not line.split("|", 1)[1].strip() for line in lines):
+        await message.reply_text("Setiap nomor gagal wajib diberi keterangan. Format: NOMOR 4DIGIT | alasan gagal.")
+        return True
+    context.user_data[f"stage8_{section}"] = lines
+    context.user_data.pop("stage8_input_section", None)
+    if section == "success":
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ GAGAL", callback_data=f"stage8:inputfailed:{member_id}")],
+            [InlineKeyboardButton("❌ BATAL", callback_data=f"stage8:cancel:{member_id}")],
+        ])
+        await message.reply_text(
+            f"✅ Daftar sukses diterima ({len(lines)} nomor). Sekarang tekan GAGAL untuk memasukkan nomor gagal dan keterangannya.",
+            reply_markup=kb
+        )
+    else:
+        success = context.user_data.get("stage8_success", [])
+        failed = context.user_data.get("stage8_failed", [])
+        expected = {f"{p} {i}" for p, i in order["number_list"]}
+        got = set(success) | {x.split("|", 1)[0].strip() for x in failed}
+        if got != expected or len(success) + len(failed) != len(got):
+            await message.reply_text(
+                f"Daftar belum cocok dengan order. Belum tercatat: {len(expected-got)}; nomor asing/duplikat: {len(got-expected)}. Periksa hasil."
+            )
+            return True
+        context.user_data["stage8_draft"] = {
+            "member_id": int(member_id), "success": success, "failed": failed
+        }
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("📨 KIRIM REKAP", callback_data=f"stage8:send:{member_id}")],
+            [InlineKeyboardButton("❌ BATAL", callback_data=f"stage8:cancel:{member_id}")],
+        ])
+        await message.reply_text(
+            f"📋 HASIL SIAP DIKIRIM\n✅ Sukses: {len(success)}\n❌ Gagal: {len(failed)}\nPeriksa lalu tekan KIRIM.",
+            reply_markup=kb
+        )
+        context.user_data.pop("stage8_collect_member", None)
+        PENDING_STAGE8_COLLECTING.discard(int(member_id))
     return True
 
 
@@ -541,7 +572,24 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     await q.answer()
     _, action, raw_id = q.data.split(":")
     member_id = int(raw_id)
+    if action in ("inputsuccess", "inputfailed"):
+        if member_id not in PENDING_STAGE8_ORDERS:
+            await q.message.reply_text("Data order tidak ditemukan.")
+            return
+        context.user_data["stage8_collect_member"] = member_id
+        context.user_data["stage8_input_section"] = "success" if action == "inputsuccess" else "failed"
+        if action == "inputsuccess":
+            prompt = "Kirim daftar nomor SUKSES, satu nomor per baris dengan 4 digit ICCID. Contoh: 085712345678 1234"
+        else:
+            prompt = "Kirim daftar nomor GAGAL, satu nomor per baris dengan keterangan. Contoh: 085812345678 5678 | registrasi gagal"
+        await q.message.reply_text(prompt)
+        return
     if action == "cancel":
+        PENDING_STAGE8_COLLECTING.discard(member_id)
+        context.user_data.pop("stage8_collect_member", None)
+        context.user_data.pop("stage8_input_section", None)
+        context.user_data.pop("stage8_success", None)
+        context.user_data.pop("stage8_failed", None)
         context.user_data.pop("stage8_draft", None)
         await q.message.reply_text("Pengiriman rekap dibatalkan.")
         return
@@ -561,7 +609,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     due = charge - wallet_used
     if wallet_used:
         add_balance(member_id, -wallet_used)
-    details = "SUKSES\\n" + "\\n".join(success) + "\\nGAGAL\\n" + "\\n".join(failed)
+    details = "SUKSES\n" + "\n".join(success) + "\nGAGAL\n" + "\n".join(failed)
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
         cur = conn.execute(
@@ -571,17 +619,17 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         recap_id = cur.lastrowid
     status = "TERIMA KASIH TELAH BERLANGGANAN 🙏" if due == 0 else "SEGERA LUNASI PEMBAYARAN ANDA."
     text = (
-        f"📋 REKAP ORDER BIOMETRIK DSE\\n\\n✅ SUKSES ({len(success)}):\\n" +
-        ("\\n".join(success) or "Tidak ada") +
-        f"\\n\\n❌ GAGAL ({len(failed)}):\\n" + ("\\n".join(failed) or "Tidak ada") +
-        f"\\n\\nBiaya nomor sukses: Rp{charge:,}\\n".replace(",", ".") +
-        f"Saldo digunakan: Rp{wallet_used:,}\\n".replace(",", ".") +
-        f"Sisa pembayaran: Rp{due:,}\\n\\n".replace(",", ".") + status
+        f"📋 REKAP ORDER BIOMETRIK DSE\n\n✅ SUKSES ({len(success)}):\n" +
+        ("\n".join(success) or "Tidak ada") +
+        f"\n\n❌ GAGAL ({len(failed)}):\n" + ("\n".join(failed) or "Tidak ada") +
+        f"\n\nBiaya nomor sukses: Rp{charge:,}\n".replace(",", ".") +
+        f"Saldo digunakan: Rp{wallet_used:,}\n".replace(",", ".") +
+        f"Sisa pembayaran: Rp{due:,}\n\n".replace(",", ".") + status
     )
     await context.bot.send_message(chat_id=member_id, text=text)
     admin_kb = InlineKeyboardMarkup([[InlineKeyboardButton("💰 SISA BAYAR", callback_data="stage8:dues:0")]])
     await q.message.reply_text(
-        f"REKAP MEMBER {member_id}\\nStatus: {'LUNAS' if due == 0 else 'BELUM LUNAS'}\\nSisa bayar: Rp{due:,}".replace(",", "."),
+        f"REKAP MEMBER {member_id}\nStatus: {'LUNAS' if due == 0 else 'BELUM LUNAS'}\nSisa bayar: Rp{due:,}".replace(",", "."),
         reply_markup=admin_kb
     )
     context.user_data.pop("stage8_draft", None)
@@ -603,7 +651,7 @@ async def stage8_dues_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         return
     for rid, mid, name, due in rows:
         kb = InlineKeyboardMarkup([[InlineKeyboardButton("✅ TANDAI LUNAS", callback_data=f"stage8:paid:{rid}")]])
-        await q.message.reply_text(f"{name} ({mid})\\nSisa bayar: Rp{due:,}".replace(",", "."), reply_markup=kb)
+        await q.message.reply_text(f"{name} ({mid})\nSisa bayar: Rp{due:,}".replace(",", "."), reply_markup=kb)
 
 
 async def stage8_paid_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -620,7 +668,7 @@ async def stage8_paid_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         if not row or row[1]:
             await q.message.reply_text("Tagihan tidak ditemukan atau sudah lunas."); return
         conn.execute("UPDATE stage8_recap SET is_paid=1,remaining_due=0 WHERE id=?", (rid,))
-    await context.bot.send_message(chat_id=row[0], text="✅ PEMBAYARAN DITERIMA.\\nTERIMA KASIH TELAH BERLANGGANAN 🙏")
+    await context.bot.send_message(chat_id=row[0], text="✅ PEMBAYARAN DITERIMA.\nTERIMA KASIH TELAH BERLANGGANAN 🙏")
     await q.message.reply_text(f"Member {row[0]} ditandai LUNAS.")
 
 
@@ -749,8 +797,8 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
         f"File bukti: {image_format}, {image_width} × {image_height} px, {len(image_bytes):,} byte.\n".replace(",", ".") +
         f"Nominal kandidat OCR: {('Rp' + format(ocr_amount, ',d').replace(',', '.')) if ocr_amount is not None else 'Tidak terbaca/ambigu'}.\n" +
         f"Penerima terdeteksi OCR: {'indikasi DANA/QRIS DSE' if recipient_found else 'belum terkonfirmasi; periksa foto'}.\n" +
-        f"Teks OCR: {(ocr_text[:900] if ocr_text else 'OCR tidak tersedia')}\\n"
-        f"Status pembacaan: {image_read_error or 'Gambar berhasil dibuka'}\\n\\n"
+        f"Teks OCR: {(ocr_text[:900] if ocr_text else 'OCR tidak tersedia')}\n"
+        f"Status pembacaan: {image_read_error or 'Gambar berhasil dibuka'}\n\n"
         "Periksa nama penerima, nominal, tanggal/waktu, ID/referensi transaksi, dan mutasi rekening. "
         "Jangan menyetujui hanya berdasarkan tampilan gambar."
     )
@@ -833,9 +881,9 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         PENDING_STAGE6.pop(member_id, None)
         await context.bot.send_message(
             chat_id=record["chat_id"],
-            text=("✅ SALDO BERHASIL DITAMBAHKAN\\n"
+            text=("✅ SALDO BERHASIL DITAMBAHKAN\n"
                   f"Nominal ditambahkan: Rp{amount:,}".replace(",", ".") +
-                  f"\\nSaldo Anda sekarang: Rp{balance:,}".replace(",", "."))
+                  f"\nSaldo Anda sekarang: Rp{balance:,}".replace(",", "."))
         )
         order_record = {
             "name": record.get("name", "Member"),
@@ -880,8 +928,11 @@ async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    for key in ("selected_providers", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for"):
+    collecting_mid = context.user_data.get("stage8_collect_member")
+    for key in ("selected_providers", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft"):
         context.user_data.pop(key, None)
+    if collecting_mid is not None:
+        PENDING_STAGE8_COLLECTING.discard(int(collecting_mid))
     if update.effective_message:
         await update.effective_message.reply_text("❌ Proses dibatalkan.")
 
@@ -905,7 +956,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(provider_selected, pattern=r"^provider:"))
     app.add_handler(CallbackQueryHandler(stage6_admin_callback, pattern=r"^stage6:(amount|approve|reject):\d+$"))
     app.add_handler(CallbackQueryHandler(stage5_admin_callback, pattern=r"^stage5:(process|cancel):\d+$"))
-    app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel):\d+$"))
+    app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputsuccess|inputfailed):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:0$"))
     app.add_handler(CallbackQueryHandler(stage8_paid_callback, pattern=r"^stage8:paid:\d+$"))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
