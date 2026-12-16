@@ -31,6 +31,7 @@ PENDING_STAGE6 = {}
 PENDING_STAGE5_PROCESSED = set()
 PENDING_STAGE8_ORDERS = {}  # payment proof awaiting admin decision; keyed by member Telegram ID
 PENDING_STAGE8_COLLECTING = set()
+PENDING_STAGE8_ADMIN_INPUT = {}  # admin_id -> member_id awaiting combined result list
 
 
 def init_db() -> None:
@@ -523,12 +524,16 @@ def stage8_order_key(line: str) -> str | None:
 
 async def receive_stage8_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     message = update.effective_message
-    member_id = context.user_data.get("stage8_collect_member")
-    if message is None or member_id is None:
+    if message is None or not update.effective_user:
         return False
-    if not update.effective_user or update.effective_user.id not in ADMIN_IDS:
-        await message.reply_text("Input hasil hanya dapat dikirim oleh admin yang terdaftar.")
-        return True
+    admin_id = update.effective_user.id
+    if admin_id not in ADMIN_IDS:
+        return False
+    member_id = context.user_data.get("stage8_collect_member")
+    if member_id is None:
+        member_id = PENDING_STAGE8_ADMIN_INPUT.get(admin_id)
+    if member_id is None:
+        return False
 
     order = PENDING_STAGE8_ORDERS.get(int(member_id))
     if not order:
