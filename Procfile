@@ -1,1 +1,1 @@
-worker: python BOT_LIST_DSE_V4_2_PEMBAYARAN_TUNTAS.py
+worker: python biometrik_dse_bot.py
