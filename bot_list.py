@@ -104,25 +104,23 @@ def provider_menu():
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.clear()
     welcome = (
-        "🌟 *WELCOME TO LIST DSE* 🌟\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "👋 Halo, Member! Selamat datang.\n"
-        "Layanan order dengan informasi yang jelas dan praktis.\n\n"
-        "*⚡ MENU LAYANAN*\n"
-        "📝 Registrasi  •  Buat order baru\n"
-        "📦 Order Saya  •  Riwayat & status\n"
-        "▶️ Lanjut Order  •  Order tertunda\n"
-        "💰 Cek Harga  •  Daftar provider\n"
-        "💳 Saldo / Top Up  •  Info pengisian\n"
-        "🧾 Pembayaran  •  DP & pelunasan\n"
-        "📋 Format List  •  Panduan pengiriman\n"
-        "🆘 Admin  •  Bantuan\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "📌 *ALUR ORDER*\n"
-        "Pilih provider → Isi jumlah → Konfirmasi →\n"
-        "Bayar DP 40% → Kirim bukti → Proses admin.\n\n"
-        "✨ *MUDAH • JELAS • TERATUR*\n"
-        "Silakan pilih tombol menu di bawah."
+        "╔════════════════════╗\n"
+        "       💎 *BOT LIST DSE* 💎\n"
+        "╚════════════════════╝\n\n"
+        "🚀 *PUSAT LAYANAN ORDER MEMBER*\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "👋 Selamat datang, Member!\n"
+        "Silakan pilih layanan yang tersedia di bawah ini.\n\n"
+        "📝 *Registrasi* — buat order baru\n"
+        "▶️ *Lanjut Order* — teruskan order tertunda\n"
+        "💰 *Cek Harga* — lihat harga provider\n"
+        "💳 *Saldo / Top Up* — informasi saldo\n"
+        "📋 *Format List* — panduan format\n"
+        "📦 *Order Saya* — riwayat dan status\n"
+        "🧾 *Pembayaran* — DP dan sisa pembayaran\n"
+        "🆘 *Admin* — bantuan dan konfirmasi\n\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "✨ *ORDER MUDAH • PROSES TERPANTAU* ✨"
     )
     await update.message.reply_text(
         welcome,
@@ -363,53 +361,126 @@ async def bukti(update: Update, context: ContextTypes.DEFAULT_TYPE):
     oid = row["id"]
     caption = f"Bukti pembayaran order #{oid}\nUser ID: {update.effective_user.id}"
     try:
+        with connect_db() as con:
+            order = con.execute("SELECT status FROM orders WHERE id=?", (oid,)).fetchone()
+        keyboard = admin_order_keyboard(oid, order["status"] if order else "MENUNGGU DP")
         if update.message.photo:
-            await context.bot.send_photo(ADMIN_ID, update.message.photo[-1].file_id, caption=caption)
+            await context.bot.send_photo(
+                ADMIN_ID, update.message.photo[-1].file_id,
+                caption=caption, reply_markup=keyboard
+            )
         elif update.message.document:
-            await context.bot.send_document(ADMIN_ID, update.message.document.file_id, caption=caption)
+            await context.bot.send_document(
+                ADMIN_ID, update.message.document.file_id,
+                caption=caption, reply_markup=keyboard
+            )
         else:
-            await context.bot.send_message(ADMIN_ID, caption + "\n" + (update.message.text or ""))
+            await context.bot.send_message(
+                ADMIN_ID, caption + "\n" + (update.message.text or ""),
+                reply_markup=keyboard
+            )
         await update.message.reply_text("📨 Bukti diteruskan ke admin. Tunggu konfirmasi.")
     except Exception:
         log.exception("Gagal meneruskan bukti")
         await update.message.reply_text("Bukti gagal dikirim. Silakan coba lagi.")
 
 
+def admin_order_keyboard(oid, status):
+    """Tombol status order; callback selalu membawa ID order."""
+    actions = {
+        "MENUNGGU DP": [("🟢 SETUJUI DP", "dp")],
+        "DP DIKONFIRMASI": [("💰 KONFIRMASI LUNAS", "lunas")],
+        "LUNAS": [("✅ SELESAIKAN ORDER", "selesai")],
+    }
+    buttons = [
+        InlineKeyboardButton(label, callback_data=f"adm:{action}:{oid}")
+        for label, action in actions.get(status, [])
+    ]
+    if status not in {"SELESAI", "DIBATALKAN"}:
+        buttons.append(InlineKeyboardButton("🔴 BATALKAN ORDER", callback_data=f"adm:batal:{oid}"))
+    return InlineKeyboardMarkup([[button] for button in buttons]) if buttons else None
+
+
+async def proses_approve_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    if q.from_user.id != ADMIN_ID:
+        await q.answer("Tombol ini khusus admin.", show_alert=True)
+        return
+
+    try:
+        _, action, raw_id = q.data.split(":", 2)
+        oid = int(raw_id)
+    except (ValueError, AttributeError):
+        await q.answer("Data tombol tidak valid.", show_alert=True)
+        return
+
+    statuses = {
+        "dp": ("MENUNGGU DP", "DP DIKONFIRMASI"),
+        "lunas": ("DP DIKONFIRMASI", "LUNAS"),
+        "selesai": ("LUNAS", "SELESAI"),
+        "batal": (None, "DIBATALKAN"),
+    }
+    if action not in statuses:
+        await q.answer("Tindakan tidak dikenal.", show_alert=True)
+        return
+
+    expected, new_status = statuses[action]
+    with connect_db() as con:
+        row = con.execute("SELECT user_id, status FROM orders WHERE id=?", (oid,)).fetchone()
+        if not row:
+            await q.answer("Order tidak ditemukan.", show_alert=True)
+            return
+        if row["status"] in {"SELESAI", "DIBATALKAN"}:
+            await q.answer(f"Order sudah {row['status']}.", show_alert=True)
+            return
+        if expected is not None and row["status"] != expected:
+            await q.answer(f"Status order sekarang: {row['status']}.", show_alert=True)
+            return
+        con.execute("UPDATE orders SET status=? WHERE id=?", (new_status, oid))
+
+    await q.answer("Status order diperbarui.")
+    try:
+        await context.bot.send_message(
+            row["user_id"], f"🔔 Status order #{oid}: *{new_status}*",
+            parse_mode="Markdown"
+        )
+    except Exception:
+        log.exception("Gagal memberi notifikasi status ke member")
+
+    original = q.message.caption or q.message.text or f"ORDER #{oid}"
+    await q.edit_message_reply_markup(reply_markup=admin_order_keyboard(oid, new_status))
+    if new_status in {"SELESAI", "DIBATALKAN"}:
+        await q.message.reply_text(f"Order #{oid}: {new_status}.")
+    else:
+        await q.message.reply_text(f"Order #{oid}: {new_status}.", reply_markup=admin_order_keyboard(oid, new_status))
+
+
 async def approve(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Perintah lama tetap didukung untuk admin."""
     if update.effective_user.id != ADMIN_ID:
         await update.message.reply_text("Perintah khusus admin.")
         return
     if len(context.args) != 2 or context.args[1] not in {"dp", "lunas", "selesai", "batal"}:
-        await update.message.reply_text("Format: /approve ID dp|lunas|selesai|batal")
+        await update.message.reply_text("Format lama: /approve ID dp|lunas|selesai|batal. Gunakan tombol pada notifikasi order.")
         return
     try:
         oid = int(context.args[0])
     except ValueError:
         await update.message.reply_text("ID harus berupa angka.")
         return
-
-    statuses = {
-        "dp": "DP DIKONFIRMASI",
-        "lunas": "LUNAS",
-        "selesai": "SELESAI",
-        "batal": "DIBATALKAN",
-    }
-    status = statuses[context.args[1]]
+    action = context.args[1]
+    statuses = {"dp": "DP DIKONFIRMASI", "lunas": "LUNAS", "selesai": "SELESAI", "batal": "DIBATALKAN"}
     with connect_db() as con:
         row = con.execute("SELECT user_id FROM orders WHERE id=?", (oid,)).fetchone()
         if not row:
             await update.message.reply_text("Order tidak ditemukan.")
             return
-        con.execute("UPDATE orders SET status=? WHERE id=?", (status, oid))
-
+        con.execute("UPDATE orders SET status=? WHERE id=?", (statuses[action], oid))
     try:
-        await context.bot.send_message(
-            row["user_id"], f"🔔 Status order #{oid}: *{status}*",
-            parse_mode="Markdown"
-        )
+        await context.bot.send_message(row["user_id"], f"🔔 Status order #{oid}: *{statuses[action]}*", parse_mode="Markdown")
     except Exception:
         log.exception("Gagal memberi notifikasi status ke member")
-    await update.message.reply_text(f"Order #{oid} diperbarui: {status}.")
+    await update.message.reply_text(f"Order #{oid} diperbarui: {statuses[action]}.")
 
 
 async def batal(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -460,6 +531,7 @@ def main():
     app.add_handler(CommandHandler("harga", harga))
     app.add_handler(CommandHandler("status", order_saya))
     app.add_handler(CommandHandler("approve", approve))
+    app.add_handler(CallbackQueryHandler(proses_approve_callback, pattern=r"^adm:(dp|lunas|selesai|batal):\d+$"))
     app.add_handler(CommandHandler("cancel", batal))
     app.add_handler(registration)
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.ALL, bukti))
