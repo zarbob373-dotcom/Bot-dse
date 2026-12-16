@@ -416,26 +416,31 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
         reply_markup=cancel_keyboard(),
     )
 
-    # Pastikan foto benar-benar dapat diunduh dan dibaca sebagai gambar.
+    # Unduh foto Telegram. Jika decoder/OCR gagal, jangan langsung menolak:
+    # bukti tetap diteruskan ke admin untuk pemeriksaan manual.
     photo_file = await message.photo[-1].get_file()
     image_bytes = bytes(await photo_file.download_as_bytearray())
+    image_width = image_height = 0
+    image_format = "Tidak dapat diidentifikasi otomatis"
+    ocr_text = ""
+    image_read_error = None
     try:
         with Image.open(io.BytesIO(image_bytes)) as proof_image:
-            proof_image.verify()
-        with Image.open(io.BytesIO(image_bytes)) as proof_image:
+            proof_image.load()
             image_width, image_height = proof_image.size
             image_format = proof_image.format or "Tidak diketahui"
-            # OCR hanya pemeriksaan awal; bukan bukti dana masuk.
-            ocr_text = pytesseract.image_to_string(proof_image, lang="eng+ind") if pytesseract else ""
-    except (UnidentifiedImageError, OSError, ValueError):
-        await progress.edit_text(
-            "⚠️ <b>BUKTI TIDAK DAPAT DIBACA</b>\n\n"
-            "Foto rusak atau format gambar tidak dikenali. Silakan kirim ulang foto yang jelas.\n"
-            "<i>Gunakan tombol Batal jika ingin menghentikan proses.</i>",
-            parse_mode=ParseMode.HTML,
-            reply_markup=cancel_keyboard(),
-        )
-        return
+            proof_image = proof_image.convert("RGB")
+            if pytesseract:
+                try:
+                    ocr_text = pytesseract.image_to_string(proof_image, lang="eng+ind")
+                except Exception as exc:
+                    image_read_error = f"OCR gagal: {type(exc).__name__}: {exc}"
+                    logger.exception("OCR gagal membaca bukti transfer")
+            else:
+                image_read_error = "Pytesseract tidak tersedia"
+    except Exception as exc:
+        image_read_error = f"Gambar gagal didekode: {type(exc).__name__}: {exc}"
+        logger.exception("Gambar bukti transfer tidak dapat didekode; lanjutkan pemeriksaan manual")
     for dots in ("··", "···", "····"):
         await message.get_bot().send_chat_action(chat_id=message.chat_id, action=ChatAction.TYPING)
         await asyncio.sleep(0.6)
@@ -495,7 +500,8 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
         f"File bukti: {image_format}, {image_width} × {image_height} px, {len(image_bytes):,} byte.\n".replace(",", ".") +
         f"Nominal kandidat OCR: {('Rp' + format(ocr_amount, ',d').replace(',', '.')) if ocr_amount is not None else 'Tidak terbaca/ambigu'}.\n" +
         f"Penerima terdeteksi OCR: {'indikasi DANA/QRIS DSE' if recipient_found else 'belum terkonfirmasi; periksa foto'}.\n" +
-        f"Teks OCR: {(ocr_text[:900] if ocr_text else 'OCR tidak tersedia') }\n\n"
+        f"Teks OCR: {(ocr_text[:900] if ocr_text else 'OCR tidak tersedia')}\\n"
+        f"Status pembacaan: {image_read_error or 'Gambar berhasil dibuka'}\\n\\n"
         "Periksa nama penerima, nominal, tanggal/waktu, ID/referensi transaksi, dan mutasi rekening. "
         "Jangan menyetujui hanya berdasarkan tampilan gambar."
     )
