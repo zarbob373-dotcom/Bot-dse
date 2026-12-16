@@ -612,7 +612,7 @@ async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    for key in ("selected_providers", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof"):
+    for key in ("selected_providers", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for"):
         context.user_data.pop(key, None)
     if update.effective_message:
         await update.effective_message.reply_text("❌ Proses dibatalkan.")
@@ -635,8 +635,10 @@ def main() -> None:
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("batal", cancel_command))
     app.add_handler(CallbackQueryHandler(provider_selected, pattern=r"^provider:"))
-    app.add_handler(CallbackQueryHandler(stage6_admin_callback, pattern=r"^stage6:(amount|approve|reject):\\d+$"))
+    app.add_handler(CallbackQueryHandler(stage6_admin_callback, pattern=r"^stage6:(amount|approve|reject):\d+$"))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
+    # Tangkap input nominal admin sebelum handler teks umum milik member.
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, receive_admin_amount))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, receive_number_list))
 
     logger.info("BIOMETRIK DSE berjalan. Tahap 6: verifikasi admin dan penambahan saldo.")
