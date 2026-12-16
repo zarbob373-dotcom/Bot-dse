@@ -34,6 +34,7 @@ def provider_keyboard() -> InlineKeyboardMarkup:
     rows = []
     for key, (label, price) in PROVIDERS.items():
         rows.append([InlineKeyboardButton(f"{label} — {price}", callback_data=f"provider:{key}")])
+    rows.append([InlineKeyboardButton("❌ Batal", callback_data="provider:cancel")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -43,6 +44,7 @@ def add_provider_keyboard(selected: list[str]) -> InlineKeyboardMarkup:
         if key not in selected:
             rows.append([InlineKeyboardButton(f"{label} — {price}", callback_data=f"provider:{key}")])
     rows.append([InlineKeyboardButton("✅ Selesai memilih", callback_data="provider:done")])
+    rows.append([InlineKeyboardButton("❌ Batal", callback_data="provider:cancel")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -50,6 +52,7 @@ def selected_provider_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("➕ Tambah Provider", callback_data="provider:add")],
         [InlineKeyboardButton("✅ Selesai memilih", callback_data="provider:done")],
+        [InlineKeyboardButton("❌ Batal", callback_data="provider:cancel")],
     ])
 
 
@@ -90,6 +93,15 @@ async def provider_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     await query.answer()
     action = query.data.split(":", 1)[1]
     selected = context.user_data.setdefault("selected_providers", [])
+
+    if action == "cancel":
+        context.user_data.pop("selected_providers", None)
+        await query.message.reply_text(
+            "❌ <b>PROSES DIBATALKAN</b>\n\n"
+            "Pilihan provider telah dihapus. Ketik /start jika ingin memulai kembali.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
 
     if action == "add":
         await query.message.reply_text(
