@@ -524,54 +524,58 @@ def stage8_order_key(line: str) -> str | None:
 async def receive_stage8_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     message = update.effective_message
     member_id = context.user_data.get("stage8_collect_member")
-    section = context.user_data.get("stage8_input_section")
-    if message is None or member_id is None or section != "all" or update.effective_user.id not in ADMIN_IDS:
+    if message is None or member_id is None:
         return False
+    if not update.effective_user or update.effective_user.id not in ADMIN_IDS:
+        await message.reply_text("Input hasil hanya dapat dikirim oleh admin yang terdaftar.")
+        return True
+
     order = PENDING_STAGE8_ORDERS.get(int(member_id))
     if not order:
         context.user_data.pop("stage8_collect_member", None)
         context.user_data.pop("stage8_input_section", None)
-        await message.reply_text("Data order tidak tersedia.")
+        await message.reply_text("Data order tidak ditemukan. Minta admin membuka PROSES kembali.")
         return True
 
     lines = [line.strip() for line in (message.text or "").splitlines() if line.strip()]
     if not lines:
-        await message.reply_text("Kirim daftar hasil order. Jangan kosong.")
+        await message.reply_text("Daftar hasil kosong. Kirim semua nomor, satu nomor per baris.")
         return True
 
     expected = {f"{phone} {iccid}" for phone, iccid in order["number_list"]}
     parsed = [(line, stage8_order_key(line)) for line in lines]
     if any(key is None for _, key in parsed):
         await message.reply_text(
-            "Format nomor belum terbaca. Awali setiap baris dengan nomor dan 4 digit ICCID.\n"
-            "Contoh sukses: 085712345678 1234 ✅ | berhasil\n"
-            "Contoh gagal: 085812345678 5678 | gagal ICCID"
+            "Ada baris yang formatnya tidak terbaca. Format: nomor spasi 4 digit ICCID. "
+            "Tambahkan ✅ pada nomor sukses; tanpa ✅ dihitung gagal."
         )
         return True
 
     keys = [key for _, key in parsed]
-    if len(keys) != len(set(keys)) or set(keys) != expected:
-        missing = len(expected - set(keys))
-        extra = len(set(keys) - expected)
+    if len(keys) != len(set(keys)):
+        await message.reply_text("Ada nomor yang ditulis lebih dari sekali. Hapus duplikat lalu kirim ulang.")
+        return True
+    unknown = set(keys) - expected
+    missing = expected - set(keys)
+    if unknown or missing:
         await message.reply_text(
-            f"Daftar belum cocok dengan order. Nomor belum dimasukkan: {missing}; "
-            f"nomor asing/ganda: {extra}. Pastikan setiap nomor dicantumkan tepat satu kali."
+            f"Daftar belum cocok dengan order. Nomor belum dimasukkan: {len(missing)}; "
+            f"nomor tidak dikenal: {len(unknown)}. Pastikan seluruh nomor dari order yang sama dimasukkan."
         )
         return True
 
     success = [line for line, _ in parsed if "✅" in line]
     failed = [line for line, _ in parsed if "✅" not in line]
     context.user_data["stage8_draft"] = {
-        "member_id": int(member_id), "success": success, "failed": failed,
-        "all_lines": lines
+        "member_id": int(member_id), "success": success, "failed": failed, "all_lines": lines
     }
     kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("📨 KIRIM REKAP", callback_data=f"stage8:send:{member_id}")],
+        [InlineKeyboardButton("📨 KIRIM REKAP KE MEMBER", callback_data=f"stage8:send:{member_id}")],
         [InlineKeyboardButton("❌ BATAL", callback_data=f"stage8:cancel:{member_id}")],
     ])
     await message.reply_text(
-        f"📋 HASIL SIAP DIKIRIM\n✅ Sukses: {len(success)}\n❌ Gagal: {len(failed)}\n"
-        "Periksa daftar gabungan lalu tekan KIRIM.",
+        f"📋 HASIL SIAP DIKIRIM\\n✅ Sukses: {len(success)}\\n❌ Gagal: {len(failed)}\\n"
+        "Tekan tombol KIRIM REKAP KE MEMBER di bawah ini.",
         reply_markup=kb
     )
     context.user_data.pop("stage8_collect_member", None)
