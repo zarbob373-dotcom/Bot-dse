@@ -120,26 +120,13 @@ def main_keyboard():
 
 
 def provider_keyboard():
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🟡 IM3 — Rp4.500", callback_data="provider:IM3")],
-        [InlineKeyboardButton("🟣 3ID — Rp4.500", callback_data="provider:3ID")],
-        [InlineKeyboardButton("🔴 SMARTFREN — Rp4.500", callback_data="provider:SF")],
-        [InlineKeyboardButton("🔵 XL / AXIS — Rp5.500", callback_data="provider:XL_AXIS")],
-        [InlineKeyboardButton("⛔ TELKOMSEL — KOSONG", callback_data="unavailable")],
-    ])
-
-
-def additional_provider_keyboard(selected):
     rows = []
-    choices = [("IM3", "🟡 IM3 — Rp4.500", ["IM3"]),
-               ("3ID", "🟣 3ID — Rp4.500", ["3ID"]),
-               ("SF", "🔴 SMARTFREN — Rp4.500", ["SF"]),
-               ("XL_AXIS", "🔵 XL / AXIS — Rp5.500", ["XL", "AXIS"])]
-    for key, label, members in choices:
-        mark = "✅ " if all(p in selected for p in members) else ""
-        rows.append([InlineKeyboardButton(mark + label, callback_data=f"addprovider:{key}")])
-    rows.append([InlineKeyboardButton("✔ SELESAI, KIRIM LIST", callback_data="providers_done")])
-    rows.append([InlineKeyboardButton("❌ BATAL", callback_data="home")])
+    for p in PROVIDERS:
+        rows.append([InlineKeyboardButton(
+            f"{p}  •  {money(PRICES[p])}/PCS", callback_data=f"provider:{p}"
+        )])
+    rows.append([InlineKeyboardButton("TELKOMSEL • KOSONG", callback_data="unavailable")])
+    rows.append([InlineKeyboardButton("⬅️ KEMBALI", callback_data="home")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -158,29 +145,47 @@ def admin_result_keyboard(order_id):
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
+    u = update.effective_user
     with db() as c:
         c.execute(
             "INSERT INTO users(user_id, username) VALUES(?, ?) "
             "ON CONFLICT(user_id) DO UPDATE SET username=excluded.username",
-            (user.id, user.username or user.full_name),
+            (u.id, u.username or u.full_name),
         )
-    welcome = (
-        "✨ <b>SELAMAT DATANG</b> ✨\n\n"
-        "<b>SILAHKAN PILIH PROVIDER ANDA</b>"
-    )
-    poster_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "biometrik_dse_menu.png")
+        row = c.execute("SELECT balance FROM users WHERE user_id=?", (u.id,)).fetchone()
+    text = (
+        "🤖 <b>BIOMETRIK DSE</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "💜 Selamat datang, <b>{}</b>!\n"
+        "Layanan Registrasi & Administrasi\n\n"
+        f"💰 Saldo: <b>{money(row['balance'])}</b>\n\n"
+        "🏷 <b>DAFTAR HARGA PROVIDER</b>\n"
+        "🟡 IM3 — Rp4.500/PCS\n"
+        "🟣 3ID — Rp4.500/PCS\n"
+        "🔴 SF — Rp4.500/PCS\n"
+        "🔵 AXIS — Rp5.500/PCS\n"
+        "🔵 XL — Rp5.500/PCS\n"
+        "⛔ TELKOMSEL — KOSONG\n\n"
+        "👑 <b>PROMO VIP</b>: setiap 50 PCS mendapat potongan Rp500/PCS.\n\n"
+        "👇 <b>SILAKAN PILIH PROVIDER</b> dengan menekan tombol di bawah."
+    ).format(u.first_name)
+    # Kirim poster desain bersama caption dan tombol provider yang benar-benar bisa diklik.
+    poster_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               "biometrik_dse_menu.png")
     if os.path.isfile(poster_path):
         with open(poster_path, "rb") as poster:
             await update.message.reply_photo(
-                photo=poster, caption=welcome, parse_mode="HTML",
+                photo=poster,
+                caption=text,
+                parse_mode="HTML",
                 reply_markup=provider_keyboard(),
             )
     else:
         await update.message.reply_text(
-            "🤖 <b>BIOMETRIK DSE — REGISTRASI</b>\n\n" + welcome +
-            "\n\n<i>Poster menu belum dipasang di folder bot.</i>",
-            parse_mode="HTML", reply_markup=provider_keyboard(),
+            text + "\\n\\n(Gambar menu belum ditemukan; letakkan biometrik_dse_menu.png "
+            "di folder yang sama dengan file bot.)",
+            parse_mode="HTML",
+            reply_markup=provider_keyboard(),
         )
 
 
@@ -207,59 +212,27 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "unavailable":
         await q.answer("Telkomsel sedang kosong.", show_alert=True)
     elif data.startswith("provider:"):
-        key = data.split(":", 1)[1]
-        selected = ["XL", "AXIS"] if key == "XL_AXIS" else [key]
-        if any(p not in PRICES for p in selected):
-            return
-        context.user_data["selected_providers"] = selected
-        context.user_data["stage"] = "select_more_providers"
-        await q.edit_message_text(
-            "✦ <b>BIOMETRIK DSE</b> ✦\n━━━━━━━━━━━━━━━━━━\n"
-            "<b>PROVIDER TERPILIH:</b>\n" +
-            "\n".join(f"✅ {p} — {money(PRICES[p])}/PCS" for p in selected) +
-            "\n\n➕ <b>TAMBAH PROVIDER</b>\nPilih provider lain atau tekan SELESAI, KIRIM LIST.",
-            parse_mode="HTML", reply_markup=additional_provider_keyboard(selected)
-        )
-    elif data.startswith("addprovider:"):
-        key = data.split(":", 1)[1]
-        members = ["XL", "AXIS"] if key == "XL_AXIS" else [key]
-        if any(p not in PRICES for p in members):
-            return
-        selected = context.user_data.setdefault("selected_providers", [])
-        if all(p in selected for p in members):
-            selected[:] = [p for p in selected if p not in members]
-        else:
-            for p in members:
-                if p not in selected:
-                    selected.append(p)
-        await q.edit_message_text(
-            "✦ <b>BIOMETRIK DSE</b> ✦\n━━━━━━━━━━━━━━━━━━\n"
-            "<b>PROVIDER TERPILIH:</b>\n" +
-            ("\n".join(f"✅ {p} — {money(PRICES[p])}/PCS" for p in selected) if selected else "Belum ada provider dipilih.") +
-            "\n\nPilih provider untuk menambah/membatalkan. Tekan <b>SELESAI, KIRIM LIST</b> jika sudah.",
-            parse_mode="HTML", reply_markup=additional_provider_keyboard(selected)
-        )
-    elif data == "providers_done":
-        selected = context.user_data.get("selected_providers", [])
-        if not selected:
-            await q.answer("Pilih minimal satu provider.", show_alert=True)
+        p = data.split(":", 1)[1]
+        if p not in PRICES:
             return
         context.user_data["stage"] = "order_list"
-        context.user_data["providers"] = selected
+        context.user_data["provider"] = p
         await q.edit_message_text(
-            "<b><i>✦ BIOMETRIK DSE ✦</i></b>\n"
-            "━━━━━━━━━━━━━━━━━━\n\n"
-            "<b><i>🔐 VALIDASI DATA</i></b>\n"
-            "<b><i>📋 SILAKAN KIRIM LIST ANDA</i></b>\n\n"
-            "<b><i>Pastikan data benar dan lengkap!</i></b>\n\n"
-            "<b><i>FORMAT:</i></b>\n"
-            "<code>085712345678 1234</code>\n\n"
-            "<b><i>✓ Nomor sesuai provider</i></b>\n"
-            "<b><i>✓ 4 digit ICCID wajib</i></b>\n"
-            "<b><i>✓ Tidak boleh duplikat</i></b>\n\n"
-            "<b><i>⚠️ DATA SALAH AKAN DITOLAK</i></b>\n"
-            "<b><i>Validasi format saja, bukan verifikasi resmi operator.</i></b>\n\n"
-            "<b><i>Ketik /batal untuk membatalkan.</i></b>",
+            f"<b><i>✦ PROVIDER {p} DIPILIH ✦</i></b>\n"
+            f"<b>💎 TARIF  {money(PRICES[p])} / PCS</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "<b>📥 KIRIM DAFTAR NOMOR</b>\n"
+            "<i>Masukkan nomor HP + 4 digit terakhir ICCID.</i>\n\n"
+            "<b>CONTOH FORMAT</b>\n"
+            "<code>085712345678 1234</code>\n"
+            "<code>089512345678 5678</code>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "<b>✓ Satu nomor setiap baris</b>\n"
+            "<b>✓ ICCID wajib 4 digit</b>\n"
+            "<b>✓ Nomor tidak boleh duplikat</b>\n\n"
+            "<b>⚠️ DATA SALAH AKAN DITOLAK</b>\n"
+            "<i>Ini pemeriksaan format, bukan verifikasi operator.</i>\n"
+            "<i>Ketik /batal untuk membatalkan.</i>",
             parse_mode="HTML"
         )
     elif data == "topup":
@@ -326,13 +299,6 @@ def detect_provider(phone):
     return "TIDAK DIKENAL"
 
 
-async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    context.user_data.clear()
-    await update.message.reply_text(
-        "❌ PESANAN DIBATALKAN", reply_markup=main_keyboard()
-    )
-
-
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     stage = context.user_data.get("stage")
@@ -395,94 +361,111 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def create_order_from_lines(update, context, lines):
+    """Tahap 3: validasi format nomor + 4 digit ICCID.
+
+    ICCID hanya diperiksa bentuknya dan tidak disimpan ke database.
+    """
     uid = update.effective_user.id
-    selected = context.user_data.get("providers", [])
-    if not selected:
-        await update.message.reply_text("Pilih provider terlebih dahulu dengan /start.")
+    provider = context.user_data.get("provider")
+    if provider not in PRICES:
+        await update.message.reply_text(
+            "<b><i>Provider tidak valid. Silakan mulai kembali dengan /start.</i></b>",
+            parse_mode="HTML",
+        )
         context.user_data.clear()
         return
 
-    grouped, invalid, unknown, not_selected = {}, [], [], []
+    numbers = []
+    invalid = []
+    duplicates = []
     seen = set()
-    for line in lines:
-        raw = line.strip()
-        if not raw:
+
+    for line_no, line in enumerate(lines, start=1):
+        raw_line = line.strip()
+        if not raw_line:
             continue
-        # Format: nomor HP + spasi + 4 digit terakhir ICCID.
-        # Empat digit ICCID hanya diperiksa formatnya dan tidak disimpan.
-        # Bot tidak meminta NIK, foto identitas, selfie, atau data biometrik.
-        parts = raw.split()
-        if len(parts) != 2 or not re.fullmatch(r"\d{4}", parts[1]):
-            invalid.append(raw)
+        # Format yang diterima: nomor HP, spasi, lalu tepat 4 digit ICCID.
+        parts = raw_line.split()
+        if len(parts) != 2:
+            invalid.append((line_no, raw_line))
             continue
         phone = normalize_phone(parts[0])
-        if not re.fullmatch(r"08\d{8,11}", phone):
-            invalid.append(raw)
+        iccid_last4 = parts[1]
+        if not re.fullmatch(r"08\d{8,11}", phone) or not re.fullmatch(r"\d{4}", iccid_last4):
+            invalid.append((line_no, raw_line))
             continue
         if phone in seen:
-            invalid.append(raw + " (duplikat)")
+            duplicates.append((line_no, phone))
             continue
         seen.add(phone)
-        provider = detect_provider(phone)
-        if provider not in PRICES:
-            unknown.append(phone)
-        elif provider not in selected:
-            not_selected.append((phone, provider))
-        else:
-            grouped.setdefault(provider, []).append(phone)
+        numbers.append(phone)
 
-    if not grouped:
+    # Tolak seluruh kiriman jika ada baris salah/duplikat agar member memperbaikinya dahulu.
+    if invalid or duplicates:
+        details = []
+        for line_no, value in invalid[:10]:
+            details.append(f"• Baris {line_no}: format salah")
+        for line_no, value in duplicates[:10]:
+            details.append(f"• Baris {line_no}: nomor duplikat ({value})")
+        detail_text = "\n".join(details) or "Periksa kembali daftar Anda."
         await update.message.reply_text(
-            "Tidak ada nomor yang cocok dengan provider pilihan. Periksa format dan pilihan provider, lalu kirim ulang."
+            "<b>⚠️ DAFTAR BELUM DITERIMA</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "<i>Perbaiki bagian berikut, lalu kirim ulang daftar:</i>\n\n"
+            f"{detail_text}\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "<b>FORMAT YANG BENAR</b>\n"
+            "<code>08xxxxxxxxxx 1234</code>",
+            parse_mode="HTML",
         )
         return
 
-    created, grand_total = [], 0
-    for provider, numbers in grouped.items():
-        total = len(numbers) * PRICES[provider]
-        grand_total += total
-        with db() as c:
-            cur = c.execute(
-                "INSERT INTO orders(user_id, provider, numbers, total_pcs, unit_price, status, created_at) "
-                "VALUES(?,?,?,?,?,?,?)",
-                (uid, provider, "\n".join(numbers), len(numbers), PRICES[provider],
-                 "MENUNGGU PERSETUJUAN ADMIN", datetime.now().isoformat(timespec="seconds"))
-            )
-            created.append((cur.lastrowid, provider, numbers, total))
+    if not numbers:
+        await update.message.reply_text(
+            "<b><i>Daftar masih kosong. Kirim nomor dan 4 digit ICCID sesuai format.</i></b>",
+            parse_mode="HTML",
+        )
+        return
+
+    mismatches = [(n, detect_provider(n)) for n in numbers if detect_provider(n) != provider]
+    total = len(numbers) * PRICES[provider]
+    with db() as c:
+        cur = c.execute(
+            "INSERT INTO orders(user_id, provider, numbers, total_pcs, unit_price, status, created_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (uid, provider, "\n".join(numbers), len(numbers), PRICES[provider],
+             "MENUNGGU PERSETUJUAN ADMIN", datetime.now().isoformat(timespec="seconds"))
+        )
+        oid = cur.lastrowid
 
     context.user_data.clear()
-    details = "\n".join(
-        f"• {provider}: {len(numbers)} PCS × {money(PRICES[provider])} = <b>{money(total)}</b> (Order #{oid})"
-        for oid, provider, numbers, total in created
-    )
+    mismatch_text = "\n".join(f"• {n} → perkiraan prefix {p}" for n, p in mismatches[:10])
     msg = (
-        "✦ <b>ＲＩＮＣＩＡＮ ＰＥＳＡＮＡＮ ＢＩＯＲＥＧ</b> ✦\n"
-        "━━━━━━━━━━━━━━━━━━\n" + details +
-        f"\n\n📦 <b>Total data diterima: {sum(len(x[2]) for x in created)} PCS</b>"
-        f"\n💰 <b>Estimasi total: {money(grand_total)}</b>"
-        f"\n\n🟡 Status: MENUNGGU PEMERIKSAAN ADMIN"
-        "\nSaldo belum dipotong. Tagihan final dihitung dari hasil yang sukses."
+        f"<b><i>✦ RINCIAN PESANAN #{oid} ✦</i></b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"<b><i>Provider: {provider}</i></b>\n"
+        f"<b><i>Jumlah: {len(numbers)} PCS</i></b>\n"
+        f"<b><i>Tarif: {money(PRICES[provider])}/PCS</i></b>\n"
+        f"<b><i>Estimasi: {money(total)}</i></b>\n\n"
+        "<b><i>🟡 STATUS: MENUNGGU PEMERIKSAAN ADMIN</i></b>\n"
+        "<i>Saldo belum dipotong. Tagihan final dihitung dari hasil sukses.</i>"
     )
-    if invalid:
-        msg += f"\n⚠️ Baris tidak valid: {len(invalid)}"
-    if unknown:
-        msg += "\n⚠️ Prefix tidak dikenal: " + ", ".join(unknown[:10])
-    if not_selected:
-        msg += "\n⚠️ Nomor dari provider yang tidak dipilih: " + ", ".join(f"{n} ({p})" for n, p in not_selected[:10])
+    if mismatch_text:
+        msg += "\n\n<b><i>⚠️ PERIKSA KEMBALI PREFIX:</i></b>\n" + mismatch_text
     await update.message.reply_text(msg, parse_mode="HTML", reply_markup=main_keyboard())
 
     for aid in ADMIN_IDS:
-        for oid, provider, numbers, total in created:
-            try:
-                await context.bot.send_message(
-                    aid,
-                    f"📥 PESANAN BIOREG #{oid}\nUser: {uid}\nProvider: {provider}\n"
-                    f"Jumlah: {len(numbers)} PCS\nEstimasi: {money(total)}\n"
-                    "Nomor untuk pemeriksaan administratif:\n" + "\n".join(numbers[:50]),
-                    reply_markup=admin_order_keyboard(oid)
-                )
-            except Exception:
-                log.exception("Cannot notify admin")
+        try:
+            await context.bot.send_message(
+                aid,
+                f"📥 PESANAN BARU #{oid}\nUser: {uid}\nProvider: {provider}\n"
+                f"Jumlah: {len(numbers)} PCS\nEstimasi: {money(total)}\n"
+                f"Prefix perlu diperiksa: {len(mismatches)}\n"
+                "Nomor (ICCID tidak disimpan):\n" + "\n".join(numbers[:50]),
+                reply_markup=admin_order_keyboard(oid),
+            )
+        except Exception:
+            log.exception("Cannot notify admin")
 
 
 async def admin_callback(update, context):
@@ -703,7 +686,6 @@ def main():
     init_db()
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("batal", cancel_command))
     app.add_handler(CommandHandler("hasil", admin_commands))
     app.add_handler(CommandHandler("tambahsaldo", add_balance_command))
     app.add_handler(CommandHandler("topup_ok", admin_commands))
@@ -716,4 +698,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
