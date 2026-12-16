@@ -10,6 +10,10 @@ import os
 from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
+try:
+    import pytesseract
+except ImportError:
+    pytesseract = None
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction, ParseMode
@@ -342,6 +346,26 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
     )
 
 
+def extract_ocr_amount(text: str) -> int | None:
+    """Ambil kandidat nominal rupiah dari teks OCR; hasil tetap perlu validasi admin."""
+    import re
+    candidates = []
+    patterns = (
+        r"(?:rp\s*)?([0-9]{1,3}(?:[.,][0-9]{3})+)",
+        r"(?:rp\s*)?([0-9]{4,})",
+    )
+    for pattern in patterns:
+        for match in re.finditer(pattern, text.lower()):
+            raw = re.sub(r"[^0-9]", "", match.group(1))
+            if raw:
+                value = int(raw)
+                if 1000 <= value <= 100_000_000:
+                    candidates.append(value)
+    # OCR dapat menangkap saldo/nomor referensi; jangan menebak bila ambigu.
+    unique = sorted(set(candidates))
+    return unique[0] if len(unique) == 1 else None
+
+
 async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     if message is None or not context.user_data.get("awaiting_transfer_proof"):
@@ -372,6 +396,8 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
         with Image.open(io.BytesIO(image_bytes)) as proof_image:
             image_width, image_height = proof_image.size
             image_format = proof_image.format or "Tidak diketahui"
+            # OCR hanya pemeriksaan awal; bukan bukti dana masuk.
+            ocr_text = pytesseract.image_to_string(proof_image, lang="eng+ind") if pytesseract else ""
     except (UnidentifiedImageError, OSError, ValueError):
         await progress.edit_text(
             "⚠️ <b>BUKTI TIDAK DAPAT DIBACA</b>\n\n"
@@ -392,6 +418,28 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
             )
         except Exception:
             logger.debug("Tidak dapat memperbarui animasi bukti", exc_info=True)
+
+    total = int(context.user_data.get("payment_total", 0) or 0)
+    minimum_payment = (total + 1) // 2  # pembulatan ke atas agar benar-benar >= 50%
+    ocr_amount = extract_ocr_amount(ocr_text) if ocr_text else None
+    normalized_ocr = " ".join((ocr_text or "").lower().split())
+    recipient_dana = any(token in normalized_ocr for token in ("089673476666", "89673476666"))
+    recipient_qris = "dse store" in normalized_ocr or "dse store service" in normalized_ocr
+    recipient_found = recipient_dana or recipient_qris
+
+    # Tolak otomatis hanya jika OCR menemukan satu nominal secara tidak ambigu
+    # dan nilainya jelas di bawah 50%. Ketidakjelasan diarahkan ke admin, bukan ditebak.
+    if ocr_amount is not None and ocr_amount < minimum_payment:
+        await progress.edit_text(
+            "❌ <b>BUKTI TRANSFER DITOLAK</b>\n\n"
+            f"Nominal yang terbaca: <b>Rp{ocr_amount:,}</b>\n".replace(",", ".") +
+            f"Minimal pembayaran 50%: <b>Rp{minimum_payment:,}</b>\n\n".replace(",", ".") +
+            "Silakan bayar minimal 50% dari total tagihan lalu kirim bukti yang benar.\n"
+            "Jika hasil pembacaan OCR keliru, hubungi admin untuk pemeriksaan manual.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=cancel_keyboard(),
+        )
+        return
 
     if not ADMIN_IDS:
         await progress.edit_text(
@@ -416,7 +464,9 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
         f"Jumlah nomor: {len(context.user_data.get('submitted_number_list', []))}\n"
         f"Total tagihan: Rp{total:,}.\n".replace(",", ".") +
         f"File bukti: {image_format}, {image_width} × {image_height} px, {len(image_bytes):,} byte.\n".replace(",", ".") +
-        "Penerima/merchant yang tertulis pada gambar: periksa langsung pada foto (belum diekstrak otomatis).\n\n"
+        f"Nominal kandidat OCR: {('Rp' + format(ocr_amount, ',d').replace(',', '.')) if ocr_amount is not None else 'Tidak terbaca/ambigu'}.\n" +
+        f"Penerima terdeteksi OCR: {'indikasi DANA/QRIS DSE' if recipient_found else 'belum terkonfirmasi; periksa foto'}.\n" +
+        f"Teks OCR: {(ocr_text[:900] if ocr_text else 'OCR tidak tersedia') }\n\n"
         "Periksa nama penerima, nominal, tanggal/waktu, ID/referensi transaksi, dan mutasi rekening. "
         "Jangan menyetujui hanya berdasarkan tampilan gambar."
     )
@@ -483,4 +533,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-                
