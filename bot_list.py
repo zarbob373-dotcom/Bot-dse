@@ -201,31 +201,28 @@ async def saldo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-async def pembayaran(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Tampilkan QRIS DSE dan nomor DANA yang diberikan pemilik bot."""
-    caption = (
-        "🧾 *INFO PEMBAYARAN BOT LIST DSE*\n"
+async def kirim_metode_pembayaran(chat_id, context, tambahan=""):
+    pesan = (
+        "💳 *METODE PEMBAYARAN DSE STORE*\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "💰 DP awal: *40%* dari total order\n"
-        "💵 Pelunasan: *60%* dari total order\n\n"
-        "*1. QRIS*\n"
-        "Merchant tertera: *DSE STORE, Service*\n"
-        "NMID: `ID1026648389801`\n\n"
-        "*2. DANA*\n"
-        "Nomor tujuan: `089673476666`\n\n"
-        "Setelah membayar, kirim bukti pembayaran ke bot dan tuliskan ID order.\n"
-        "⚠️ Pastikan nama merchant/tujuan dan nominal sesuai sebelum menekan bayar. "
-        "Bukti screenshot/OCR bukan konfirmasi uang masuk; status lunas hanya ditetapkan setelah admin memeriksa transaksi pada akun penerima."
+        "1) *QRIS* — DSE STORE, Service\n"
+        "   NMID: `ID1026648389801`\n"
+        "2) *DANA* — `089673476666`\n\n"
+        f"{tambahan}"
+        "📌 Setelah membayar, kirim bukti pembayaran di chat pribadi bot.\n"
+        "⏳ Pembayaran baru dinyatakan diterima setelah admin memeriksa mutasi/referensi transaksi. "
+        "OCR hanya membaca teks pada bukti dan bukan verifikasi uang masuk."
     )
-    qris_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qris_dse.jpg")
-    if os.path.isfile(qris_path):
-        with open(qris_path, "rb") as photo:
-            await update.message.reply_photo(photo=photo, caption=caption, parse_mode="Markdown")
-    else:
-        await update.message.reply_text(
-            caption + "\n\n⚠️ Gambar QRIS belum ditemukan di server. Upload file `qris_dse.jpg` satu folder dengan file bot.",
-            parse_mode="Markdown"
-        )
+    try:
+        with open(os.path.join(os.path.dirname(__file__), "qris_dse.jpg"), "rb") as foto:
+            await context.bot.send_photo(chat_id=chat_id, photo=foto, caption=pesan, parse_mode="Markdown")
+    except FileNotFoundError:
+        await context.bot.send_message(chat_id=chat_id, text=pesan, parse_mode="Markdown")
+        log.error("File qris_dse.jpg tidak ditemukan di folder bot.")
+
+
+async def pembayaran(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await kirim_metode_pembayaran(update.effective_chat.id, context)
 
 
 async def bantuan(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -338,6 +335,16 @@ async def konfirmasi_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Status: MENUNGGU DP\n\n"
         "Kirim bukti pembayaran melalui chat pribadi bot.",
         parse_mode="Markdown"
+    )
+
+    await kirim_metode_pembayaran(
+        q.message.chat_id,
+        context,
+        tambahan=(
+            f"🧾 *Order:* `#{oid}`\n"
+            f"💰 *DP yang harus dibayar:* {rp(d['dp'])}\n"
+            f"💵 *Sisa pelunasan:* {rp(d['total'] - d['dp'])}\n\n"
+        )
     )
 
     if ADMIN_ID:
