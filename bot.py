@@ -1,26 +1,37 @@
-"""BIOMETRIK DSE - Tahap 1: menu utama dan pilihan provider.
+"""BIOMETRIK DSE - Tahap 4: menu provider dan validasi awal daftar nomor.
 
-Bot ini hanya menampilkan menu dan menerima pilihan provider.
-Belum ada koneksi API operator atau proses registrasi otomatis.
+Pemeriksaan prefix hanya indikasi awal, bukan verifikasi operator resmi.
 """
 
+import asyncio
 import logging
 import os
 from pathlib import Path
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ParseMode
-from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
+from telegram.constants import ChatAction, ParseMode
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 BASE_DIR = Path(__file__).resolve().parent
 POSTER_PATH = BASE_DIR / "biometrik_dse_menu.png"
+QRIS_PATH = BASE_DIR / "qris_dse_store.jpg"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+DANA_NUMBER = "089673476666"
 
 PROVIDERS = {
     "im3": ("🟡 IM3", "Rp4.500"),
     "3id": ("🟣 3ID", "Rp4.500"),
     "smartfren": ("🔴 SMARTFREN", "Rp4.500"),
     "xl_axis": ("🔵 XL / AXIS", "Rp5.500"),
+}
+
+# Pemetaan prefix umum untuk pemeriksaan awal berdasarkan nomor.
+# Prefix bukan bukti definitif operator karena nomor dapat berpindah operator.
+PROVIDER_PREFIXES = {
+    "im3": ("0814", "0815", "0816", "0855", "0856", "0857", "0858"),
+    "3id": ("0895", "0896", "0897", "0898", "0899"),
+    "smartfren": ("0881", "0882", "0883", "0884", "0885", "0886", "0887", "0888", "0889"),
+    "xl_axis": ("0817", "0818", "0819", "0859", "0877", "0878", "0831", "0832", "0833", "0838"),
 }
 
 logging.basicConfig(
@@ -46,6 +57,17 @@ def add_provider_keyboard(selected: list[str]) -> InlineKeyboardMarkup:
     rows.append([InlineKeyboardButton("✅ Selesai memilih", callback_data="provider:done")])
     rows.append([InlineKeyboardButton("❌ Batal", callback_data="provider:cancel")])
     return InlineKeyboardMarkup(rows)
+
+
+def cancel_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton("❌ Batal", callback_data="provider:cancel")]])
+
+
+def topup_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("💳 TOP UP SEKARANG", callback_data="provider:topup")],
+        [InlineKeyboardButton("❌ Batal", callback_data="provider:cancel")],
+    ])
 
 
 def selected_provider_keyboard() -> InlineKeyboardMarkup:
@@ -94,8 +116,38 @@ async def provider_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     action = query.data.split(":", 1)[1]
     selected = context.user_data.setdefault("selected_providers", [])
 
+    if action == "topup":
+        if not context.user_data.get("awaiting_payment"):
+            await query.answer("Tidak ada tagihan top up yang menunggu.", show_alert=True)
+            return
+        payment_caption = (
+            "💳 <b>METODE PEMBAYARAN</b>\n\n"
+            f"<b>DANA:</b> <code>{DANA_NUMBER}</code>\n"
+            "<b>QRIS DSE STORE:</b> silakan scan kode QRIS pada gambar ini.\n\n"
+            "Setelah membayar, kirim bukti pembayaran di chat ini.\n"
+            "<i>Pembayaran akan diperiksa admin. Jangan pernah mengirim PIN atau OTP.</i>"
+        )
+        if QRIS_PATH.is_file():
+            with QRIS_PATH.open("rb") as qris:
+                await query.message.reply_photo(
+                    photo=qris,
+                    caption=payment_caption,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=cancel_keyboard(),
+                )
+        else:
+            await query.message.reply_text(
+                payment_caption,
+                parse_mode=ParseMode.HTML,
+                reply_markup=cancel_keyboard(),
+            )
+        return
+
     if action == "cancel":
         context.user_data.pop("selected_providers", None)
+        context.user_data.pop("awaiting_number_list", None)
+        context.user_data.pop("submitted_number_list", None)
+        context.user_data.pop("awaiting_payment", None)
         await query.message.reply_text(
             "❌ <b>PROSES DIBATALKAN</b>\n\n"
             "Pilihan provider telah dihapus. Ketik /start jika ingin memulai kembali.",
@@ -119,13 +171,23 @@ async def provider_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         summary = "\n".join(
             f"• {PROVIDERS[key][0]} — {PROVIDERS[key][1]}/PCS" for key in selected
         )
+        context.user_data["awaiting_number_list"] = True
         await query.message.reply_text(
             "🎉 <b>PILIHAN PROVIDER SELESAI</b>\n\n"
             f"{summary}\n\n"
-            "Pilihan provider Anda sudah dicatat oleh bot.",
+            "📥 <b>SILAKAN KIRIM LIST ANDA</b>\n"
+            "<b><i>Kirim daftar nomor sesuai format berikut:</i></b>\n\n"
+            "<pre>085712345678 1234\n089512345678 5678\n081234567890 9012</pre>"
+            "<b><i>Ketentuan:</i></b>\n"
+            "<i>• Satu nomor setiap baris</i>\n"
+            "<i>• Nomor HP, spasi, 4 digit terakhir ICCID</i>\n"
+            "<b><i>• Minimal 3 nomor dalam satu pesan</i></b>\n"
+            "<i>• Nomor tidak boleh duplikat</i>\n"
+            "<i>• Prefix nomor harus sesuai provider yang dipilih</i>\n\n"
+            "<i>Pemeriksaan provider memakai prefix nomor sebagai pengecekan awal, bukan verifikasi resmi operator.</i>",
             parse_mode=ParseMode.HTML,
+            reply_markup=cancel_keyboard(),
         )
-        context.user_data.pop("selected_providers", None)
         return
 
     provider = PROVIDERS.get(action)
@@ -154,6 +216,123 @@ async def provider_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     )
 
 
+async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    if message is None or not context.user_data.get("awaiting_number_list"):
+        return
+
+    raw = (message.text or "").strip()
+    if not raw:
+        return
+
+    import re
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    parsed = []
+    errors = []
+    seen = set()
+    selected = context.user_data.get("selected_providers", [])
+
+    if len(lines) < 3:
+        await message.reply_text(
+            "⚠️ <b>JUMLAH NOMOR BELUM CUKUP</b>\n\n"
+            f"Anda mengirim <b>{len(lines)}</b> nomor. Minimal <b>3 nomor</b> dalam satu pesan.\n"
+            "Silakan edit daftar dan kirim ulang.\n\n"
+            "Format: <code>nomorHP spasi 4digitICCID</code>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=cancel_keyboard(),
+        )
+        return
+
+    for line_no, line in enumerate(lines, start=1):
+        match = re.fullmatch(r"(08\d{8,11})\s+(\d{4})", line)
+        if not match:
+            errors.append(f"Baris {line_no}: format tidak sesuai (gunakan 08xxxxxxxxxx spasi 4 digit ICCID).")
+            continue
+        phone, iccid4 = match.groups()
+        if phone in seen:
+            errors.append(f"Baris {line_no}: nomor duplikat ({phone}).")
+            continue
+        seen.add(phone)
+
+        matched_provider = next(
+            (key for key, prefixes in PROVIDER_PREFIXES.items() if phone.startswith(prefixes)),
+            None,
+        )
+        if matched_provider is None:
+            errors.append(f"Baris {line_no}: prefix nomor {phone} tidak dikenali.")
+            continue
+        if matched_provider not in selected:
+            expected = ", ".join(PROVIDERS[key][0] for key in selected)
+            errors.append(
+                f"Baris {line_no}: {phone} terdeteksi {PROVIDERS[matched_provider][0]}, "
+                f"bukan provider pilihan ({expected})."
+            )
+            continue
+        parsed.append((phone, iccid4))
+
+    if errors or len(parsed) < 3:
+        detail = "\n".join(errors) if errors else "Jumlah nomor valid kurang dari 3."
+        await message.reply_text(
+            "⚠️ <b>LIST PERLU DIEDIT</b>\n\n"
+            f"{detail}\n\n"
+            "<b><i>Silakan perbaiki daftar lalu kirim ulang minimal 3 nomor.</i></b>\n"
+            "<i>Format: <code>nomorHP spasi 4digitICCID</code>, satu nomor per baris.</i>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=cancel_keyboard(),
+        )
+        return
+
+    # Hitung jumlah per provider dari prefix yang terdeteksi, lalu kalikan tarif.
+    counts = {key: 0 for key in selected}
+    for phone, _iccid4 in parsed:
+        detected = next(
+            (key for key, prefixes in PROVIDER_PREFIXES.items() if phone.startswith(prefixes)),
+            None,
+        )
+        if detected in counts:
+            counts[detected] += 1
+
+    total = sum(counts[key] * int(PROVIDERS[key][1].replace("Rp", "").replace(".", "")) for key in counts)
+    summary = "\n".join(
+        f"• {PROVIDERS[key][0]}: <b>{counts[key]} nomor × {PROVIDERS[key][1]}</b>"
+        for key in selected if counts[key]
+    )
+
+    context.user_data["submitted_number_list"] = parsed
+    context.user_data["awaiting_number_list"] = False
+    context.user_data["awaiting_payment"] = True
+
+    # Animasi teks ketikan berjalan; tombol Batal tetap aktif selama deteksi.
+    progress = await message.reply_text(
+        "⌛ <b>MOHON TUNGGU</b>\n\n<i>Sedang mendeteksi jumlah top up</i> ·",
+        parse_mode=ParseMode.HTML,
+        reply_markup=cancel_keyboard(),
+    )
+    for dots in ("··", "···", "····"):
+        await message.get_bot().send_chat_action(chat_id=message.chat_id, action=ChatAction.TYPING)
+        await asyncio.sleep(0.65)
+        try:
+            await progress.edit_text(
+                "⌛ <b>MOHON TUNGGU</b>\n\n<i>Sedang mendeteksi jumlah top up</i> " + dots,
+                parse_mode=ParseMode.HTML,
+                reply_markup=cancel_keyboard(),
+            )
+        except Exception:
+            logger.debug("Tidak dapat memperbarui animasi status", exc_info=True)
+
+    formatted_total = f"{total:,}".replace(",", ".")
+    await progress.edit_text(
+        "✅ <b>PERHITUNGAN SELESAI</b>\n\n"
+        f"Jumlah nomor: <b>{len(parsed)} PCS</b>\n"
+        f"{summary}\n\n"
+        f"💰 <b>TOTAL TOP UP: Rp{formatted_total}</b>\n\n"
+        "Tekan tombol <b>TOP UP SEKARANG</b> untuk melihat metode pembayaran.\n"
+        "<i>Perhitungan berdasarkan tarif dan prefix nomor; bukan konfirmasi operator.</i>",
+        parse_mode=ParseMode.HTML,
+        reply_markup=topup_keyboard(),
+    )
+
+
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_message:
         await update.effective_message.reply_text(
@@ -169,8 +348,9 @@ def main() -> None:
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CallbackQueryHandler(provider_selected, pattern=r"^provider:"))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, receive_number_list))
 
-    logger.info("BIOMETRIK DSE berjalan. Tahap 1: menu utama.")
+    logger.info("BIOMETRIK DSE berjalan. Tahap 4: validasi minimal 3 nomor, format, prefix, dan duplikat.")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
