@@ -247,14 +247,19 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["stage"] = "order_list"
         context.user_data["providers"] = selected
         await q.edit_message_text(
-            "✦ <b>ＢＩＯＲＥＧ ＤＳＥ</b> ✦\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "📋 <b>SILAKAN KIRIM LIST ANDA</b>\n\n"
-            "Provider yang dipilih: " + ", ".join(selected) + "\n\n"
-            "Kirim nomor yang akan diproses, satu nomor per baris, atau unggah file .txt.\n"
-            "Bot akan mengelompokkan berdasarkan perkiraan prefix nomor.\n\n"
-            "<i>Deteksi prefix bukan verifikasi resmi operator. Periksa hasilnya sebelum pembayaran.</i>\n"
-            "Ketik /batal untuk membatalkan.",
+            "<b><i>✦ BIOMETRIK DSE ✦</i></b>\n"
+            "━━━━━━━━━━━━━━━━━━\n\n"
+            "<b><i>🔐 VALIDASI DATA</i></b>\n"
+            "<b><i>📋 SILAKAN KIRIM LIST ANDA</i></b>\n\n"
+            "<b><i>Pastikan data benar dan lengkap!</i></b>\n\n"
+            "<b><i>FORMAT:</i></b>\n"
+            "<code>085712345678 1234</code>\n\n"
+            "<b><i>✓ Nomor sesuai provider</i></b>\n"
+            "<b><i>✓ 4 digit ICCID wajib</i></b>\n"
+            "<b><i>✓ Tidak boleh duplikat</i></b>\n\n"
+            "<b><i>⚠️ DATA SALAH AKAN DITOLAK</i></b>\n"
+            "<b><i>Validasi format saja, bukan verifikasi resmi operator.</i></b>\n\n"
+            "<b><i>Ketik /batal untuk membatalkan.</i></b>",
             parse_mode="HTML"
         )
     elif data == "topup":
@@ -319,6 +324,13 @@ def detect_provider(phone):
         if phone.startswith(prefixes):
             return provider
     return "TIDAK DIKENAL"
+
+
+async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data.clear()
+    await update.message.reply_text(
+        "❌ PESANAN DIBATALKAN", reply_markup=main_keyboard()
+    )
 
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -396,13 +408,19 @@ async def create_order_from_lines(update, context, lines):
         raw = line.strip()
         if not raw:
             continue
-        # Terima nomor HP saja; jangan meminta atau menyimpan NIK, foto identitas,
-        # selfie, atau data biometrik pada bot ini.
-        phone = normalize_phone(raw)
+        # Format: nomor HP + spasi + 4 digit terakhir ICCID.
+        # Empat digit ICCID hanya diperiksa formatnya dan tidak disimpan.
+        # Bot tidak meminta NIK, foto identitas, selfie, atau data biometrik.
+        parts = raw.split()
+        if len(parts) != 2 or not re.fullmatch(r"\d{4}", parts[1]):
+            invalid.append(raw)
+            continue
+        phone = normalize_phone(parts[0])
         if not re.fullmatch(r"08\d{8,11}", phone):
             invalid.append(raw)
             continue
         if phone in seen:
+            invalid.append(raw + " (duplikat)")
             continue
         seen.add(phone)
         provider = detect_provider(phone)
@@ -685,6 +703,7 @@ def main():
     init_db()
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("batal", cancel_command))
     app.add_handler(CommandHandler("hasil", admin_commands))
     app.add_handler(CommandHandler("tambahsaldo", add_balance_command))
     app.add_handler(CommandHandler("topup_ok", admin_commands))
@@ -697,3 +716,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
