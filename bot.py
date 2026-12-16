@@ -342,37 +342,100 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
     context.user_data["provider_counts"] = counts
     context.user_data["payment_total"] = total
     context.user_data["awaiting_number_list"] = False
-    context.user_data["awaiting_payment"] = True
 
-    # Animasi teks ketikan berjalan; tombol Batal tetap aktif selama deteksi.
+    member_id = update.effective_user.id
+    member_balance = get_balance(member_id)
+    minimum_half = (total + 1) // 2
+    remaining = max(0, total - member_balance)
+    order_record = {
+        "name": update.effective_user.full_name,
+        "number_list": parsed,
+        "providers": list(selected),
+        "total": total,
+        "balance": member_balance,
+        "remaining": remaining,
+    }
+    context.user_data["stage5_order"] = order_record
+
     progress = await message.reply_text(
-        "⌛ <b>MOHON TUNGGU</b>\n\n<i>Sedang mendeteksi jumlah top up</i> ·",
-        parse_mode=ParseMode.HTML,
-        reply_markup=cancel_keyboard(),
+        "⌛ <b>MOHON TUNGGU</b>\n\n<i>Sedang menghitung total order dan saldo Anda...</i>",
+        parse_mode=ParseMode.HTML, reply_markup=cancel_keyboard()
     )
-    for dots in ("··", "···", "····"):
-        await message.get_bot().send_chat_action(chat_id=message.chat_id, action=ChatAction.TYPING)
-        await asyncio.sleep(0.65)
-        try:
-            await progress.edit_text(
-                "⌛ <b>MOHON TUNGGU</b>\n\n<i>Sedang mendeteksi jumlah top up</i> " + dots,
-                parse_mode=ParseMode.HTML,
-                reply_markup=cancel_keyboard(),
-            )
-        except Exception:
-            logger.debug("Tidak dapat memperbarui animasi status", exc_info=True)
+    await asyncio.sleep(0.5)
 
-    formatted_total = f"{total:,}".replace(",", ".")
-    await progress.edit_text(
-        "✅ <b>PERHITUNGAN SELESAI</b>\n\n"
-        f"Jumlah nomor: <b>{len(parsed)} PCS</b>\n"
-        f"{summary}\n\n"
-        f"💰 <b>TOTAL TOP UP: Rp{formatted_total}</b>\n\n"
-        "Tekan tombol <b>TOP UP SEKARANG</b> untuk melihat metode pembayaran.\n"
-        "<i>Perhitungan berdasarkan tarif dan prefix nomor; bukan konfirmasi operator.</i>",
-        parse_mode=ParseMode.HTML,
-        reply_markup=topup_keyboard(),
+    if member_balance >= minimum_half:
+        await dispatch_order_to_admin(
+            message.get_bot(), member_id, order_record, member_balance, total, remaining
+        )
+        await progress.edit_text(
+            "⌛ <b>MOHON TUNGGU</b>\n\n"
+            "<b>ORDERAN ANDA SEDANG DIPROSES.</b>\n"
+            f"Sisa pembayaran: <b>Rp{remaining:,}</b>".replace(",", "."),
+            parse_mode=ParseMode.HTML
+        )
+    else:
+        context.user_data["awaiting_payment"] = True
+        await progress.edit_text(
+            "⚠️ <b>SALDO BELUM MENCAPAI 50% DARI TOTAL ORDER</b>\n\n"
+            f"Total order: <b>Rp{total:,}</b>\n".replace(",", ".") +
+            f"Saldo Anda: <b>Rp{member_balance:,}</b>\n".replace(",", ".") +
+            f"Kekurangan top up: <b>Rp{remaining:,}</b>\n\n".replace(",", ".") +
+            "Silakan tekan TOP UP SEKARANG untuk memilih DANA atau QRIS. "
+            "Bukti pembayaran akan diperiksa admin sebelum saldo ditambahkan.",
+            parse_mode=ParseMode.HTML, reply_markup=topup_keyboard()
+        )
+
+
+async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: int, total: int, remaining: int) -> None:
+    """Kirim rekap dan seluruh list ke admin; saldo belum dipotong di tahap ini."""
+    if not ADMIN_IDS:
+        logger.error("ADMIN_IDS kosong; order %s belum dapat dikirim ke admin", member_id)
+        return
+    rows = record.get("number_list", [])
+    providers = record.get("providers", [])
+    provider_text = ", ".join(PROVIDERS[k][0] for k in providers if k in PROVIDERS) or "-"
+    list_text = "\n".join(f"{i}. {phone} {iccid4}" for i, (phone, iccid4) in enumerate(rows, 1))
+    caption = (
+        "📥 <b>PENGAJUAN ORDER BIOMETRIK DSE</b>\n\n"
+        f"Member: {record.get('name', 'Member')}\n"
+        f"Telegram ID: <code>{member_id}</code>\n"
+        f"Provider: {provider_text}\n"
+        f"Jumlah nomor: <b>{len(rows)}</b>\n"
+        f"Total order: <b>Rp{total:,}</b>\n".replace(",", ".") +
+        f"Saldo member saat pengajuan: <b>Rp{balance:,}</b>\n".replace(",", ".") +
+        f"Sisa pembayaran: <b>Rp{remaining:,}</b>\n\n".replace(",", ".") +
+        "<b>LIST MEMBER:</b>\n" + (list_text[:3000] if list_text else "List tidak tersedia")
     )
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("▶️ PROSES", callback_data=f"stage5:process:{member_id}")],
+        [InlineKeyboardButton("❌ BATAL", callback_data=f"stage5:cancel:{member_id}")],
+    ])
+    for admin_id in ADMIN_IDS:
+        try:
+            await bot.send_message(chat_id=admin_id, text=caption, parse_mode=ParseMode.HTML,
+                                   reply_markup=keyboard)
+        except Exception:
+            logger.exception("Gagal mengirim pengajuan order ke admin %s", admin_id)
+
+
+async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or not query.data:
+        return
+    if query.from_user.id not in ADMIN_IDS:
+        await query.answer("Khusus admin.", show_alert=True)
+        return
+    await query.answer()
+    _, action, raw_member_id = query.data.split(":")
+    member_id = int(raw_member_id)
+    if action == "process":
+        await query.message.reply_text(
+            f"✅ Order member {member_id} ditandai mulai dikerjakan. Status proses sudah dikirim ke member."
+        )
+    elif action == "cancel":
+        await context.bot.send_message(chat_id=member_id,
+            text="❌ Pengajuan order dibatalkan admin. Saldo belum dipotong.")
+        await query.message.reply_text("Pengajuan dibatalkan. Saldo tidak dipotong.")
 
 
 def extract_ocr_amount(text: str) -> int | None:
@@ -511,6 +574,8 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
         "name": user.full_name if user else "Member",
         "total": int(total),
         "proof_file_id": message.photo[-1].file_id,
+        "number_list": context.user_data.get("submitted_number_list", []),
+        "providers": context.user_data.get("selected_providers", []),
     }
     admin_keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("💰 INPUT NOMINAL SALDO", callback_data=f"stage6:amount:{user.id}")],
@@ -577,11 +642,22 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         balance = add_balance(member_id, amount)
         PENDING_STAGE6.pop(member_id, None)
         await context.bot.send_message(chat_id=record["chat_id"],
-            text=("✅ SALDO BERHASIL DITAMBAHKAN\n"
+            text=("✅ SALDO BERHASIL DITAMBAHKAN\\n"
                   f"Nominal ditambahkan: Rp{amount:,}".replace(",", ".") +
-                  f"\nSaldo Anda sekarang: Rp{balance:,}".replace(",", ".") +
-                  "\n\n⌛ MOHON TUNGGU\nORDERAN ANDA SEDANG DIPROSES"))
-        await query.message.reply_text(f"Saldo member {member_id} berhasil ditambahkan.")
+                  f"\\nSaldo Anda sekarang: Rp{balance:,}".replace(",", ".") +
+                  "\\n\\n⌛ MOHON TUNGGU\\nORDERAN ANDA SEDANG DIPROSES"))
+        order_record = {
+            "name": record.get("name", "Member"),
+            "number_list": record.get("number_list", []),
+            "providers": record.get("providers", []),
+            "total": int(record.get("total", 0)),
+        }
+        total_order = int(record.get("total", 0))
+        remaining_order = max(0, total_order - balance)
+        await dispatch_order_to_admin(context.bot, member_id, order_record, balance,
+                                      total_order, remaining_order)
+        await query.message.reply_text(f"Saldo member {member_id} berhasil ditambahkan dan order dikirim ke admin.")
+
 
 
 async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -636,6 +712,7 @@ def main() -> None:
     app.add_handler(CommandHandler("batal", cancel_command))
     app.add_handler(CallbackQueryHandler(provider_selected, pattern=r"^provider:"))
     app.add_handler(CallbackQueryHandler(stage6_admin_callback, pattern=r"^stage6:(amount|approve|reject):\d+$"))
+    app.add_handler(CallbackQueryHandler(stage5_admin_callback, pattern=r"^stage5:(process|cancel):\d+$"))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
     # Handler teks umum menangani dua kondisi: input nominal admin dan list member.
     # receive_number_list memanggil receive_admin_amount terlebih dahulu.
