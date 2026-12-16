@@ -36,12 +36,6 @@ try:
 except Exception:
     OCR_AVAILABLE = False
 
-# Pemetaan prefix hanya indikasi awal dan dapat berubah karena portabilitas nomor.
-# Isi JSON ini dari daftar prefix yang Anda verifikasi sendiri; jangan anggap sebagai bukti operator.
-try:
-    PROVIDER_PREFIXES = json.loads(os.getenv("PROVIDER_PREFIXES_JSON", "{}"))
-except json.JSONDecodeError:
-    PROVIDER_PREFIXES = {}
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0") or 0)  # kompatibilitas versi lama
@@ -117,8 +111,8 @@ def menu():
         [
             [KeyboardButton("📝 REGISTRASI"), KeyboardButton("📦 ORDER SAYA")],
             [KeyboardButton("💰 CEK HARGA"), KeyboardButton("▶️ LANJUT ORDER")],
-            [KeyboardButton("💳 SALDO / TOP UP"), KeyboardButton("🧾 PEMBAYARAN")],
-            [KeyboardButton("📋 FORMAT LIST"), KeyboardButton("🆘 ADMIN")],
+            [KeyboardButton("🧾 PEMBAYARAN"), KeyboardButton("📋 FORMAT LIST")],
+            [KeyboardButton("🆘 ADMIN")],
         ],
         resize_keyboard=True,
         is_persistent=True,
@@ -151,7 +145,6 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "📝 *Registrasi* — buat order baru\n"
         "▶️ *Lanjut Order* — teruskan order tertunda\n"
         "💰 *Cek Harga* — lihat harga provider\n"
-        "💳 *Saldo / Top Up* — informasi saldo\n"
         "📋 *Format List* — panduan format\n"
         "📦 *Order Saya* — riwayat dan status\n"
         "🧾 *Pembayaran* — DP dan sisa pembayaran\n"
@@ -190,40 +183,29 @@ async def format_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-async def saldo(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "💳 *SALDO & TOP UP*\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "Pengecekan saldo dan top up dilakukan melalui admin.\n"
-        "Kirim pesan ke admin untuk meminta nominal dan instruksi pembayaran.\n\n"
-        "ℹ️ Saldo otomatis belum diaktifkan pada bot ini.",
-        parse_mode="Markdown"
-    )
 
-
-async def kirim_metode_pembayaran(chat_id, context, tambahan=""):
-    pesan = (
+async def kirim_info_pembayaran(chat_id, context, tambahan=""):
+    teks = (
         "💳 *METODE PEMBAYARAN DSE STORE*\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "1) *QRIS* — DSE STORE, Service\n"
+        "1. *QRIS* — DSE STORE, Service\n"
         "   NMID: `ID1026648389801`\n"
-        "2) *DANA* — `089673476666`\n\n"
+        "2. *DANA* — `089673476666`\n\n"
         f"{tambahan}"
-        "📌 Setelah membayar, kirim bukti pembayaran di chat pribadi bot.\n"
-        "⏳ Pembayaran baru dinyatakan diterima setelah admin memeriksa mutasi/referensi transaksi. "
-        "OCR hanya membaca teks pada bukti dan bukan verifikasi uang masuk."
+        "Setelah membayar, kirim bukti melalui chat pribadi bot.\n"
+        "Pembayaran hanya dinyatakan diterima setelah admin memeriksa transaksi/mutasi. "
+        "OCR hanya membaca teks pada gambar, bukan memverifikasi uang masuk."
     )
     try:
-        with open(os.path.join(os.path.dirname(__file__), "qris_dse.jpg"), "rb") as foto:
-            await context.bot.send_photo(chat_id=chat_id, photo=foto, caption=pesan, parse_mode="Markdown")
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "qris_dse.jpg"), "rb") as foto:
+            await context.bot.send_photo(chat_id=chat_id, photo=foto, caption=teks, parse_mode="Markdown")
     except FileNotFoundError:
-        await context.bot.send_message(chat_id=chat_id, text=pesan, parse_mode="Markdown")
-        log.error("File qris_dse.jpg tidak ditemukan di folder bot.")
+        await context.bot.send_message(chat_id=chat_id, text=teks, parse_mode="Markdown")
+        log.error("qris_dse.jpg tidak ditemukan. Upload gambar QRIS ke folder yang sama dengan file Python.")
 
 
 async def pembayaran(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await kirim_metode_pembayaran(update.effective_chat.id, context)
-
+    await kirim_info_pembayaran(update.effective_chat.id, context)
 
 async def bantuan(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
@@ -337,13 +319,14 @@ async def konfirmasi_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="Markdown"
     )
 
-    await kirim_metode_pembayaran(
+    # Kirim QRIS + DANA otomatis setelah order dibuat, sebelum member mengirim bukti DP.
+    await kirim_info_pembayaran(
         q.message.chat_id,
         context,
         tambahan=(
-            f"🧾 *Order:* `#{oid}`\n"
-            f"💰 *DP yang harus dibayar:* {rp(d['dp'])}\n"
-            f"💵 *Sisa pelunasan:* {rp(d['total'] - d['dp'])}\n\n"
+            f"🧾 *Order:* `#{oid}`\\n"
+            f"💰 *DP 40%:* {rp(d['dp'])}\\n"
+            f"💵 *Sisa 60%:* {rp(d['total'] - d['dp'])}\\n\\n"
         )
     )
 
@@ -351,7 +334,7 @@ async def konfirmasi_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             await context.bot.send_message(
                 ADMIN_ID,
-                f"🆕 ORDER #{oid}\n"
+                f"🆕 ORDER #{oid}\\n"
                 f"Nama: {u.full_name}\nUser ID: {u.id}\n"
                 f"Provider: {d['provider']}\nJumlah: {d['pcs']} PCS\n"
                 f"Total: {rp(d['total'])}\nDP: {rp(d['dp'])}\n"
@@ -403,17 +386,6 @@ async def lanjut_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("\n".join(msg), parse_mode="Markdown")
 
 
-def validate_provider_indication(provider, phone):
-    """Return informational prefix result; never confirms the current operator."""
-    mapping = PROVIDER_PREFIXES.get(provider, []) if isinstance(PROVIDER_PREFIXES, dict) else []
-    digits = phone.replace("+", "")
-    if digits.startswith("0"):
-        digits = "62" + digits[1:]
-    if not mapping:
-        return "BELUM ADA DATA PREFIX TERKONFIGURASI"
-    matched = any(digits.startswith(str(prefix)) for prefix in mapping)
-    return "PREFIX SESUAI (INDIKASI SAJA)" if matched else "PREFIX TIDAK SESUAI / PERLU CEK MANUAL"
-
 
 def extract_payment_details(ocr_text):
     text = (ocr_text or "").upper()
@@ -433,9 +405,9 @@ def extract_payment_details(ocr_text):
             value = int(raw)
             if value not in amounts:
                 amounts.append(value)
-    success_words = ("BERHASIL", "SUCCESS", "TRANSAKSI SUKSES", "PEMBAYARAN BERHASIL", "TRANSFER BERHASIL")
-    pending_words = ("PENDING", "DIPROSES", "MENUNGGU")
-    failed_words = ("GAGAL", "FAILED", "DITOLAK", "CANCELLED", "DIBATALKAN")
+    success_words = ("BERHASIL", "SUCCESS", "TRANSAKSI SUKSES", "PEMBAYARAN BERHASIL", "TRANSFER BERHASIL", "SUCCESSFUL")
+    pending_words = ("PENDING", "DIPROSES", "MENUNGGU", "SEDANG DIPROSES")
+    failed_words = ("GAGAL", "FAILED", "DITOLAK", "CANCELLED", "DIBATALKAN", "EXPIRED")
     if any(word in text for word in success_words):
         status = "TEKS MENUNJUKKAN BERHASIL (BELUM TERVERIFIKASI)"
     elif any(word in text for word in pending_words):
@@ -480,7 +452,8 @@ async def run_receipt_ocr(update, context):
 
 
 async def bukti(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not ADMIN_ID:
+    payment_admin_ids = set(ADMIN_IDS) | ({ADMIN_ID} if ADMIN_ID > 0 else set()) | ({OWNER_ID} if OWNER_ID > 0 else set())
+    if not payment_admin_ids:
         await update.message.reply_text("Admin belum dikonfigurasi.")
         return
     with connect_db() as con:
@@ -504,10 +477,20 @@ async def bukti(update: Update, context: ContextTypes.DEFAULT_TYPE):
     expected_amount = int(row["dp"] if stage == "MENUNGGU DP" else row["total"] - row["dp"])
     if ocr_report.startswith("HASIL OCR"):
         amount_match = expected_amount in amounts
-        amount_check = (f"NOMINAL COCOK DENGAN TAGIHAN ({rp(expected_amount)})" if amount_match
+        amount_check = (f"NOMINAL TERBACA SESUAI TAGIHAN ({rp(expected_amount)})" if amount_match
                         else f"NOMINAL TIDAK COCOK / TIDAK TERBACA; tagihan {rp(expected_amount)}")
-        ocr_report += (f"\nPemeriksaan otomatis: {amount_check}"
-                       f"\nStatus keputusan: PERLU KONFIRMASI ADMIN; OCR tidak membuktikan uang masuk.")
+        digits_ocr = re.sub(r"\D", "", ocr_report.upper())
+        upper_ocr = ocr_report.upper()
+        target_hits = []
+        if "DANA" in upper_ocr and ("089673476666" in digits_ocr or "89673476666" in digits_ocr):
+            target_hits.append("nomor DANA tujuan terindikasi")
+        if "QRIS" in upper_ocr and "ID1026648389801" in digits_ocr:
+            target_hits.append("NMID QRIS terindikasi")
+        target_check = ", ".join(target_hits) if target_hits else "tujuan pembayaran tidak terbaca / tidak cocok"
+        ocr_report += (f"\\nPemeriksaan nominal: {amount_check}"
+                       f"\\nPemeriksaan tujuan: {target_check}"
+                       f"\\nMetode terindikasi: {', '.join(methods) if methods else 'tidak terbaca'}"
+                       f"\\nStatus keputusan: WAJIB KONFIRMASI ADMIN. OCR tidak membuktikan uang masuk.")
     else:
         amount_check = "OCR TIDAK TERSEDIA; PERLU PEMERIKSAAN MANUAL"
     with connect_db() as con:
@@ -519,16 +502,17 @@ async def bukti(update: Update, context: ContextTypes.DEFAULT_TYPE):
                f"Tagihan tahap ini: {rp(expected_amount)}\n"
                f"{ocr_report}\n\n⚠️ Pemeriksaan ini hanya membaca isi gambar dan mencocokkan nominal. Gambar dapat dipalsukan atau digunakan ulang; status pembayaran tetap menunggu konfirmasi admin.")
     try:
-        keyboard = admin_order_keyboard(oid, stage)
-        if update.message.photo:
-            await context.bot.send_photo(ADMIN_ID, update.message.photo[-1].file_id,
-                                          caption=caption, reply_markup=keyboard)
-        elif update.message.document:
-            await context.bot.send_document(ADMIN_ID, update.message.document.file_id,
-                                            caption=caption, reply_markup=keyboard)
-        else:
-            await context.bot.send_message(ADMIN_ID, caption + "\n" + (update.message.text or ""),
-                                           reply_markup=keyboard)
+        keyboard = admin_order_keyboard(oid, "VERIFIKASI PELUNASAN" if stage == "MENUNGGU PELUNASAN" else "MENUNGGU DP")
+        for target_admin_id in sorted(payment_admin_ids):
+            if update.message.photo:
+                await context.bot.send_photo(target_admin_id, update.message.photo[-1].file_id,
+                                              caption=caption, reply_markup=keyboard)
+            elif update.message.document:
+                await context.bot.send_document(target_admin_id, update.message.document.file_id,
+                                                caption=caption, reply_markup=keyboard)
+            else:
+                await context.bot.send_message(target_admin_id, caption + "\n" + (update.message.text or ""),
+                                               reply_markup=keyboard)
         await update.message.reply_text(f"📨 Bukti {tahap} order #{oid} diteruskan ke admin. Tunggu verifikasi.")
     except Exception:
         log.exception("Gagal meneruskan bukti")
@@ -578,9 +562,13 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return True
         seen_numbers.add(normalized_number)
 
-    prefix_checks = [validate_provider_indication(row["provider"], line.split()[0]) for line in lines]
-    prefix_summary = (f"Prefix indikatif: {sum(x.startswith('PREFIX SESUAI') for x in prefix_checks)}/{len(lines)} sesuai data konfigurasi. Ini bukan verifikasi operator aktual."
-                      if PROVIDER_PREFIXES.get(row["provider"]) else "Data prefix provider belum dikonfigurasi; bot hanya memeriksa format nomor dan ICCID.")
+    # Pemeriksaan dibatasi pada format nomor HP, 4 digit ICCID, dan duplikasi.
+    # Tidak menebak provider dan tidak mengklaim nomor-ICCID cocok di database operator.
+    prefix_summary = (
+        f"PEMERIKSAAN FORMAT: {len(lines)} nomor HP valid, "
+        f"{len(lines)} ICCID berformat 4 digit, tidak ada nomor duplikat. "
+        "Kecocokan nomor dengan ICCID tidak dapat dipastikan tanpa data resmi operator."
+    )
     stored = "\n".join(lines)
     with connect_db() as con:
         con.execute("UPDATE orders SET list_text=?, status='VERIFIKASI LIST' WHERE id=?",
@@ -594,17 +582,18 @@ async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"List berhasil diterima dan sedang menunggu pemeriksaan admin.\n{prefix_summary}",
         parse_mode="Markdown"
     )
-    if ADMIN_ID:
+    list_admin_ids = set(ADMIN_IDS) | ({ADMIN_ID} if ADMIN_ID > 0 else set()) | ({OWNER_ID} if OWNER_ID > 0 else set())
+    for target_admin_id in sorted(list_admin_ids):
         try:
             await context.bot.send_message(
-                ADMIN_ID,
-                f"📋 LIST ORDER #{row['id']} — {row['provider']}\n"
-                f"Jumlah: {row['pcs']} PCS\nUser ID: {update.effective_user.id}\n\n"
-                f"{stored}\n\nSisa pembayaran: {rp(remaining)}\nStatus: VERIFIKASI LIST\n{prefix_summary}",
-                reply_markup=admin_order_keyboard(row["id"], "MENUNGGU PELUNASAN")
+                target_admin_id,
+                f"📋 LIST ORDER #{row['id']} — {row['provider']}\\n"
+                f"Jumlah: {row['pcs']} PCS\\nUser ID: {update.effective_user.id}\\n\\n"
+                f"{stored}\\n\\nSisa pembayaran: {rp(remaining)}\\nStatus: VERIFIKASI LIST\\n{prefix_summary}",
+                reply_markup=admin_order_keyboard(row["id"], "VERIFIKASI LIST")
             )
         except Exception:
-            log.exception("Gagal meneruskan list ke admin")
+            log.exception("Gagal meneruskan list ke admin %s", target_admin_id)
     return True
 
 
@@ -710,7 +699,7 @@ async def proses_approve_callback(update: Update, context: ContextTypes.DEFAULT_
                 order = con.execute("SELECT total, dp FROM orders WHERE id=?", (oid,)).fetchone()
             member_text = (f"✅ LIST ORDER #{oid} DISETUJUI ADMIN\n\n"
                            f"Sisa pembayaran: *{rp(order['total'] - order['dp'])}*\n"
-                           "Silakan lakukan pelunasan, lalu kirim bukti pembayaran melalui chat ini.")
+                           "Silakan lakukan pelunasan melalui QRIS atau DANA. Kirim bukti melalui chat ini.")
         elif action == "tolak_list":
             member_text = (f"✏️ LIST ORDER #{oid} PERLU DIPERBAIKI\n"
                            "Silakan periksa kembali jumlah baris dan format nomor HP + 4 digit ICCID, lalu kirim ulang seluruh list.")
@@ -721,6 +710,14 @@ async def proses_approve_callback(update: Update, context: ContextTypes.DEFAULT_
         else:
             member_text = f"🔔 Status order #{oid}: *{new_status}*"
         await context.bot.send_message(row["user_id"], member_text, parse_mode="Markdown")
+        if action == "setujui_list":
+            await kirim_info_pembayaran(
+                row["user_id"], context,
+                tambahan=(
+                    f"🧾 *Pelunasan order:* `#{oid}`\\n"
+                    f"💵 *Nominal pelunasan:* {rp(order['total'] - order['dp'])}\\n\\n"
+                )
+            )
     except Exception:
         log.exception("Gagal memberi notifikasi status ke member")
 
@@ -867,31 +864,14 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def approve(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Perintah lama tetap didukung untuk admin."""
-    if update.effective_user.id != ADMIN_ID:
-        await update.message.reply_text("Perintah khusus admin.")
+    """Legacy command disabled to prevent bypassing the validated order workflow."""
+    if admin_role(update.effective_user.id) not in {"OWNER", "ADMIN"}:
+        await update.message.reply_text("Perintah khusus OWNER/ADMIN.")
         return
-    if len(context.args) != 2 or context.args[1] not in {"dp", "lunas", "selesai", "batal"}:
-        await update.message.reply_text("Format lama: /approve ID dp|lunas|selesai|batal. Gunakan tombol pada notifikasi order.")
-        return
-    try:
-        oid = int(context.args[0])
-    except ValueError:
-        await update.message.reply_text("ID harus berupa angka.")
-        return
-    action = context.args[1]
-    statuses = {"dp": "DP DIKONFIRMASI", "lunas": "LUNAS", "selesai": "SELESAI", "batal": "DIBATALKAN"}
-    with connect_db() as con:
-        row = con.execute("SELECT user_id FROM orders WHERE id=?", (oid,)).fetchone()
-        if not row:
-            await update.message.reply_text("Order tidak ditemukan.")
-            return
-        con.execute("UPDATE orders SET status=? WHERE id=?", (statuses[action], oid))
-    try:
-        await context.bot.send_message(row["user_id"], f"🔔 Status order #{oid}: *{statuses[action]}*", parse_mode="Markdown")
-    except Exception:
-        log.exception("Gagal memberi notifikasi status ke member")
-    await update.message.reply_text(f"Order #{oid} diperbarui: {statuses[action]}.")
+    await update.message.reply_text(
+        "Perintah /approve versi lama dinonaktifkan demi keamanan alur order. "
+        "Gunakan tombol persetujuan pada notifikasi order di panel admin."
+    )
 
 
 async def batal(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -908,7 +888,6 @@ async def menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     t = (update.message.text or "").strip()
     actions = {
         "💰 CEK HARGA": harga,
-        "💳 SALDO / TOP UP": saldo,
         "📋 FORMAT LIST": format_list,
         "📦 ORDER SAYA": order_saya,
         "▶️ LANJUT ORDER": lanjut_order,
@@ -933,8 +912,6 @@ def main():
         log.warning("OCR tidak aktif. Pasang Pillow, pytesseract, dan Tesseract OCR di server.")
     else:
         log.info("OCR tersedia; pemeriksaan otomatis hanya membaca gambar dan mencocokkan nominal. Konfirmasi admin tetap wajib.")
-    if not PROVIDER_PREFIXES:
-        log.warning("PROVIDER_PREFIXES_JSON belum diatur; validasi provider hanya format umum.")
 
     app = Application.builder().token(BOT_TOKEN).build()
     registration = ConversationHandler(
