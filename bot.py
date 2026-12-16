@@ -7,6 +7,7 @@ import asyncio
 import io
 import logging
 import os
+import re
 from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
