@@ -26,6 +26,33 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DANA_NUMBER = "089673476666"
 ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
 
+DB_PATH = BASE_DIR / "biometrik_dse.sqlite3"
+PENDING_STAGE6 = {}  # payment proof awaiting admin decision; keyed by member Telegram ID
+
+
+def init_db() -> None:
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS member_balances (
+            user_id INTEGER PRIMARY KEY, balance INTEGER NOT NULL DEFAULT 0)""")
+
+
+def get_balance(user_id: int) -> int:
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute("SELECT balance FROM member_balances WHERE user_id=?", (user_id,)).fetchone()
+        return int(row[0]) if row else 0
+
+
+def add_balance(user_id: int, amount: int) -> int:
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("INSERT INTO member_balances(user_id,balance) VALUES(?,?) "
+                     "ON CONFLICT(user_id) DO UPDATE SET balance=balance+excluded.balance",
+                     (user_id, amount))
+        row = conn.execute("SELECT balance FROM member_balances WHERE user_id=?", (user_id,)).fetchone()
+        return int(row[0])
+
 PROVIDERS = {
     "im3": ("🟡 IM3", "Rp4.500"),
     "3id": ("🟣 3ID", "Rp4.500"),
@@ -228,6 +255,8 @@ async def provider_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 
 async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if await receive_admin_amount(update, context):
+        return
     message = update.effective_message
     if message is None or not context.user_data.get("awaiting_number_list"):
         return
@@ -471,6 +500,16 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
         "Jangan menyetujui hanya berdasarkan tampilan gambar."
     )
 
+    PENDING_STAGE6[user.id] = {
+        "chat_id": message.chat_id,
+        "name": user.full_name if user else "Member",
+        "total": int(total),
+        "proof_file_id": message.photo[-1].file_id,
+    }
+    admin_keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("💰 INPUT NOMINAL SALDO", callback_data=f"stage6:amount:{user.id}")],
+        [InlineKeyboardButton("❌ BATAL / TOLAK", callback_data=f"stage6:reject:{user.id}")],
+    ])
     sent = 0
     for admin_id in ADMIN_IDS:
         try:
@@ -478,6 +517,7 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
                 chat_id=admin_id,
                 photo=message.photo[-1].file_id,
                 caption=admin_caption,
+                reply_markup=admin_keyboard,
             )
             sent += 1
         except Exception:
@@ -501,6 +541,70 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
         )
 
 
+async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or not query.data:
+        return
+    if query.from_user.id not in ADMIN_IDS:
+        await query.answer("Khusus admin.", show_alert=True)
+        return
+    await query.answer()
+    _, action, raw_user_id = query.data.split(":")
+    member_id = int(raw_user_id)
+    record = PENDING_STAGE6.get(member_id)
+    if not record:
+        await query.message.reply_text("Data pembayaran tidak ditemukan atau sudah diproses.")
+        return
+    if action == "amount":
+        context.user_data["stage6_amount_for"] = member_id
+        await query.message.reply_text("Masukkan nominal saldo dalam angka rupiah, contoh: 50000. Kirim /batal untuk membatalkan.")
+    elif action == "reject":
+        PENDING_STAGE6.pop(member_id, None)
+        await context.bot.send_message(chat_id=record["chat_id"],
+            text="❌ PEMBAYARAN DIBATALKAN ADMIN. Saldo tidak ditambahkan. Silakan hubungi admin jika perlu klarifikasi.")
+        await query.message.reply_text("Pembayaran ditolak. Saldo tidak ditambahkan.")
+    elif action == "approve":
+        amount = int(record.get("approved_amount", 0))
+        if amount <= 0:
+            await query.message.reply_text("Nominal tidak valid. Input ulang.")
+            return
+        balance = add_balance(member_id, amount)
+        PENDING_STAGE6.pop(member_id, None)
+        await context.bot.send_message(chat_id=record["chat_id"],
+            text=("✅ SALDO BERHASIL DITAMBAHKAN\n"
+                  f"Nominal ditambahkan: Rp{amount:,}".replace(",", ".") +
+                  f"\nSaldo Anda sekarang: Rp{balance:,}".replace(",", ".") +
+                  "\n\n⌛ MOHON TUNGGU\nORDERAN ANDA SEDANG DIPROSES"))
+        await query.message.reply_text(f"Saldo member {member_id} berhasil ditambahkan.")
+
+
+async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    message = update.effective_message
+    member_id = context.user_data.get("stage6_amount_for")
+    if message is None or member_id is None or update.effective_user.id not in ADMIN_IDS:
+        return False
+    raw = (message.text or "").strip().replace(".", "").replace(",", "")
+    if not raw.isdigit() or not (1 <= int(raw) <= 100_000_000):
+        await message.reply_text("Nominal tidak valid. Kirim angka rupiah, misalnya 50000, atau /batal.")
+        return True
+    record = PENDING_STAGE6.get(int(member_id))
+    if not record:
+        context.user_data.pop("stage6_amount_for", None)
+        await message.reply_text("Data pembayaran sudah tidak tersedia.")
+        return True
+    amount = int(raw)
+    record["approved_amount"] = amount
+    context.user_data.pop("stage6_amount_for", None)
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ SETUJU — TAMBAHKAN SALDO", callback_data=f"stage6:approve:{member_id}")],
+        [InlineKeyboardButton("❌ BATAL", callback_data=f"stage6:reject:{member_id}")],
+    ])
+    await message.reply_text(
+        f"KONFIRMASI SALDO MEMBER {member_id}\nNominal saldo: Rp{amount:,}\nPilih SETUJU atau BATAL.".replace(",", "."),
+        reply_markup=keyboard)
+    return True
+
+
 async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     for key in ("selected_providers", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof"):
         context.user_data.pop(key, None)
@@ -519,15 +623,17 @@ def main() -> None:
     if not BOT_TOKEN:
         raise SystemExit("BOT_TOKEN belum diatur pada Environment Variables.")
 
+    init_db()
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("batal", cancel_command))
     app.add_handler(CallbackQueryHandler(provider_selected, pattern=r"^provider:"))
+    app.add_handler(CallbackQueryHandler(stage6_admin_callback, pattern=r"^stage6:(amount|approve|reject):\\d+$"))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, receive_number_list))
 
-    logger.info("BIOMETRIK DSE berjalan. Tahap 5: penerimaan bukti transfer dan pengalihan ke admin.")
+    logger.info("BIOMETRIK DSE berjalan. Tahap 6: verifikasi admin dan penambahan saldo.")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
