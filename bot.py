@@ -1,119 +1,40 @@
-import os
-import logging
-from pathlib import Path
-
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
-
-TOKEN = os.environ["BOT_TOKEN"]
-POSTER = Path(__file__).with_name("registrasi_poster.png")
-
-logging.basicConfig(
-    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    level=logging.INFO,
-)
-logger = logging.getLogger(__name__)
-
-PROVIDERS = {
-    "im3": ("IM3", 4500),
-    "3id": ("3ID", 4500),
-    "smartfren": ("SMARTFREN", 4500),
-    "xl_axis": ("XL / AXIS", 5500),
-}
-
-
-def provider_keyboard():
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🟡 𝗜𝗠𝟯 — 𝗥𝗽𝟰.𝟱𝟬𝟬", callback_data="provider:im3")],
-        [InlineKeyboardButton("🟣 𝟯𝗜𝗗 — 𝗥𝗽𝟰.𝟱𝟬𝟬", callback_data="provider:3id")],
-        [InlineKeyboardButton("🔴 𝗦𝗠𝗔𝗥𝗧𝗙𝗥𝗘𝗡 — 𝗥𝗽𝟰.𝟱𝟬𝟬", callback_data="provider:smartfren")],
-        [InlineKeyboardButton("🔵 𝗫𝗟 / 𝗔𝗫𝗜𝗦 — 𝗥𝗽𝟱.𝟱𝟬𝟬", callback_data="provider:xl_axis")],
-    ])
-
-
-def back_keyboard():
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("⬅️ 𝗞𝗘𝗠𝗕𝗔𝗟𝗜 𝗞𝗘 𝗗𝗔𝗙𝗧𝗔𝗥", callback_data="back")]
-    ])
-
-
-def welcome_text():
-    return """✨ 𝗦𝗘𝗟𝗔𝗠𝗔𝗧 𝗗𝗔𝗧𝗔𝗡𝗚 ✨
-
-𝗦𝗜𝗟𝗔𝗛𝗞𝗔𝗡 𝗣𝗜𝗟𝗜𝗛 𝗣𝗥𝗢𝗩𝗜𝗗𝗘𝗥 𝗔𝗡𝗗𝗔"""
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    text = welcome_text()
-    message = update.effective_message
+    u = update.effective_user
 
-    if POSTER.is_file():
-        with POSTER.open("rb") as photo:
-            await message.reply_photo(
-                photo=photo,
+    with db() as c:
+        c.execute(
+            "INSERT INTO users(user_id, username) VALUES(?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET username=excluded.username",
+            (u.id, u.username or u.full_name),
+        )
+        row = c.execute(
+            "SELECT balance FROM users WHERE user_id=?",
+            (u.id,)
+        ).fetchone()
+
+    text = (
+        "✨ <b>SELAMAT DATANG</b> ✨\n\n"
+        "<b>SILAHKAN PILIH PROVIDER ANDA</b>"
+    )
+
+    poster_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "biometrik_dse_menu.png"
+    )
+
+    if os.path.isfile(poster_path):
+        with open(poster_path, "rb") as poster:
+            await update.message.reply_photo(
+                photo=poster,
                 caption=text,
+                parse_mode="HTML",
                 reply_markup=provider_keyboard(),
             )
     else:
-        await message.reply_text(text, reply_markup=provider_keyboard())
-
-
-async def handle_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-
-    if query.data == "back":
-        await query.message.reply_text(
-            welcome_text(),
+        await update.message.reply_text(
+            text,
+            parse_mode="HTML",
             reply_markup=provider_keyboard(),
         )
-        return
-
-    if not query.data.startswith("provider:"):
-        return
-
-    provider_key = query.data.split(":", 1)[1]
-    provider = PROVIDERS.get(provider_key)
-
-    if provider is None:
-        await query.answer("Provider tidak ditemukan.", show_alert=True)
-        return
-
-    name, price = provider
-    price_text = f"{price:,}".replace(",", ".")
-    response = f"""✅ 𝗣𝗥𝗢𝗩𝗜𝗗𝗘𝗥 𝗗𝗜𝗣𝗜𝗟𝗜𝗛
-
-🏷️ Provider: 𝗗𝗦𝗘 {name}
-💰 Harga: 𝗥𝗽{price_text}
-
-━━━━━━━━━━━━━━━━━━
-ℹ️ Ini masih menu uji coba.
-Belum ada transaksi, pemotongan saldo, atau koneksi ke sistem operator.
-
-Tekan tombol di bawah untuk memilih provider lain."""
-
-    await query.message.reply_text(response, reply_markup=back_keyboard())
-
-
-async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    text = """☎️ 𝗕𝗔𝗡𝗧𝗨𝗔𝗡
-
-Menu ini masih dalam tahap uji coba.
-Silakan hubungi admin bot untuk bantuan."""
-    await update.effective_message.reply_text(text)
-
-
-def main():
-    if not TOKEN:
-        raise RuntimeError("BOT_TOKEN belum diatur pada Railway Variables.")
-
-    app = Application.builder().token(TOKEN).build()
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("help", help_command))
-    app.add_handler(CallbackQueryHandler(handle_buttons))
-
-    logger.info("BIOMETRIK DSE bot berjalan.")
-    app.run_polling()
-
-
-if __name__ == "__main__":
-    main()
+        
