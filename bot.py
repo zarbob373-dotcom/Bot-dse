@@ -37,6 +37,22 @@ def provider_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
+def add_provider_keyboard(selected: list[str]) -> InlineKeyboardMarkup:
+    rows = []
+    for key, (label, price) in PROVIDERS.items():
+        if key not in selected:
+            rows.append([InlineKeyboardButton(f"{label} — {price}", callback_data=f"provider:{key}")])
+    rows.append([InlineKeyboardButton("✅ Selesai memilih", callback_data="provider:done")])
+    return InlineKeyboardMarkup(rows)
+
+
+def selected_provider_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("➕ Tambah Provider", callback_data="provider:add")],
+        [InlineKeyboardButton("✅ Selesai memilih", callback_data="provider:done")],
+    ])
+
+
 WELCOME_TEXT = (
     "✨ <b>SELAMAT DATANG</b> ✨\n\n"
     "<b>SILAKAN PILIH PROVIDER ANDA</b>\n"
@@ -68,22 +84,61 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def provider_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
-    if query is None or not query.data:
+    if query is None or not query.data or query.message is None:
         return
 
     await query.answer()
-    _, provider_key = query.data.split(":", 1)
-    provider = PROVIDERS.get(provider_key)
+    action = query.data.split(":", 1)[1]
+    selected = context.user_data.setdefault("selected_providers", [])
+
+    if action == "add":
+        await query.message.reply_text(
+            "➕ <b>TAMBAH PROVIDER</b>\n\n"
+            "Silakan pilih provider tambahan. Provider yang sudah dipilih tidak ditampilkan lagi.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=add_provider_keyboard(selected),
+        )
+        return
+
+    if action == "done":
+        if not selected:
+            await query.message.reply_text("Belum ada provider yang dipilih. Silakan pilih provider terlebih dahulu.")
+            return
+        summary = "\n".join(
+            f"• {PROVIDERS[key][0]} — {PROVIDERS[key][1]}/PCS" for key in selected
+        )
+        await query.message.reply_text(
+            "🎉 <b>PILIHAN PROVIDER SELESAI</b>\n\n"
+            f"{summary}\n\n"
+            "Pilihan provider Anda sudah dicatat oleh bot.",
+            parse_mode=ParseMode.HTML,
+        )
+        context.user_data.pop("selected_providers", None)
+        return
+
+    provider = PROVIDERS.get(action)
     if provider is None:
         await query.message.reply_text("Pilihan provider tidak dikenali. Silakan ketik /start.")
         return
 
+    if action in selected:
+        await query.message.reply_text(
+            f"ℹ️ {provider[0]} sudah ada dalam daftar pilihan Anda.",
+            reply_markup=selected_provider_keyboard(),
+        )
+        return
+
+    selected.append(action)
     label, price = provider
+    chosen = "\n".join(f"• {PROVIDERS[key][0]} — {PROVIDERS[key][1]}/PCS" for key in selected)
     await query.message.reply_text(
-        f"✅ <b>{label} DIPILIH</b>\n"
+        f"✅ <b>{label} BERHASIL DIPILIH</b>\n"
         f"💳 Tarif: <b>{price}/PCS</b>\n\n"
-        "Menu pilihan provider sudah aktif. Tahap berikutnya akan menambahkan instruksi input data.",
+        "<b>DAFTAR PROVIDER ANDA:</b>\n"
+        f"{chosen}\n\n"
+        "Anda dapat menambahkan provider lain atau menyelesaikan pilihan.",
         parse_mode=ParseMode.HTML,
+        reply_markup=selected_provider_keyboard(),
     )
 
 
@@ -109,4 +164,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-    
