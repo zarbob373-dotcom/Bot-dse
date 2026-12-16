@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BOT LIST DSE - versi ringkas dan lengkap
+BOT LIST DSE - V4.0 FINAL REFACTOR
 Python 3.10+ | python-telegram-bot 21.x
 
 Fitur:
@@ -53,7 +53,6 @@ HARGA_PER_PCS = {
     "TRI": 4500,
 }
 
-P_PROVIDER, P_JUMLAH, P_KONFIRMASI = range(3)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -118,18 +117,6 @@ def menu():
         is_persistent=True,
         input_field_placeholder="Pilih menu LIST DSE…"
     )
-
-
-def provider_menu():
-    providers = list(HARGA_PER_PCS)
-    rows = []
-    for i in range(0, len(providers), 2):
-        rows.append([
-            InlineKeyboardButton(p, callback_data=f"p:{p}")
-            for p in providers[i:i + 2]
-        ])
-    rows.append([InlineKeyboardButton("✖️ BATAL", callback_data="batal")])
-    return InlineKeyboardMarkup(rows)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -219,146 +206,27 @@ async def bantuan(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-async def mulai_registrasi(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    context.user_data.clear()
-    await update.message.reply_text(
-        "📝 *PILIH PROVIDER*",
-        parse_mode="Markdown",
-        reply_markup=provider_menu()
-    )
-    return P_PROVIDER
-
-
-async def pilih_provider(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
-    if q.data == "batal":
-        await q.edit_message_text("Order dibatalkan. Ketik /start untuk kembali.")
-        return ConversationHandler.END
-
-    provider = q.data.removeprefix("p:")
-    if provider not in HARGA_PER_PCS:
-        await q.edit_message_text("Provider tidak tersedia.")
-        return ConversationHandler.END
-
-    if HARGA_PER_PCS[provider] <= 0:
-        await q.edit_message_text(
-            f"Harga {provider} belum diatur. Hubungi admin untuk informasi harga."
-        )
-        return ConversationHandler.END
-
-    context.user_data["provider"] = provider
-    await q.edit_message_text(
-        f"Provider: *{provider}*\nMasukkan jumlah PCS (1–1000):",
-        parse_mode="Markdown"
-    )
-    return P_JUMLAH
-
-
-async def masukkan_jumlah(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    try:
-        pcs = int((update.message.text or "").strip())
-        if not 1 <= pcs <= 1000:
-            raise ValueError
-    except ValueError:
-        await update.message.reply_text("Masukkan angka 1 sampai 1000.")
-        return P_JUMLAH
-
-    provider = context.user_data["provider"]
-    total = HARGA_PER_PCS[provider] * pcs
-    dp = (total * 40 + 99) // 100
-    context.user_data.update(pcs=pcs, total=total, dp=dp)
-
-    buttons = InlineKeyboardMarkup([[
-        InlineKeyboardButton("✅ KONFIRMASI", callback_data="ya"),
-        InlineKeyboardButton("❌ BATAL", callback_data="batal")
-    ]])
-    await update.message.reply_text(
-        "📦 *RINCIAN ORDER*\n"
-        f"Provider: {provider}\n"
-        f"Jumlah: {pcs} PCS\n"
-        f"Total: {rp(total)}\n"
-        f"DP 40%: {rp(dp)}\n"
-        f"Sisa 60%: {rp(total-dp)}\n\n"
-        "Konfirmasi pesanan?",
-        parse_mode="Markdown",
-        reply_markup=buttons
-    )
-    return P_KONFIRMASI
-
-
-async def konfirmasi_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    q = update.callback_query
-    await q.answer()
-    if q.data == "batal":
-        await q.edit_message_text("Order dibatalkan.")
-        context.user_data.clear()
-        return ConversationHandler.END
-
-    u = q.from_user
-    d = context.user_data
-    with connect_db() as con:
-        cur = con.execute(
-            """INSERT INTO orders
-            (user_id, username, provider, pcs, total, dp, status, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (u.id, u.username or "", d["provider"], d["pcs"], d["total"],
-             d["dp"], "MENUNGGU DP", datetime.now().isoformat(timespec="seconds"))
-        )
-        oid = cur.lastrowid
-
-    await q.edit_message_text(
-        f"✅ *ORDER TERCATAT*\n"
-        f"ID: `#{oid}`\n"
-        f"{d['provider']} • {d['pcs']} PCS\n"
-        f"Total: {rp(d['total'])}\n"
-        f"DP: {rp(d['dp'])}\n"
-        f"Sisa: {rp(d['total']-d['dp'])}\n"
-        "Status: MENUNGGU DP\n\n"
-        "Kirim bukti pembayaran melalui chat pribadi bot.",
-        parse_mode="Markdown"
-    )
-
-    # Kirim QRIS + DANA otomatis setelah order dibuat, sebelum member mengirim bukti DP.
-    await kirim_info_pembayaran(
-        q.message.chat_id,
-        context,
-        tambahan=(
-            f"🧾 *Order:* `#{oid}`\\n"
-            f"💰 *DP 40%:* {rp(d['dp'])}\\n"
-            f"💵 *Sisa 60%:* {rp(d['total'] - d['dp'])}\\n\\n"
-        )
-    )
-
-    if ADMIN_ID:
-        try:
-            await context.bot.send_message(
-                ADMIN_ID,
-                f"🆕 ORDER #{oid}\\n"
-                f"Nama: {u.full_name}\nUser ID: {u.id}\n"
-                f"Provider: {d['provider']}\nJumlah: {d['pcs']} PCS\n"
-                f"Total: {rp(d['total'])}\nDP: {rp(d['dp'])}\n"
-                f"Sisa: {rp(d['total'] - d['dp'])}\nStatus: MENUNGGU DP",
-                reply_markup=admin_order_keyboard(oid, "MENUNGGU DP")
-            )
-        except Exception:
-            log.exception("Gagal mengirim notifikasi ke admin")
-
-    context.user_data.clear()
-    return ConversationHandler.END
-
 
 async def order_saya(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    with connect_db() as con:
+        group_rows = con.execute("SELECT * FROM order_groups WHERE user_id=? ORDER BY id DESC LIMIT 10",
+                                 (update.effective_user.id,)).fetchall()
     with connect_db() as con:
         rows = con.execute(
             "SELECT * FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 10",
             (update.effective_user.id,)
         ).fetchall()
-    if not rows:
+    if not rows and not group_rows:
         await update.message.reply_text("Belum ada order. Pilih 📝 REGISTRASI.")
         return
 
     parts = ["📦 *ORDER SAYA*"]
+    for g in group_rows:
+        with connect_db() as con:
+            ps = con.execute("SELECT provider,pcs,list_status FROM order_group_providers WHERE group_id=?",
+                             (g["id"],)).fetchall()
+        detail = " • ".join(f"{x['provider']} {x['pcs']} PCS [{x['list_status']}]" for x in ps)
+        parts.append(f"\\n*Gabungan #{g['id']}* — {g['status']}\\n{detail}\\nTotal {rp(g['total'])} • DP {rp(g['dp'])} • Sisa {rp(g['total']-g['dp'])}")
     for r in rows:
         parts.append(
             f"\n*#{r['id']} — {r['provider']}*\n"
@@ -786,6 +654,414 @@ async def terima_hasil_order(update: Update, context: ContextTypes.DEFAULT_TYPE)
     return True
 
 
+
+# ===== V4.0: ORDER GABUNGAN (maksimal 3 provider) =====
+G_PROVIDER, G_PCS = range(10, 12)
+
+def init_group_tables():
+    with connect_db() as con:
+        con.execute("""CREATE TABLE IF NOT EXISTS order_groups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL, username TEXT, total INTEGER NOT NULL,
+            dp INTEGER NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
+            payment_stage TEXT NOT NULL DEFAULT 'DP',
+            result_note TEXT
+        )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS order_group_providers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            group_id INTEGER NOT NULL, provider TEXT NOT NULL, pcs INTEGER NOT NULL,
+            total INTEGER NOT NULL, list_text TEXT,
+            list_status TEXT NOT NULL DEFAULT 'MENUNGGU LIST',
+            UNIQUE(group_id, provider),
+            FOREIGN KEY(group_id) REFERENCES order_groups(id)
+        )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS group_payment_receipts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL,
+            stage TEXT NOT NULL, user_id INTEGER NOT NULL, file_id TEXT,
+            message_text TEXT, created_at TEXT NOT NULL
+        )""")
+
+def group_provider_keyboard(selected=None):
+    selected = selected or {}
+    rows = []
+    names = list(HARGA_PER_PCS)
+    for i in range(0, len(names), 2):
+        rows.append([InlineKeyboardButton(
+            ("☑️ " if p in selected else "＋ ") + p,
+            callback_data=f"gp:{p}"
+        ) for p in names[i:i+2]])
+    rows.append([InlineKeyboardButton("➕ PILIH PROVIDER TAMBAHAN", callback_data="gadd")])
+    rows.append([InlineKeyboardButton("➡️ LANJUT JUMLAH PCS", callback_data="gdone")])
+    rows.append([InlineKeyboardButton("✖️ BATAL", callback_data="gbatal")])
+    return InlineKeyboardMarkup(rows)
+
+def group_admin_keyboard(gid, status):
+    rows = []
+    if status == "VERIFIKASI DP":
+        rows = [[InlineKeyboardButton("🟢 SETUJUI DP", callback_data=f"gadm:dp:{gid}"),
+                 InlineKeyboardButton("❌ TOLAK DP", callback_data=f"gadm:tolakdp:{gid}")]]
+    elif status == "VERIFIKASI LIST":
+        rows = [[InlineKeyboardButton("✅ SETUJUI SEMUA LIST", callback_data=f"gadm:allok:{gid}")]]
+        with connect_db() as con:
+            providers = con.execute("SELECT id,provider,list_status FROM order_group_providers WHERE group_id=?", (gid,)).fetchall()
+        for p in providers:
+            if p["list_status"] == "VERIFIKASI":
+                rows.append([InlineKeyboardButton(f"✅ SETUJUI {p['provider']}", callback_data=f"gadm:pok:{gid}:{p['id']}"),
+                             InlineKeyboardButton(f"✏️ PERBAIKI {p['provider']}", callback_data=f"gadm:fix:{gid}:{p['id']}")])
+    elif status == "VERIFIKASI PELUNASAN":
+        rows = [[InlineKeyboardButton("💰 KONFIRMASI LUNAS", callback_data=f"gadm:lunas:{gid}"),
+                 InlineKeyboardButton("❌ TOLAK BUKTI", callback_data=f"gadm:tolaklunas:{gid}")]]
+    elif status == "LUNAS":
+        rows = [[InlineKeyboardButton("⚙️ MULAI DIPROSES", callback_data=f"gadm:proses:{gid}")]]
+    elif status == "SEDANG DIPROSES":
+        rows = [[InlineKeyboardButton("📊 INPUT HASIL PCS", callback_data=f"gadm:hasil:{gid}")]]
+    return InlineKeyboardMarkup(rows) if rows else None
+
+async def group_start(update, context):
+    context.user_data.clear()
+    context.user_data["g_selected"] = {}
+    await update.message.reply_text(
+        "📦 *ORDER GABUNGAN*\nPilih 1–3 provider. Tekan beberapa provider, lalu lanjutkan.",
+        parse_mode="Markdown", reply_markup=group_provider_keyboard()
+    )
+    return G_PROVIDER
+
+async def group_choose(update, context):
+    q = update.callback_query
+    await q.answer()
+    selected = context.user_data.setdefault("g_selected", {})
+    if q.data == "gbatal":
+        context.user_data.clear()
+        await q.edit_message_text("Order dibatalkan.")
+        return ConversationHandler.END
+    if q.data.startswith("gp:"):
+        provider = q.data.split(":",1)[1]
+        if provider not in HARGA_PER_PCS or HARGA_PER_PCS[provider] <= 0:
+            await q.answer("Provider/harga tidak tersedia.", show_alert=True)
+            return G_PROVIDER
+        if provider in selected:
+            selected.pop(provider)
+        elif len(selected) < 3:
+            selected[provider] = None
+        else:
+            await q.answer("Maksimal 3 provider per order.", show_alert=True)
+            return G_PROVIDER
+        await q.edit_message_reply_markup(reply_markup=group_provider_keyboard(selected))
+        return G_PROVIDER
+    if q.data == "gadd":
+        await q.answer("Tekan nama provider lain untuk menambahkannya. Maksimal 3 provider.", show_alert=True)
+        await q.edit_message_reply_markup(reply_markup=group_provider_keyboard(selected))
+        return G_PROVIDER
+    if q.data == "gdone":
+        if not selected:
+            await q.answer("Pilih minimal satu provider.", show_alert=True)
+            return G_PROVIDER
+        context.user_data["g_queue"] = list(selected)
+        context.user_data["g_index"] = 0
+        p = context.user_data["g_queue"][0]
+        await q.edit_message_text(f"Masukkan jumlah PCS untuk *{p}* (1–1000):", parse_mode="Markdown")
+        return G_PCS
+
+async def group_pcs(update, context):
+    try:
+        pcs = int((update.message.text or "").strip())
+        if not 1 <= pcs <= 1000:
+            raise ValueError
+    except ValueError:
+        await update.message.reply_text("Masukkan angka 1 sampai 1000.")
+        return G_PCS
+    idx = context.user_data["g_index"]
+    provider = context.user_data["g_queue"][idx]
+    context.user_data["g_selected"][provider] = pcs
+    idx += 1
+    context.user_data["g_index"] = idx
+    if idx < len(context.user_data["g_queue"]):
+        nxt = context.user_data["g_queue"][idx]
+        await update.message.reply_text(f"Jumlah {provider}: {pcs} PCS tersimpan.\nMasukkan PCS untuk *{nxt}* (1–1000):", parse_mode="Markdown")
+        return G_PCS
+    selected = context.user_data["g_selected"]
+    total = sum(HARGA_PER_PCS[p] * n for p,n in selected.items())
+    dp = (total * 40 + 99)//100
+    context.user_data.update(g_total=total, g_dp=dp)
+    lines = ["📦 *RINCIAN ORDER GABUNGAN*"]
+    for p,n in selected.items():
+        lines.append(f"• {p}: {n} PCS × {rp(HARGA_PER_PCS[p])} = {rp(HARGA_PER_PCS[p]*n)}")
+    lines += [f"\nTotal: *{rp(total)}*", f"DP 40%: *{rp(dp)}*", f"Sisa 60%: *{rp(total-dp)}*",
+              "\nSatu pembayaran untuk seluruh provider. Konfirmasi?"]
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("✅ KONFIRMASI ORDER", callback_data="gconfirm"),
+                               InlineKeyboardButton("❌ BATAL", callback_data="gbatal")]])
+    await update.message.reply_text("\n".join(lines), parse_mode="Markdown", reply_markup=kb)
+    return G_PCS
+
+async def group_confirm(update, context):
+    q = update.callback_query
+    await q.answer()
+    if q.data == "gbatal":
+        context.user_data.clear()
+        await q.edit_message_text("Order dibatalkan.")
+        return ConversationHandler.END
+    d, u = context.user_data, q.from_user
+    with connect_db() as con:
+        active = con.execute(
+            "SELECT id FROM order_groups WHERE user_id=? AND status NOT IN ('SELESAI','DIBATALKAN') ORDER BY id DESC LIMIT 1",
+            (u.id,)
+        ).fetchone()
+    if active:
+        await q.edit_message_text(
+            f"Masih ada order gabungan aktif #{active['id']}. Selesaikan order tersebut terlebih dahulu atau hubungi admin."
+        )
+        context.user_data.clear()
+        return ConversationHandler.END
+    selected = d.get("g_selected", {})
+    if not selected or len(selected) > 3 or any(not isinstance(n,int) for n in selected.values()):
+        await q.edit_message_text("Data order tidak lengkap. Silakan mulai ulang dengan /start.")
+        context.user_data.clear()
+        return ConversationHandler.END
+    with connect_db() as con:
+        cur = con.execute("""INSERT INTO order_groups
+            (user_id,username,total,dp,status,created_at,payment_stage)
+            VALUES(?,?,?,?,?,?, 'DP')""",
+            (u.id,u.username or "",d["g_total"],d["g_dp"],"MENUNGGU DP",datetime.now().isoformat(timespec="seconds")))
+        gid = cur.lastrowid
+        for p,n in selected.items():
+            con.execute("""INSERT INTO order_group_providers
+                (group_id,provider,pcs,total,list_status) VALUES(?,?,?,?, 'MENUNGGU LIST')""",
+                (gid,p,n,HARGA_PER_PCS[p]*n))
+    summary = "\n".join(f"• {p}: {n} PCS" for p,n in selected.items())
+    await q.edit_message_text(
+        f"✅ *ORDER GABUNGAN #{gid} TERCATAT*\n{summary}\nTotal: {rp(d['g_total'])}\n"
+        f"DP 40%: {rp(d['g_dp'])}\nSisa 60%: {rp(d['g_total']-d['g_dp'])}\nStatus: MENUNGGU DP\n\n"
+        "Kirim satu bukti pembayaran untuk total DP.",
+        parse_mode="Markdown")
+    await kirim_info_pembayaran(q.message.chat_id, context,
+        tambahan=f"🧾 *Order gabungan:* `#{gid}`\n💰 *DP 40%:* {rp(d['g_dp'])}\n💵 *Sisa:* {rp(d['g_total']-d['g_dp'])}\n\n")
+    admin_ids = set(ADMIN_IDS) | ({ADMIN_ID} if ADMIN_ID>0 else set()) | ({OWNER_ID} if OWNER_ID>0 else set())
+    note = f"🆕 ORDER GABUNGAN #{gid}\nMember: {u.full_name} ({u.id})\n{summary}\nTotal: {rp(d['g_total'])}\nDP: {rp(d['g_dp'])}\nSisa: {rp(d['g_total']-d['g_dp'])}\nStatus: MENUNGGU DP"
+    for aid in sorted(admin_ids):
+        try: await context.bot.send_message(aid,note,reply_markup=group_admin_keyboard(gid,"MENUNGGU DP"))
+        except Exception: log.exception("Gagal kirim order gabungan ke admin %s", aid)
+    context.user_data.clear()
+    return ConversationHandler.END
+
+def validate_group_list(text, expected):
+    lines = [x.strip() for x in (text or "").splitlines() if x.strip()]
+    if len(lines) != expected:
+        return None, f"Jumlah baris harus {expected}, diterima {len(lines)}."
+    seen=set()
+    for i,line in enumerate(lines,1):
+        parts=line.split()
+        if len(parts)!=2: return None,f"Baris {i}: format harus NOMOR_HP SPASI 4_DIGIT_ICCID."
+        number,last4=parts
+        normalized=number.replace("+","")
+        if not re.fullmatch(r"(?:62|0)8[0-9]{7,11}",normalized):
+            return None,f"Baris {i}: format nomor HP tidak valid."
+        if not re.fullmatch(r"[0-9]{4}",last4): return None,f"Baris {i}: ICCID harus 4 digit."
+        if normalized in seen: return None,f"Baris {i}: nomor duplikat."
+        seen.add(normalized)
+    return lines,None
+
+async def group_receive_list(update, context):
+    user_id=update.effective_user.id
+    with connect_db() as con:
+        rows=con.execute("""SELECT p.*,g.status FROM order_group_providers p
+            JOIN order_groups g ON g.id=p.group_id
+            WHERE g.user_id=? AND g.status IN ('MENUNGGU LIST','VERIFIKASI LIST')
+            AND p.list_status IN ('MENUNGGU LIST','PERBAIKAN')
+            ORDER BY g.id DESC,p.id""",(user_id,)).fetchall()
+    if not rows: return False
+    # Provider yang menunggu paling awal dipilih; setiap pesan hanya mengisi satu provider.
+    row=rows[0]
+    lines,error=validate_group_list(update.message.text,row["pcs"])
+    if error:
+        await update.message.reply_text(f"⚠️ {row['provider']} order gabungan #{row['group_id']}: {error}")
+        return True
+    stored="\n".join(lines)
+    with connect_db() as con:
+        con.execute("UPDATE order_group_providers SET list_text=?,list_status='VERIFIKASI' WHERE id=?",(stored,row["id"]))
+        pending=con.execute("SELECT COUNT(*) n FROM order_group_providers WHERE group_id=? AND list_status IN ('MENUNGGU LIST','PERBAIKAN')",(row["group_id"],)).fetchone()["n"]
+        con.execute("UPDATE order_groups SET status='VERIFIKASI LIST' WHERE id=?",(row["group_id"],))
+        allrows=con.execute("SELECT provider,pcs,list_status FROM order_group_providers WHERE group_id=?",(row["group_id"],)).fetchall()
+    with connect_db() as con:
+        nxt = con.execute(
+            """SELECT provider,pcs FROM order_group_providers
+            WHERE group_id=? AND list_status IN ('MENUNGGU LIST','PERBAIKAN')
+            ORDER BY id LIMIT 1""", (row["group_id"],)
+        ).fetchone()
+    next_text = (f"\\nBerikutnya kirim list *{nxt['provider']}* sebanyak {nxt['pcs']} baris."
+                 if nxt else "\\nSemua list sudah diterima dan menunggu pemeriksaan admin.")
+    await update.message.reply_text(
+        f"✅ List *{row['provider']}* diterima ({len(lines)} baris).{next_text}\\n"
+        "Catatan: bot hanya memeriksa format, bukan kecocokan nomor–ICCID pada sistem operator.",
+        parse_mode="Markdown"
+    )
+    if pending==0:
+        admin_ids=set(ADMIN_IDS)|({ADMIN_ID} if ADMIN_ID>0 else set())|({OWNER_ID} if OWNER_ID>0 else set())
+        for aid in sorted(admin_ids):
+            try:
+                with connect_db() as con:
+                    group=con.execute("SELECT total,dp FROM order_groups WHERE id=?",(row["group_id"],)).fetchone()
+                    details=con.execute("SELECT * FROM order_group_providers WHERE group_id=?",(row["group_id"],)).fetchall()
+                body=f"📋 SEMUA LIST MASUK — ORDER GABUNGAN #{row['group_id']}\nUser ID: {user_id}\n"
+                for p in details: body+=f"\n[{p['provider']} • {p['pcs']} PCS • {p['list_status']}]\n{p['list_text'] or '(belum ada)'}\n"
+                body+=f"\nTotal: {rp(group['total'])}\nSisa pembayaran: {rp(group['total']-group['dp'])}"
+                await context.bot.send_message(aid,body,reply_markup=group_admin_keyboard(row["group_id"],"VERIFIKASI LIST"))
+            except Exception: log.exception("Gagal kirim list gabungan")
+    return True
+
+async def group_admin_callback(update, context):
+    q=update.callback_query
+    role=admin_role(q.from_user.id)
+    if role not in {"OWNER","ADMIN","OPERATOR"}:
+        await q.answer("Khusus petugas.",show_alert=True); return
+    if role=="OPERATOR":
+        await q.answer("Persetujuan order khusus ADMIN/OWNER.",show_alert=True); return
+    parts=q.data.split(":")
+    action=parts[1]; gid=int(parts[2])
+    with connect_db() as con:
+        group=con.execute("SELECT * FROM order_groups WHERE id=?",(gid,)).fetchone()
+        if not group:
+            await q.answer("Order tidak ditemukan.",show_alert=True); return
+        if action=="dp":
+            if group["status"]!="VERIFIKASI DP":
+                await q.answer("Status order berubah.",show_alert=True); return
+            con.execute("UPDATE order_groups SET status='MENUNGGU LIST' WHERE id=?",(gid,))
+            con.execute("UPDATE order_group_providers SET list_status='MENUNGGU LIST' WHERE group_id=?",(gid,))
+        elif action=="tolakdp":
+            if group["status"]!="VERIFIKASI DP":
+                await q.answer("Bukti DP belum menunggu verifikasi.",show_alert=True); return
+            con.execute("UPDATE order_groups SET status='MENUNGGU DP' WHERE id=?",(gid,))
+        elif action=="allok":
+            pending=con.execute("SELECT COUNT(*) n FROM order_group_providers WHERE group_id=? AND list_status NOT IN ('VERIFIKASI','DISETUJUI')",(gid,)).fetchone()["n"]
+            if pending:
+                await q.answer("Masih ada provider yang belum mengirim ulang list.",show_alert=True); return
+            con.execute("UPDATE order_group_providers SET list_status='DISETUJUI' WHERE group_id=? AND list_status='VERIFIKASI'",(gid,))
+            con.execute("UPDATE order_groups SET status='MENUNGGU PELUNASAN',payment_stage='PELUNASAN' WHERE id=?",(gid,))
+        elif action=="pok":
+            pid=int(parts[3])
+            p=con.execute("SELECT * FROM order_group_providers WHERE id=? AND group_id=?",(pid,gid)).fetchone()
+            if not p or p["list_status"]!="VERIFIKASI":
+                await q.answer("Provider tidak dalam status verifikasi.",show_alert=True); return
+            con.execute("UPDATE order_group_providers SET list_status='DISETUJUI' WHERE id=?",(pid,))
+            remaining=con.execute("SELECT COUNT(*) n FROM order_group_providers WHERE group_id=? AND list_status NOT IN ('DISETUJUI','VERIFIKASI')",(gid,)).fetchone()["n"]
+            if remaining==0:
+                con.execute("UPDATE order_groups SET status='VERIFIKASI LIST' WHERE id=?",(gid,))
+        elif action=="fix":
+            pid=int(parts[3])
+            p=con.execute("SELECT * FROM order_group_providers WHERE id=? AND group_id=?",(pid,gid)).fetchone()
+            if not p or p["list_status"]!="VERIFIKASI":
+                await q.answer("Provider tidak dalam status verifikasi.",show_alert=True); return
+            con.execute("UPDATE order_group_providers SET list_status='PERBAIKAN',list_text=NULL WHERE id=?",(pid,))
+            con.execute("UPDATE order_groups SET status='MENUNGGU LIST' WHERE id=?",(gid,))
+            con.execute("INSERT INTO admin_audit(actor_id,action,details,created_at) VALUES(?,?,?,?)",
+                (q.from_user.id,"MINTA_PERBAIKAN_PROVIDER",f"Group #{gid}, {p['provider']}",datetime.now().isoformat(timespec="seconds")))
+        elif action=="lunas":
+            if group["status"]!="VERIFIKASI PELUNASAN":
+                await q.answer("Bukti pelunasan belum menunggu verifikasi.",show_alert=True); return
+            con.execute("UPDATE order_groups SET status='LUNAS' WHERE id=?",(gid,))
+        elif action in {"tolaklunas"}:
+            if group["status"]!="VERIFIKASI PELUNASAN":
+                await q.answer("Bukti pelunasan belum menunggu verifikasi.",show_alert=True); return
+            con.execute("UPDATE order_groups SET status='MENUNGGU PELUNASAN' WHERE id=?",(gid,))
+        elif action=="proses":
+            if group["status"]!="LUNAS":
+                await q.answer("Order belum berstatus LUNAS.",show_alert=True); return
+            con.execute("UPDATE order_groups SET status='SEDANG DIPROSES' WHERE id=?",(gid,))
+        elif action=="hasil":
+            if group["status"]!="SEDANG DIPROSES":
+                await q.answer("Order belum dalam proses.",show_alert=True); return
+        else:
+            await q.answer("Aksi tidak dikenal.",show_alert=True); return
+        con.execute("INSERT INTO admin_audit(actor_id,action,details,created_at) VALUES(?,?,?,?)",
+            (q.from_user.id,action.upper(),f"Group #{gid}",datetime.now().isoformat(timespec="seconds")))
+    await q.answer("Status diperbarui.")
+    if action=="dp":
+        with connect_db() as con:
+            ps=con.execute("SELECT provider,pcs FROM order_group_providers WHERE group_id=?",(gid,)).fetchall()
+        textmsg=f"✅ DP order gabungan #{gid} disetujui. Kirim list tiap provider secara terpisah:\n"
+        textmsg+="\n".join(f"• {p['provider']}: {p['pcs']} baris" for p in ps)
+        textmsg+="\nFormat setiap baris: 081234567890 1234"
+    elif action=="pok":
+        textmsg=f"✅ List {p['provider']} pada order gabungan #{gid} disetujui. Provider lain tetap menunggu pemeriksaan."
+    elif action=="fix":
+        textmsg=f"✏️ Order gabungan #{gid}: list {p['provider']} perlu diperbaiki. Provider lain yang sudah disetujui tetap tersimpan. Kirim ulang hanya list {p['provider']} ({p['pcs']} baris)."
+    elif action=="allok":
+        textmsg=f"✅ Semua list order gabungan #{gid} disetujui.\nPelunasan gabungan: {rp(group['total']-group['dp'])}. Silakan bayar satu kali."
+    elif action=="lunas":
+        textmsg=f"💰 Pelunasan order gabungan #{gid} dikonfirmasi admin. Order siap diproses."
+    elif action=="proses":
+        textmsg=f"⚙️ Order gabungan #{gid} mulai diproses."
+    elif action=="hasil":
+        context.user_data["awaiting_group_result"] = gid
+        with connect_db() as con:
+            total_pcs=con.execute("SELECT COALESCE(SUM(pcs),0) n FROM order_group_providers WHERE group_id=?",(gid,)).fetchone()["n"]
+        await q.answer("Masukkan hasil order.")
+        await q.message.reply_text(
+            f"📊 HASIL ORDER GABUNGAN #{gid}\nTotal {total_pcs} PCS.\n"
+            "Kirim dua angka: BERHASIL GAGAL. Contoh: 14 2"
+        )
+        return
+    elif action=="tolakdp": textmsg=f"⚠️ Bukti DP order #{gid} belum disetujui. Silakan hubungi admin."
+    else: textmsg=f"⚠️ Bukti pelunasan order #{gid} belum disetujui. Kirim ulang bukti."
+    try:
+        await context.bot.send_message(group["user_id"],textmsg)
+        if action=="allok":
+            await kirim_info_pembayaran(group["user_id"],context,
+                tambahan=f"🧾 *Pelunasan gabungan:* `#{gid}`\n💵 *Nominal:* {rp(group['total']-group['dp'])}\n\n")
+    except Exception: log.exception("Gagal mengirim notifikasi order gabungan")
+    next_status = {
+        "dp": "MENUNGGU LIST",
+        "tolakdp": "MENUNGGU DP",
+        "allok": "MENUNGGU PELUNASAN",
+        "pok": "VERIFIKASI LIST",
+        "fix": "VERIFIKASI LIST",
+        "lunas": "LUNAS",
+        "tolaklunas": "MENUNGGU PELUNASAN",
+        "proses": "SEDANG DIPROSES",
+    }.get(action, group["status"])
+    await q.edit_message_reply_markup(reply_markup=group_admin_keyboard(gid, next_status))
+
+async def group_receipt(update, context):
+    admins=set(ADMIN_IDS)|({ADMIN_ID} if ADMIN_ID>0 else set())|({OWNER_ID} if OWNER_ID>0 else set())
+    with connect_db() as con:
+        row=con.execute("""SELECT * FROM order_groups WHERE user_id=?
+            AND status IN ('MENUNGGU DP','MENUNGGU PELUNASAN')
+            ORDER BY id DESC LIMIT 1""",(update.effective_user.id,)).fetchone()
+    if not row: return False
+    stage="DP" if row["status"]=="MENUNGGU DP" else "PELUNASAN"
+    expected=row["dp"] if stage=="DP" else row["total"]-row["dp"]
+    file_id=update.message.photo[-1].file_id if update.message.photo else (update.message.document.file_id if update.message.document else None)
+    with connect_db() as con:
+        con.execute("INSERT INTO group_payment_receipts(group_id,stage,user_id,file_id,message_text,created_at) VALUES(?,?,?,?,?,?)",
+            (row["id"],stage,update.effective_user.id,file_id,update.message.caption or update.message.text or "",datetime.now().isoformat(timespec="seconds")))
+        if stage=="DP":
+            con.execute("UPDATE order_groups SET status='VERIFIKASI DP' WHERE id=?",(row["id"],))
+        else:
+            con.execute("UPDATE order_groups SET status='VERIFIKASI PELUNASAN' WHERE id=?",(row["id"],))
+    caption=f"Bukti {stage} order gabungan #{row['id']}\nTagihan: {rp(expected)}\n⚠️ Bukti wajib dicocokkan dengan mutasi transaksi oleh admin; bot tidak mengesahkan pembayaran."
+    for aid in sorted(admins):
+        try:
+            kb=group_admin_keyboard(row["id"],"VERIFIKASI DP" if stage=="DP" else "VERIFIKASI PELUNASAN")
+            if update.message.photo: await context.bot.send_photo(aid,file_id,caption=caption,reply_markup=kb)
+            elif update.message.document: await context.bot.send_document(aid,file_id,caption=caption,reply_markup=kb)
+            else: await context.bot.send_message(aid,caption+"\n"+(update.message.text or ""),reply_markup=kb)
+        except Exception: log.exception("Gagal meneruskan bukti order gabungan")
+    await update.message.reply_text(f"Bukti {stage} order gabungan #{row['id']} diteruskan ke admin. Tagihan {rp(expected)}; tunggu pemeriksaan mutasi.")
+    return True
+
+async def group_my_orders(update, context):
+    with connect_db() as con:
+        rows=con.execute("SELECT * FROM order_groups WHERE user_id=? ORDER BY id DESC LIMIT 10",(update.effective_user.id,)).fetchall()
+    if not rows: return False
+    out=["📦 *ORDER GABUNGAN SAYA*"]
+    for g in rows:
+        with connect_db() as con:
+            ps=con.execute("SELECT provider,pcs,list_status FROM order_group_providers WHERE group_id=?",(g["id"],)).fetchall()
+        out.append(f"\n*#{g['id']}* • {g['status']}\nTotal {rp(g['total'])} • DP {rp(g['dp'])} • Sisa {rp(g['total']-g['dp'])}\n"+
+                   "\n".join(f"• {p['provider']} {p['pcs']} PCS — {p['list_status']}" for p in ps))
+    await update.message.reply_text("\n".join(out),parse_mode="Markdown")
+    return True
+# ===== akhir V4.0 =====
+
 def admin_role(user_id):
     if user_id == OWNER_ID and OWNER_ID > 0:
         return "OWNER"
@@ -837,11 +1113,21 @@ async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 rows = con.execute("SELECT id, provider, pcs, status, total FROM orders WHERE status NOT IN ('SELESAI','DIBATALKAN') ORDER BY id DESC LIMIT 15").fetchall()
                 title = "⏳ ORDER TERTUNDA"
-            body = "\n".join(f"#{r['id']} • {r['provider']} • {r['pcs']} PCS • {rp(r['total'])} • {r['status']}" for r in rows) or "Belum ada data."
+            body = "\n".join(f"#{r['id']} • {r['provider']} • {r['pcs']} PCS • {rp(r['total'])} • {r['status']}" for r in rows) or "Belum ada order lama."
+            grouped = con.execute("SELECT id,total,dp,status FROM order_groups ORDER BY id DESC LIMIT 10").fetchall()
+            if grouped:
+                body += "\n\n📦 ORDER GABUNGAN\n" + "\n".join(
+                    f"Gabungan #{g['id']} • {rp(g['total'])} • DP {rp(g['dp'])} • {g['status']}" for g in grouped
+                )
         elif section == "finance":
             row = con.execute("SELECT COUNT(*) n, COALESCE(SUM(total),0) total, COALESCE(SUM(dp),0) dp FROM orders WHERE status!='DIBATALKAN'").fetchone()
+            grouped = con.execute("SELECT COUNT(*) n, COALESCE(SUM(total),0) total, COALESCE(SUM(dp),0) dp FROM order_groups WHERE status!='DIBATALKAN'").fetchone()
             title = "💰 RINGKASAN KEUANGAN"
-            body = f"Jumlah order: {row['n']}\nNilai total order: {rp(row['total'])}\nDP yang tercatat: {rp(row['dp'])}\nCatatan: angka ini nilai order tercatat, bukan verifikasi mutasi bank."
+            body = (f"Order lama: {row['n']} • {rp(row['total'])}\n"
+                    f"Order gabungan: {grouped['n']} • {rp(grouped['total'])}\n"
+                    f"Total nilai order: {rp(row['total']+grouped['total'])}\n"
+                    f"DP terjadwal: {rp(row['dp']+grouped['dp'])}\n"
+                    "Catatan: nilai ini bukan verifikasi mutasi bank.")
         elif section == "members":
             rows = con.execute("SELECT user_id, MAX(username) username, COUNT(*) n FROM orders GROUP BY user_id ORDER BY n DESC LIMIT 15").fetchall()
             title = "👥 MEMBER BERDASARKAN ORDER"
@@ -880,6 +1166,51 @@ async def batal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return ConversationHandler.END
 
 
+
+async def group_result_input(update, context):
+    gid=context.user_data.get("awaiting_group_result")
+    if not gid:
+        return False
+    if admin_role(update.effective_user.id) not in {"OWNER","ADMIN","OPERATOR"}:
+        context.user_data.pop("awaiting_group_result",None)
+        return False
+    raw=(update.message.text or "").strip().split()
+    if len(raw)!=2 or not all(x.isdigit() for x in raw):
+        await update.message.reply_text("Format salah. Kirim dua angka: BERHASIL GAGAL, contoh 14 2.")
+        return True
+    success,failed=map(int,raw)
+    with connect_db() as con:
+        group=con.execute("SELECT user_id,status FROM order_groups WHERE id=?",(gid,)).fetchone()
+        total=con.execute("SELECT COALESCE(SUM(pcs),0) n FROM order_group_providers WHERE group_id=?",(gid,)).fetchone()["n"]
+        if not group or group["status"]!="SEDANG DIPROSES":
+            context.user_data.pop("awaiting_group_result",None)
+            await update.message.reply_text("Order tidak ditemukan atau statusnya sudah berubah.")
+            return True
+        if success+failed!=total:
+            await update.message.reply_text(f"Jumlah harus {total} PCS. Berhasil + gagal harus sama dengan total.")
+            return True
+        con.execute("UPDATE order_groups SET status='SELESAI',result_note=? WHERE id=?",
+                    (f"Berhasil {success} PCS; gagal {failed} PCS",gid))
+        con.execute("INSERT INTO admin_audit(actor_id,action,details,created_at) VALUES(?,?,?,?)",
+                    (update.effective_user.id,"HASIL_ORDER_GABUNGAN",f"#{gid}: berhasil {success}; gagal {failed}",datetime.now().isoformat(timespec="seconds")))
+    context.user_data.pop("awaiting_group_result",None)
+    await update.message.reply_text(f"✅ Hasil order gabungan #{gid} tersimpan. Berhasil {success} • Gagal {failed}.")
+    await context.bot.send_message(group["user_id"],
+        f"📊 HASIL ORDER GABUNGAN #{gid}\n\n✅ Berhasil: {success} PCS\n❌ Gagal: {failed} PCS\n📦 Total: {total} PCS\nStatus: SELESAI")
+    return True
+
+async def group_text_router(update, context):
+    if await group_result_input(update, context):
+        return
+    if await group_receive_list(update, context):
+        return
+    await menu_text(update, context)
+
+async def group_or_legacy_receipt(update, context):
+    if await group_receipt(update, context):
+        return
+    await bukti(update, context)
+
 async def menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if await terima_hasil_order(update, context):
         return
@@ -894,9 +1225,7 @@ async def menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🧾 PEMBAYARAN": pembayaran,
         "🆘 ADMIN": bantuan,
     }
-    if t == "📝 REGISTRASI":
-        await mulai_registrasi(update, context)
-    elif t in actions:
+    if t in actions:
         await actions[t](update, context)
     else:
         await update.message.reply_text("Pilih tombol menu atau ketik /start.", reply_markup=menu())
@@ -908,6 +1237,7 @@ def main():
     if ADMIN_ID <= 0 and OWNER_ID <= 0:
         raise SystemExit("Isi OWNER_ID atau ADMIN_ID dengan Telegram User ID pemilik bot.")
     init_db()
+    init_group_tables()
     if not OCR_AVAILABLE:
         log.warning("OCR tidak aktif. Pasang Pillow, pytesseract, dan Tesseract OCR di server.")
     else:
@@ -915,11 +1245,13 @@ def main():
 
     app = Application.builder().token(BOT_TOKEN).build()
     registration = ConversationHandler(
-        entry_points=[MessageHandler(filters.Regex(r"^📝 REGISTRASI$"), mulai_registrasi)],
+        entry_points=[MessageHandler(filters.Regex(r"^📝 REGISTRASI$"), group_start)],
         states={
-            P_PROVIDER: [CallbackQueryHandler(pilih_provider, pattern=r"^(p:|batal$)")],
-            P_JUMLAH: [MessageHandler(filters.TEXT & ~filters.COMMAND, masukkan_jumlah)],
-            P_KONFIRMASI: [CallbackQueryHandler(konfirmasi_order, pattern=r"^(ya|batal)$")],
+            G_PROVIDER: [CallbackQueryHandler(group_choose, pattern=r"^(gp:|gdone$|gadd$|gbatal$)")],
+            G_PCS: [
+                CallbackQueryHandler(group_confirm, pattern=r"^(gconfirm|gbatal)$"),
+                MessageHandler(filters.TEXT & ~filters.COMMAND, group_pcs)
+            ],
         },
         fallbacks=[CommandHandler("cancel", batal)],
         allow_reentry=True,
@@ -931,11 +1263,12 @@ def main():
     app.add_handler(CommandHandler("approve", approve))
     app.add_handler(CommandHandler("admin", admin_panel))
     app.add_handler(CallbackQueryHandler(panel_callback, pattern=r"^panel:(orders|pending|finance|lists|members|logs|prices|access|backup)$"))
+    app.add_handler(CallbackQueryHandler(group_admin_callback, pattern=r"^gadm:"))
     app.add_handler(CallbackQueryHandler(proses_approve_callback, pattern=r"^adm:(dp|lunas|proses|hasil|batal|tolak_dp|tolak_lunas|setujui_list|tolak_list):\d+$"))
     app.add_handler(CommandHandler("cancel", batal))
     app.add_handler(registration)
-    app.add_handler(MessageHandler(filters.PHOTO | filters.Document.ALL, bukti))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, menu_text))
+    app.add_handler(MessageHandler(filters.PHOTO | filters.Document.ALL, group_or_legacy_receipt))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, group_text_router))
 
     log.info("BOT LIST DSE aktif.")
     app.run_polling(drop_pending_updates=True)
