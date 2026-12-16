@@ -26,7 +26,10 @@ from telegram.ext import (
 )
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0") or 0)
+ADMIN_ID = int(os.getenv("ADMIN_ID", "0") or 0)  # kompatibilitas versi lama
+OWNER_ID = int(os.getenv("OWNER_ID", str(ADMIN_ID)) or 0)
+ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").replace(" ", "").split(",") if x}
+OPERATOR_IDS = {int(x) for x in os.getenv("OPERATOR_IDS", "").replace(" ", "").split(",") if x}
 DB_FILE = os.getenv("DB_FILE", "list_dse.db")
 
 # Ganti angka 0 dengan harga per PCS yang benar.
@@ -65,9 +68,17 @@ def init_db():
                 total INTEGER NOT NULL,
                 dp INTEGER NOT NULL,
                 status TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                list_text TEXT
             )
         """)
+        # Migrasi aman untuk database lama tanpa menghapus data order.
+        columns = {row[1] for row in con.execute("PRAGMA table_info(orders)").fetchall()}
+        if "list_text" not in columns:
+            con.execute("ALTER TABLE orders ADD COLUMN list_text TEXT")
+        con.execute("""CREATE TABLE IF NOT EXISTS admin_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, actor_id INTEGER NOT NULL,
+            action TEXT NOT NULL, details TEXT, created_at TEXT NOT NULL)""")
 
 
 def rp(amount):
@@ -298,7 +309,8 @@ async def konfirmasi_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"Nama: {u.full_name}\nUser ID: {u.id}\n"
                 f"Provider: {d['provider']}\nJumlah: {d['pcs']} PCS\n"
                 f"Total: {rp(d['total'])}\nDP: {rp(d['dp'])}\n"
-                f"Setujui DP: /approve {oid} dp"
+                f"Sisa: {rp(d['total'] - d['dp'])}\nStatus: MENUNGGU DP",
+                reply_markup=admin_order_keyboard(oid, "MENUNGGU DP")
             )
         except Exception:
             log.exception("Gagal mengirim notifikasi ke admin")
@@ -322,7 +334,8 @@ async def order_saya(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parts.append(
             f"\n*#{r['id']} — {r['provider']}*\n"
             f"{r['pcs']} PCS • Total {rp(r['total'])}\n"
-            f"DP {rp(r['dp'])} • Status: *{r['status']}*"
+            f"DP {rp(r['dp'])} • Sisa {rp(r['total'] - r['dp'])}\n"
+            f"Status: *{r['status']}*"
         )
     await update.message.reply_text("\n".join(parts), parse_mode="Markdown")
 
@@ -350,52 +363,118 @@ async def bukti(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     with connect_db() as con:
         row = con.execute(
-            """SELECT id FROM orders WHERE user_id=? AND status='MENUNGGU DP'
+            """SELECT id, status FROM orders WHERE user_id=?
+            AND status IN ('MENUNGGU DP','MENUNGGU PELUNASAN')
             ORDER BY id DESC LIMIT 1""",
             (update.effective_user.id,)
         ).fetchone()
     if not row:
-        await update.message.reply_text("Tidak ada order yang menunggu DP.")
+        await update.message.reply_text("Tidak ada pembayaran yang sedang menunggu bukti.")
         return
 
-    oid = row["id"]
-    caption = f"Bukti pembayaran order #{oid}\nUser ID: {update.effective_user.id}"
-    try:
+    oid, stage = row["id"], row["status"]
+    tahap = "DP" if stage == "MENUNGGU DP" else "PELUNASAN"
+    if stage == "MENUNGGU PELUNASAN":
         with connect_db() as con:
-            order = con.execute("SELECT status FROM orders WHERE id=?", (oid,)).fetchone()
-        keyboard = admin_order_keyboard(oid, order["status"] if order else "MENUNGGU DP")
+            con.execute("UPDATE orders SET status='VERIFIKASI PELUNASAN' WHERE id=?", (oid,))
+    caption = f"Bukti pembayaran {tahap} order #{oid}\nUser ID: {update.effective_user.id}"
+    try:
+        keyboard = admin_order_keyboard(oid, stage)
         if update.message.photo:
-            await context.bot.send_photo(
-                ADMIN_ID, update.message.photo[-1].file_id,
-                caption=caption, reply_markup=keyboard
-            )
+            await context.bot.send_photo(ADMIN_ID, update.message.photo[-1].file_id,
+                                          caption=caption, reply_markup=keyboard)
         elif update.message.document:
-            await context.bot.send_document(
-                ADMIN_ID, update.message.document.file_id,
-                caption=caption, reply_markup=keyboard
-            )
+            await context.bot.send_document(ADMIN_ID, update.message.document.file_id,
+                                            caption=caption, reply_markup=keyboard)
         else:
-            await context.bot.send_message(
-                ADMIN_ID, caption + "\n" + (update.message.text or ""),
-                reply_markup=keyboard
-            )
-        await update.message.reply_text("📨 Bukti diteruskan ke admin. Tunggu konfirmasi.")
+            await context.bot.send_message(ADMIN_ID, caption + "\n" + (update.message.text or ""),
+                                           reply_markup=keyboard)
+        await update.message.reply_text(f"📨 Bukti {tahap} order #{oid} diteruskan ke admin. Tunggu verifikasi.")
     except Exception:
         log.exception("Gagal meneruskan bukti")
         await update.message.reply_text("Bukti gagal dikirim. Silakan coba lagi.")
 
 
+async def terima_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Terima list hanya setelah DP disetujui; validasi format dan jumlah baris."""
+    text = (update.message.text or "").strip()
+    with connect_db() as con:
+        row = con.execute(
+            """SELECT id, pcs, total, dp, provider FROM orders
+            WHERE user_id=? AND status='MENUNGGU LIST' ORDER BY id DESC LIMIT 1""",
+            (update.effective_user.id,)
+        ).fetchone()
+    if not row:
+        return False
+
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) != row["pcs"]:
+        await update.message.reply_text(
+            f"⚠️ Jumlah data belum sesuai. Order #{row['id']} membutuhkan {row['pcs']} baris, "
+            f"tetapi diterima {len(lines)} baris. Kirim ulang seluruh list."
+        )
+        return True
+
+    import re
+    seen_numbers = set()
+    for index, line in enumerate(lines, 1):
+        parts = line.split()
+        if len(parts) != 2:
+            await update.message.reply_text(
+                f"⚠️ Format baris {index} salah. Gunakan: NOMOR_HP SPASI 4_DIGIT_ICCID."
+            )
+            return True
+        number, last4 = parts
+        normalized = number.replace("+", "")
+        if not re.fullmatch(r"(?:62|0)8[0-9]{7,11}", normalized):
+            await update.message.reply_text(f"⚠️ Nomor pada baris {index} tidak sesuai format nomor seluler Indonesia.")
+            return True
+        if not re.fullmatch(r"[0-9]{4}", last4):
+            await update.message.reply_text(f"⚠️ ICCID baris {index} harus tepat 4 angka terakhir.")
+            return True
+        if number in seen_numbers:
+            await update.message.reply_text(f"⚠️ Nomor duplikat ditemukan pada baris {index}. Periksa kembali list.")
+            return True
+        seen_numbers.add(number)
+
+    stored = "\n".join(lines)
+    with connect_db() as con:
+        con.execute("UPDATE orders SET list_text=?, status='VERIFIKASI LIST' WHERE id=?",
+                    (stored, row["id"]))
+
+    remaining = row["total"] - row["dp"]
+    await update.message.reply_text(
+        f"✅ *LIST DITERIMA BOT — MENUNGGU VERIFIKASI ADMIN*\n"
+        f"Order: #{row['id']}\nProvider: {row['provider']}\n"
+        f"Jumlah: {row['pcs']} PCS\n\n"
+        "List berhasil diterima dan sedang menunggu pemeriksaan admin. Bot hanya memeriksa format dan jumlah baris, bukan kecocokan data ke operator.",
+        parse_mode="Markdown"
+    )
+    if ADMIN_ID:
+        try:
+            await context.bot.send_message(
+                ADMIN_ID,
+                f"📋 LIST ORDER #{row['id']} — {row['provider']}\n"
+                f"Jumlah: {row['pcs']} PCS\nUser ID: {update.effective_user.id}\n\n"
+                f"{stored}\n\nSisa pembayaran: {rp(remaining)}\nStatus: VERIFIKASI LIST",
+                reply_markup=admin_order_keyboard(row["id"], "MENUNGGU PELUNASAN")
+            )
+        except Exception:
+            log.exception("Gagal meneruskan list ke admin")
+    return True
+
+
 def admin_order_keyboard(oid, status):
-    """Tombol status order; callback selalu membawa ID order."""
     actions = {
-        "MENUNGGU DP": [("🟢 SETUJUI DP", "dp")],
-        "DP DIKONFIRMASI": [("💰 KONFIRMASI LUNAS", "lunas")],
+        "MENUNGGU DP": [("🟢 SETUJUI DP", "dp"), ("❌ TOLAK BUKTI DP", "tolak_dp")],
+        "VERIFIKASI LIST": [("✅ SETUJUI LIST", "setujui_list"), ("✏️ MINTA PERBAIKAN", "tolak_list")],
+        "MENUNGGU PELUNASAN": [],
+        "VERIFIKASI PELUNASAN": [("💰 KONFIRMASI LUNAS", "lunas"), ("❌ TOLAK BUKTI", "tolak_lunas")],
+        "MENUNGGU LIST": [],
         "LUNAS": [("✅ SELESAIKAN ORDER", "selesai")],
     }
-    buttons = [
-        InlineKeyboardButton(label, callback_data=f"adm:{action}:{oid}")
-        for label, action in actions.get(status, [])
-    ]
+    buttons = [InlineKeyboardButton(label, callback_data=f"adm:{action}:{oid}")
+               for label, action in actions.get(status, [])]
     if status not in {"SELESAI", "DIBATALKAN"}:
         buttons.append(InlineKeyboardButton("🔴 BATALKAN ORDER", callback_data=f"adm:batal:{oid}"))
     return InlineKeyboardMarkup([[button] for button in buttons]) if buttons else None
@@ -403,8 +482,12 @@ def admin_order_keyboard(oid, status):
 
 async def proses_approve_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
-    if q.from_user.id != ADMIN_ID:
-        await q.answer("Tombol ini khusus admin.", show_alert=True)
+    role = admin_role(q.from_user.id)
+    if role not in {"OWNER", "ADMIN", "OPERATOR"}:
+        await q.answer("Tombol ini khusus petugas.", show_alert=True)
+        return
+    if role == "OPERATOR" and q.data.split(":", 2)[1] not in {"tolak_dp", "tolak_lunas"}:
+        await q.answer("Operator hanya dapat menandai bukti perlu diperiksa ulang. Persetujuan pembayaran khusus ADMIN/OWNER.", show_alert=True)
         return
 
     try:
@@ -415,10 +498,14 @@ async def proses_approve_callback(update: Update, context: ContextTypes.DEFAULT_
         return
 
     statuses = {
-        "dp": ("MENUNGGU DP", "DP DIKONFIRMASI"),
-        "lunas": ("DP DIKONFIRMASI", "LUNAS"),
+        "dp": ("MENUNGGU DP", "MENUNGGU LIST"),
+        "lunas": (("MENUNGGU PELUNASAN", "VERIFIKASI PELUNASAN"), "LUNAS"),
         "selesai": ("LUNAS", "SELESAI"),
         "batal": (None, "DIBATALKAN"),
+        "tolak_dp": ("MENUNGGU DP", "MENUNGGU DP"),
+        "tolak_lunas": ("VERIFIKASI PELUNASAN", "MENUNGGU PELUNASAN"),
+        "setujui_list": ("VERIFIKASI LIST", "MENUNGGU PELUNASAN"),
+        "tolak_list": ("VERIFIKASI LIST", "MENUNGGU LIST"),
     }
     if action not in statuses:
         await q.answer("Tindakan tidak dikenal.", show_alert=True)
@@ -433,26 +520,144 @@ async def proses_approve_callback(update: Update, context: ContextTypes.DEFAULT_
         if row["status"] in {"SELESAI", "DIBATALKAN"}:
             await q.answer(f"Order sudah {row['status']}.", show_alert=True)
             return
-        if expected is not None and row["status"] != expected:
+        allowed = expected if isinstance(expected, tuple) else (expected,)
+        if expected is not None and row["status"] not in allowed:
             await q.answer(f"Status order sekarang: {row['status']}.", show_alert=True)
             return
         con.execute("UPDATE orders SET status=? WHERE id=?", (new_status, oid))
+        con.execute("INSERT INTO admin_audit(actor_id,action,details,created_at) VALUES(?,?,?,?)",
+                    (q.from_user.id, action.upper(), f"Order #{oid}: {row['status']} -> {new_status}", datetime.now().isoformat(timespec="seconds")))
 
     await q.answer("Status order diperbarui.")
     try:
-        await context.bot.send_message(
-            row["user_id"], f"🔔 Status order #{oid}: *{new_status}*",
-            parse_mode="Markdown"
-        )
+        if action == "dp":
+            with connect_db() as con:
+                order = con.execute("SELECT pcs, provider, total, dp FROM orders WHERE id=?", (oid,)).fetchone()
+            member_text = (
+                f"✅ *DP ORDER #{oid} DISETUJUI*\n\n"
+                f"Provider: {order['provider']}\nJumlah: {order['pcs']} PCS\n"
+                f"Total: {rp(order['total'])}\nDP diterima: {rp(order['dp'])}\n"
+                f"Sisa pembayaran: *{rp(order['total'] - order['dp'])}*\n\n"
+                "📋 Silakan kirim list nomor HP dan 4 digit terakhir ICCID.\n"
+                f"Kirim tepat {order['pcs']} baris dengan format:\n"
+                "`081234567890 1234`\n\n"
+                "Satu baris untuk satu nomor. Kirim seluruh list dalam satu pesan."
+            )
+        elif action == "tolak_dp":
+            member_text = f"⚠️ Bukti DP order #{oid} belum dapat disetujui. Silakan hubungi admin dan kirim bukti yang benar."
+        elif action == "tolak_lunas":
+            member_text = f"⚠️ Bukti pelunasan order #{oid} belum dapat disetujui. Silakan periksa bukti dan kirim ulang."
+        elif action == "setujui_list":
+            with connect_db() as con:
+                order = con.execute("SELECT total, dp FROM orders WHERE id=?", (oid,)).fetchone()
+            member_text = (f"✅ LIST ORDER #{oid} DISETUJUI ADMIN\n\n"
+                           f"Sisa pembayaran: *{rp(order['total'] - order['dp'])}*\n"
+                           "Silakan lakukan pelunasan, lalu kirim bukti pembayaran melalui chat ini.")
+        elif action == "tolak_list":
+            member_text = (f"✏️ LIST ORDER #{oid} PERLU DIPERBAIKI\n"
+                           "Silakan periksa kembali jumlah baris dan format nomor HP + 4 digit ICCID, lalu kirim ulang seluruh list.")
+        elif action == "lunas":
+            member_text = f"✅ Pelunasan order #{oid} telah dikonfirmasi admin. Order menunggu proses lanjutan."
+        else:
+            member_text = f"🔔 Status order #{oid}: *{new_status}*"
+        await context.bot.send_message(row["user_id"], member_text, parse_mode="Markdown")
     except Exception:
         log.exception("Gagal memberi notifikasi status ke member")
 
     original = q.message.caption or q.message.text or f"ORDER #{oid}"
     await q.edit_message_reply_markup(reply_markup=admin_order_keyboard(oid, new_status))
-    if new_status in {"SELESAI", "DIBATALKAN"}:
+    if action in {"tolak_dp", "tolak_lunas", "tolak_list"}:
+        await q.message.reply_text(f"Bukti order #{oid} ditolak. Status: {new_status}.",
+                                   reply_markup=admin_order_keyboard(oid, new_status))
+    elif action == "setujui_list":
+        await q.message.reply_text(f"Order #{oid}: list disetujui. Member diminta melunasi.")
+    elif action == "tolak_list":
+        await q.message.reply_text(f"Order #{oid}: list perlu diperbaiki dan dikirim ulang.", reply_markup=admin_order_keyboard(oid, new_status))
+    elif action == "dp":
+        await q.message.reply_text(
+            f"Order #{oid}: DP disetujui. Menunggu member mengirim list nomor dan 4 digit ICCID."
+        )
+    elif new_status in {"SELESAI", "DIBATALKAN"}:
         await q.message.reply_text(f"Order #{oid}: {new_status}.")
     else:
         await q.message.reply_text(f"Order #{oid}: {new_status}.", reply_markup=admin_order_keyboard(oid, new_status))
+
+
+def admin_role(user_id):
+    if user_id == OWNER_ID and OWNER_ID > 0:
+        return "OWNER"
+    if user_id in ADMIN_IDS or user_id == ADMIN_ID and ADMIN_ID > 0:
+        return "ADMIN"
+    if user_id in OPERATOR_IDS:
+        return "OPERATOR"
+    return None
+
+
+def admin_panel_keyboard(role):
+    rows = [
+        [InlineKeyboardButton("📥 ORDER MASUK", callback_data="panel:orders"), InlineKeyboardButton("⏳ ORDER TERTUNDA", callback_data="panel:pending")],
+        [InlineKeyboardButton("💰 KEUANGAN", callback_data="panel:finance"), InlineKeyboardButton("📋 CEK LIST", callback_data="panel:lists")],
+        [InlineKeyboardButton("👥 MEMBER", callback_data="panel:members"), InlineKeyboardButton("📜 LOG AKTIVITAS", callback_data="panel:logs")],
+    ]
+    if role == "OWNER":
+        rows += [[InlineKeyboardButton("💲 PENGATURAN HARGA", callback_data="panel:prices"), InlineKeyboardButton("👮 KELOLA AKSES", callback_data="panel:access")],
+                 [InlineKeyboardButton("💾 INFO BACKUP", callback_data="panel:backup")]]
+    return InlineKeyboardMarkup(rows)
+
+
+async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    role = admin_role(update.effective_user.id)
+    if not role:
+        await update.message.reply_text("Akses ditolak. Menu ini khusus petugas.")
+        return
+    await update.message.reply_text(f"🛠️ *ADMIN MASTER PANEL*\nAkses: *{role}*\nPilih bagian yang ingin dibuka.", parse_mode="Markdown", reply_markup=admin_panel_keyboard(role))
+
+
+async def panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    role = admin_role(q.from_user.id)
+    if not role:
+        await q.answer("Akses ditolak.", show_alert=True)
+        return
+    section = q.data.split(":", 1)[1]
+    if section in {"prices", "access", "backup"} and role != "OWNER":
+        await q.answer("Khusus OWNER.", show_alert=True)
+        return
+    with connect_db() as con:
+        if section in {"orders", "pending", "lists"}:
+            if section == "orders":
+                rows = con.execute("SELECT id, provider, pcs, status, total FROM orders ORDER BY id DESC LIMIT 15").fetchall()
+                title = "📥 15 ORDER TERBARU"
+            elif section == "lists":
+                rows = con.execute("SELECT id, provider, pcs, status, total FROM orders WHERE list_text IS NOT NULL ORDER BY id DESC LIMIT 15").fetchall()
+                title = "📋 ORDER DENGAN LIST"
+            else:
+                rows = con.execute("SELECT id, provider, pcs, status, total FROM orders WHERE status NOT IN ('SELESAI','DIBATALKAN') ORDER BY id DESC LIMIT 15").fetchall()
+                title = "⏳ ORDER TERTUNDA"
+            body = "\n".join(f"#{r['id']} • {r['provider']} • {r['pcs']} PCS • {rp(r['total'])} • {r['status']}" for r in rows) or "Belum ada data."
+        elif section == "finance":
+            row = con.execute("SELECT COUNT(*) n, COALESCE(SUM(total),0) total, COALESCE(SUM(dp),0) dp FROM orders WHERE status!='DIBATALKAN'").fetchone()
+            title = "💰 RINGKASAN KEUANGAN"
+            body = f"Jumlah order: {row['n']}\nNilai total order: {rp(row['total'])}\nDP yang tercatat: {rp(row['dp'])}\nCatatan: angka ini nilai order tercatat, bukan verifikasi mutasi bank."
+        elif section == "members":
+            rows = con.execute("SELECT user_id, MAX(username) username, COUNT(*) n FROM orders GROUP BY user_id ORDER BY n DESC LIMIT 15").fetchall()
+            title = "👥 MEMBER BERDASARKAN ORDER"
+            body = "\n".join(f"{r['username'] or '(tanpa username)'} • ID {r['user_id']} • {r['n']} order" for r in rows) or "Belum ada member."
+        elif section == "logs":
+            rows = con.execute("SELECT actor_id, action, details, created_at FROM admin_audit ORDER BY id DESC LIMIT 15").fetchall()
+            title = "📜 AKTIVITAS PETUGAS"
+            body = "\n".join(f"{r['created_at']} • {r['actor_id']} • {r['action']} • {r['details'] or ''}" for r in rows) or "Belum ada log."
+        elif section == "prices":
+            title = "💲 DAFTAR HARGA"
+            body = "\n".join(f"{name}: {rp(price)} / PCS" for name, price in HARGA_PER_PCS.items()) + "\n\nUbah nilai HARGA_PER_PCS pada konfigurasi/deployment lalu restart bot."
+        elif section == "access":
+            title = "👮 PENGATURAN AKSES"
+            body = f"OWNER_ID: {OWNER_ID}\nADMIN_IDS: {', '.join(map(str, sorted(ADMIN_IDS))) or '-'}\nOPERATOR_IDS: {', '.join(map(str, sorted(OPERATOR_IDS))) or '-'}\n\nAtur melalui environment variables dan restart bot."
+        else:
+            title = "💾 BACKUP DATABASE"
+            body = f"Database aktif: {DB_FILE}\nBuat salinan file database secara berkala dari hosting. Fitur backup otomatis belum diaktifkan."
+    await q.answer()
+    await q.message.reply_text(f"*{title}*\n\n{body}", parse_mode="Markdown", reply_markup=admin_panel_keyboard(role))
 
 
 async def approve(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -490,6 +695,8 @@ async def batal(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if await terima_list(update, context):
+        return
     t = (update.message.text or "").strip()
     actions = {
         "💰 CEK HARGA": harga,
@@ -511,8 +718,8 @@ async def menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def main():
     if not BOT_TOKEN:
         raise SystemExit("Isi BOT_TOKEN pada Environment Variables.")
-    if ADMIN_ID <= 0:
-        raise SystemExit("Isi ADMIN_ID dengan Telegram User ID admin.")
+    if ADMIN_ID <= 0 and OWNER_ID <= 0:
+        raise SystemExit("Isi OWNER_ID atau ADMIN_ID dengan Telegram User ID pemilik bot.")
     init_db()
 
     app = Application.builder().token(BOT_TOKEN).build()
@@ -531,7 +738,9 @@ def main():
     app.add_handler(CommandHandler("harga", harga))
     app.add_handler(CommandHandler("status", order_saya))
     app.add_handler(CommandHandler("approve", approve))
-    app.add_handler(CallbackQueryHandler(proses_approve_callback, pattern=r"^adm:(dp|lunas|selesai|batal):\d+$"))
+    app.add_handler(CommandHandler("admin", admin_panel))
+    app.add_handler(CallbackQueryHandler(panel_callback, pattern=r"^panel:(orders|pending|finance|lists|members|logs|prices|access|backup)$"))
+    app.add_handler(CallbackQueryHandler(proses_approve_callback, pattern=r"^adm:(dp|lunas|selesai|batal|tolak_dp|tolak_lunas|setujui_list|tolak_list):\d+$"))
     app.add_handler(CommandHandler("cancel", batal))
     app.add_handler(registration)
     app.add_handler(MessageHandler(filters.PHOTO | filters.Document.ALL, bukti))
