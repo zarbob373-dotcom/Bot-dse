@@ -4,9 +4,12 @@ Pemeriksaan prefix hanya indikasi awal, bukan verifikasi operator resmi.
 """
 
 import asyncio
+import io
 import logging
 import os
 from pathlib import Path
+
+from PIL import Image, UnidentifiedImageError
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction, ParseMode
@@ -17,6 +20,7 @@ POSTER_PATH = BASE_DIR / "biometrik_dse_menu.png"
 QRIS_PATH = BASE_DIR / "qris_dse_store.jpg"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DANA_NUMBER = "089673476666"
+ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
 
 PROVIDERS = {
     "im3": ("🟡 IM3", "Rp4.500"),
@@ -120,12 +124,14 @@ async def provider_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         if not context.user_data.get("awaiting_payment"):
             await query.answer("Tidak ada tagihan top up yang menunggu.", show_alert=True)
             return
+        context.user_data["awaiting_payment"] = False
+        context.user_data["awaiting_transfer_proof"] = True
         payment_caption = (
             "💳 <b>METODE PEMBAYARAN</b>\n\n"
             f"<b>DANA:</b> <code>{DANA_NUMBER}</code>\n"
             "<b>QRIS DSE STORE:</b> silakan scan kode QRIS pada gambar ini.\n\n"
-            "Setelah membayar, kirim bukti pembayaran di chat ini.\n"
-            "<i>Pembayaran akan diperiksa admin. Jangan pernah mengirim PIN atau OTP.</i>"
+            "Setelah membayar, kirim <b>FOTO BUKTI TRANSFER</b> di chat ini.\n"
+            "<i>Bukti akan diperiksa dan diteruskan ke admin. Jangan pernah mengirim PIN atau OTP.</i>"
         )
         if QRIS_PATH.is_file():
             with QRIS_PATH.open("rb") as qris:
@@ -148,6 +154,7 @@ async def provider_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         context.user_data.pop("awaiting_number_list", None)
         context.user_data.pop("submitted_number_list", None)
         context.user_data.pop("awaiting_payment", None)
+        context.user_data.pop("awaiting_transfer_proof", None)
         await query.message.reply_text(
             "❌ <b>PROSES DIBATALKAN</b>\n\n"
             "Pilihan provider telah dihapus. Ketik /start jika ingin memulai kembali.",
@@ -299,6 +306,8 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
     )
 
     context.user_data["submitted_number_list"] = parsed
+    context.user_data["provider_counts"] = counts
+    context.user_data["payment_total"] = total
     context.user_data["awaiting_number_list"] = False
     context.user_data["awaiting_payment"] = True
 
@@ -333,6 +342,122 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
     )
 
 
+async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    if message is None or not context.user_data.get("awaiting_transfer_proof"):
+        return
+
+    if not message.photo:
+        await message.reply_text(
+            "⚠️ <b>BUKTI TRANSFER HARUS BERUPA FOTO</b>\n\n"
+            "Silakan kirim screenshot/foto bukti transfer yang jelas.\n"
+            "❌ Ketik /batal atau gunakan tombol Batal untuk membatalkan.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=cancel_keyboard(),
+        )
+        return
+
+    progress = await message.reply_text(
+        "⌛ <b>MOHON TUNGGU</b>\n\n<i>BUKTI TRANSFER SEDANG DIPERIKSA...</i> ·",
+        parse_mode=ParseMode.HTML,
+        reply_markup=cancel_keyboard(),
+    )
+
+    # Pastikan foto benar-benar dapat diunduh dan dibaca sebagai gambar.
+    photo_file = await message.photo[-1].get_file()
+    image_bytes = bytes(await photo_file.download_as_bytearray())
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as proof_image:
+            proof_image.verify()
+        with Image.open(io.BytesIO(image_bytes)) as proof_image:
+            image_width, image_height = proof_image.size
+            image_format = proof_image.format or "Tidak diketahui"
+    except (UnidentifiedImageError, OSError, ValueError):
+        await progress.edit_text(
+            "⚠️ <b>BUKTI TIDAK DAPAT DIBACA</b>\n\n"
+            "Foto rusak atau format gambar tidak dikenali. Silakan kirim ulang foto yang jelas.\n"
+            "<i>Gunakan tombol Batal jika ingin menghentikan proses.</i>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=cancel_keyboard(),
+        )
+        return
+    for dots in ("··", "···", "····"):
+        await message.get_bot().send_chat_action(chat_id=message.chat_id, action=ChatAction.TYPING)
+        await asyncio.sleep(0.6)
+        try:
+            await progress.edit_text(
+                "⌛ <b>MOHON TUNGGU</b>\n\n<i>BUKTI TRANSFER SEDANG DIPERIKSA...</i> " + dots,
+                parse_mode=ParseMode.HTML,
+                reply_markup=cancel_keyboard(),
+            )
+        except Exception:
+            logger.debug("Tidak dapat memperbarui animasi bukti", exc_info=True)
+
+    if not ADMIN_IDS:
+        await progress.edit_text(
+            "⚠️ <b>ADMIN BELUM TERHUBUNG</b>\n\n"
+            "Bukti belum dapat diteruskan. Admin perlu mengatur ADMIN_IDS pada server bot.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=cancel_keyboard(),
+        )
+        return
+
+    user = update.effective_user
+    providers = context.user_data.get("selected_providers", [])
+    counts = context.user_data.get("provider_counts", {})
+    total = context.user_data.get("payment_total", 0)
+    provider_text = ", ".join(PROVIDERS[k][0] for k in providers if k in PROVIDERS) or "Tidak tersedia"
+    admin_caption = (
+        "🧾 BUKTI TRANSFER BARU — PERLU PEMERIKSAAN ADMIN\n\n"
+        f"Member: {user.full_name if user else 'Tidak diketahui'}\n"
+        f"Telegram ID: {user.id if user else message.from_user.id}\n"
+        f"Username: @{user.username if user and user.username else '-'}\n"
+        f"Provider: {provider_text}\n"
+        f"Jumlah nomor: {len(context.user_data.get('submitted_number_list', []))}\n"
+        f"Total tagihan: Rp{total:,}.\n".replace(",", ".") +
+        f"File bukti: {image_format}, {image_width} × {image_height} px, {len(image_bytes):,} byte.\n".replace(",", ".") +
+        "Penerima/merchant yang tertulis pada gambar: periksa langsung pada foto (belum diekstrak otomatis).\n\n"
+        "Periksa nama penerima, nominal, tanggal/waktu, ID/referensi transaksi, dan mutasi rekening. "
+        "Jangan menyetujui hanya berdasarkan tampilan gambar."
+    )
+
+    sent = 0
+    for admin_id in ADMIN_IDS:
+        try:
+            await message.get_bot().send_photo(
+                chat_id=admin_id,
+                photo=message.photo[-1].file_id,
+                caption=admin_caption,
+            )
+            sent += 1
+        except Exception:
+            logger.exception("Gagal meneruskan bukti ke admin %s", admin_id)
+
+    if sent:
+        context.user_data["awaiting_transfer_proof"] = False
+        context.user_data["payment_proof_submitted"] = True
+        await progress.edit_text(
+            "✅ <b>BUKTI TRANSFER BERHASIL DIKIRIM KE ADMIN</b>\n\n"
+            "Bukti Anda sedang menunggu pemeriksaan admin.\n"
+            "Bot belum menyatakan pembayaran berhasil sampai admin mengonfirmasi penerimaan dana.",
+            parse_mode=ParseMode.HTML,
+        )
+    else:
+        await progress.edit_text(
+            "⚠️ <b>BUKTI BELUM BERHASIL DITERUSKAN</b>\n\n"
+            "Silakan coba lagi beberapa saat atau hubungi admin.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=cancel_keyboard(),
+        )
+
+
+async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    for key in ("selected_providers", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof"):
+        context.user_data.pop(key, None)
+    if update.effective_message:
+        await update.effective_message.reply_text("❌ Proses dibatalkan.")
+
+
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_message:
         await update.effective_message.reply_text(
@@ -347,12 +472,15 @@ def main() -> None:
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("batal", cancel_command))
     app.add_handler(CallbackQueryHandler(provider_selected, pattern=r"^provider:"))
+    app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, receive_number_list))
 
-    logger.info("BIOMETRIK DSE berjalan. Tahap 4: validasi minimal 3 nomor, format, prefix, dan duplikat.")
+    logger.info("BIOMETRIK DSE berjalan. Tahap 5: penerimaan bukti transfer dan pengalihan ke admin.")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
 if __name__ == "__main__":
     main()
+                
