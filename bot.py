@@ -513,10 +513,13 @@ def stage8_order_key(line: str) -> str | None:
     parts = line.strip().split()
     if len(parts) < 2:
         return None
-    phone, iccid = parts[0], parts[1]
-    if not re.fullmatch(r"0\\d{8,13}", phone) or not re.fullmatch(r"\\d{4}", iccid):
+    phone = parts[0]
+    # Accept forms such as "1234✅", "1234 ✅", or "1234 | admin note".
+    match = re.match(r"^(\d{4})", parts[1])
+    if not re.fullmatch(r"0\d{8,13}", phone) or not match:
         return None
-    return f"{phone} {iccid}"
+    return f"{phone} {match.group(1)}"
+
 
 async def receive_stage8_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     message = update.effective_message
@@ -559,7 +562,8 @@ async def receive_stage8_admin_text(update: Update, context: ContextTypes.DEFAUL
     success = [line for line, _ in parsed if "✅" in line]
     failed = [line for line, _ in parsed if "✅" not in line]
     context.user_data["stage8_draft"] = {
-        "member_id": int(member_id), "success": success, "failed": failed
+        "member_id": int(member_id), "success": success, "failed": failed,
+        "all_lines": lines
     }
     kb = InlineKeyboardMarkup([
         [InlineKeyboardButton("📨 KIRIM REKAP", callback_data=f"stage8:send:{member_id}")],
@@ -593,12 +597,12 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         context.user_data["stage8_input_section"] = "all"
         prompt = (
             "Kirim SELURUH HASIL dalam satu pesan, satu nomor per baris.\\n"
-            "Nomor sukses wajib diberi emoji ✅. Nomor tanpa emoji ✅ dianggap gagal.\\n\\n"
+            "Beri emoji ✅ pada nomor yang sukses. Nomor tanpa emoji ✅ dihitung gagal.\\n"
+            "Keterangan tidak perlu dibuat oleh bot; admin boleh menambahkan sendiri bila diperlukan.\\n\\n"
             "Contoh:\\n"
-            "085712345678 1234 ✅ | berhasil registrasi\\n"
-            "085812345678 5678 | ICCID tidak sesuai\\n"
-            "085834567890 9012 ✅ | berhasil\\n\\n"
-            "Keterangan gagal bebas ditulis admin."
+            "085712345678 1234✅\\n"
+            "085812345678 5678\\n"
+            "085834567890 9012✅"
         )
         await q.message.reply_text(prompt)
         return
@@ -617,10 +621,6 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await q.message.reply_text("Draf/order tidak tersedia. Tekan PROSES lagi.")
         return
     success, failed = draft["success"], draft["failed"]
-    success = [
-        line if "✅" in line else f"{line} ✅"
-        for line in success
-    ]
     price_map = {k: int(re.sub(r"\D", "", v[1])) for k, v in PROVIDERS.items()}
     phone_provider = {}
     for phone, iccid in order["number_list"]:
@@ -639,14 +639,37 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             (member_id, order["name"], charge, wallet_used, due, len(success), len(failed), details, int(due == 0))
         )
         recap_id = cur.lastrowid
-    status = "TERIMA KASIH TELAH BERLANGGANAN 🙏" if due == 0 else "SEGERA LUNASI PEMBAYARAN ANDA."
+    if success and not failed:
+        result_message = (
+            "🎉 SELURUH NOMOR BERHASIL DIPROSES.\\n"
+            "TERIMA KASIH TELAH MENGGUNAKAN LAYANAN BIOMETRIK DSE. 🙏"
+        )
+    elif failed and not success:
+        result_message = (
+            "❌ SELURUH NOMOR BELUM BERHASIL.\\n"
+            "Silakan perbaiki data dan lakukan REGISTRASI ULANG DARI AWAL.\\n"
+            "Saldo untuk seluruh nomor yang gagal TIDAK DIPOTONG.\\n"
+            "Terima kasih telah menggunakan layanan BIOMETRIK DSE. 🙏"
+        )
+    else:
+        result_message = (
+            "✅ Nomor yang berhasil telah diproses. Terima kasih telah menggunakan layanan BIOMETRIK DSE. 🙏\\n\\n"
+            "❌ Untuk nomor yang gagal, silakan perbaiki data dan lakukan REGISTRASI ULANG DARI AWAL.\\n"
+            "Saldo untuk nomor yang gagal TIDAK DIPOTONG. 🙏"
+        )
+    payment_message = (
+        "✅ PEMBAYARAN LUNAS."
+        if due == 0
+        else "⚠️ SEGERA LUNASI PEMBAYARAN ANDA."
+    )
     text = (
-        f"📋 REKAP ORDER BIOMETRIK DSE\n\n✅ SUKSES ({len(success)}):\n" +
-        ("\n".join(success) or "Tidak ada") +
-        f"\n\n❌ GAGAL ({len(failed)}):\n" + ("\n".join(failed) or "Tidak ada") +
-        f"\n\nBiaya nomor sukses: Rp{charge:,}\n".replace(",", ".") +
-        f"Saldo digunakan: Rp{wallet_used:,}\n".replace(",", ".") +
-        f"Sisa pembayaran: Rp{due:,}\n\n".replace(",", ".") + status
+        f"📋 REKAP ORDER BIOMETRIK DSE\\n\\n✅ SUKSES ({len(success)}):\\n" +
+        ("\\n".join(success) or "Tidak ada") +
+        f"\\n\\n❌ GAGAL ({len(failed)}):\\n" + ("\\n".join(failed) or "Tidak ada") +
+        f"\\n\\nBiaya nomor sukses: Rp{charge:,}\\n".replace(",", ".") +
+        f"Saldo digunakan: Rp{wallet_used:,}\\n".replace(",", ".") +
+        f"Sisa pembayaran: Rp{due:,}\\n\\n".replace(",", ".") +
+        result_message + "\\n\\n" + payment_message
     )
     await context.bot.send_message(chat_id=member_id, text=text)
     admin_kb = InlineKeyboardMarkup([[InlineKeyboardButton("💰 SISA BAYAR", callback_data="stage8:dues:0")]])
