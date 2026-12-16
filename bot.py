@@ -38,22 +38,9 @@ def back_keyboard():
 
 
 def welcome_text():
-    return """🤖 𝗕𝗜𝗢𝗠𝗘𝗧𝗥𝗜𝗞 𝗗𝗦𝗘
-✦ 𝗥𝗘𝗚𝗜𝗦𝗧𝗥𝗔𝗦𝗜 ✦
-━━━━━━━━━━━━━━━━━━
+    return """✨ 𝗦𝗘𝗟𝗔𝗠𝗔𝗧 𝗗𝗔𝗧𝗔𝗡𝗚 ✨
 
-✨ 𝗦𝗘𝗟𝗔𝗠𝗔𝗧 𝗗𝗔𝗧𝗔𝗡𝗚 ✨
-
-Silakan pilih provider layanan Anda.
-
-🟡 𝗜𝗠𝟯 — 𝗥𝗽𝟰.𝟱𝟬𝟬
-🟣 𝟯𝗜𝗗 — 𝗥𝗽𝟰.𝟱𝟬𝟬
-🔴 𝗦𝗠𝗔𝗥𝗧𝗙𝗥𝗘𝗡 — 𝗥𝗽𝟰.𝟱𝟬𝟬
-🔵 𝗫𝗟 / 𝗔𝗫𝗜𝗦 — 𝗥𝗽𝟱.𝟱𝟬𝟬
-
-━━━━━━━━━━━━━━━━━━
-⚡ 𝗖𝗘𝗣𝗔𝗧 • 𝗠𝗨𝗗𝗔𝗛 • 𝗧𝗘𝗥𝗔𝗧𝗨𝗥 ⚡"""
-
+𝗦𝗜𝗟𝗔𝗛𝗞𝗔𝗡 𝗣𝗜𝗟𝗜𝗛 𝗣𝗥𝗢𝗩𝗜𝗗𝗘𝗥 𝗔𝗡𝗗𝗔"""
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = welcome_text()
