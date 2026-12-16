@@ -1,1 +1,1 @@
-worker: python bot_list.py
+worker: python BOT_LIST_DSE_V4_2_PEMBAYARAN_TUNTAS.py
