@@ -28,6 +28,7 @@ VIP_POSTER_PATH = BASE_DIR / "promo_vip_dse.png"
 PROMO_GROUP_ID = (os.getenv("PROMO_GROUP_ID") or os.getenv("ID_GROUP_PROMO") or "").strip()
 QRIS_PATH = BASE_DIR / "qris_dse_store.jpg"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+BOT_USERNAME = os.getenv("BOT_USERNAME", "BioRegDSEBot").strip().lstrip("@")
 DANA_NUMBER = "089673476666"
 ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
 
@@ -153,26 +154,85 @@ WELCOME_TEXT = (
 )
 
 
+def group_order_keyboard() -> InlineKeyboardMarkup:
+    """Provider buttons in a group open the member's private bot chat."""
+    rows = [[InlineKeyboardButton("🔹 ORDER NORMAL", callback_data="group:normal")]]
+    for key, (label, price) in PROVIDERS.items():
+        url = f"https://t.me/{BOT_USERNAME}?start=normal_{key}"
+        rows.append([InlineKeyboardButton(f"{label} — {price}/PCS", url=url)])
+    rows.append([InlineKeyboardButton("👑 ORDER PROMO VIP (MIN. 50 PCS)", callback_data="group:vip")])
+    vip_prices = {"im3": "Rp4.000", "3id": "Rp4.000", "smartfren": "Rp4.000", "xl_axis": "Rp4.800"}
+    for key, (label, _price) in PROVIDERS.items():
+        url = f"https://t.me/{BOT_USERNAME}?start=vip_{key}"
+        rows.append([InlineKeyboardButton(f"👑 {label} — {vip_prices[key]}/PCS", url=url)])
+    return InlineKeyboardMarkup(rows)
+
+
+async def group_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    if message is None:
+        return
+    text = (
+        "🤖 <b>BIOMETRIK DSE — PILIH JENIS ORDER</b>\n\n"
+        "🔹 <b>ORDER NORMAL</b>\n"
+        "Pilih provider untuk membuka chat pribadi bot.\n\n"
+        "👑 <b>ORDER PROMO VIP</b>\n"
+        "Minimal 50 PCS dalam satu list; provider boleh digabung.\n"
+        "IM3 / 3ID / SMARTFREN Rp4.000/PCS • XL / AXIS Rp4.800/PCS.\n\n"
+        "🔒 Kirim daftar nomor dan bukti pembayaran hanya melalui chat pribadi bot."
+    )
+    await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=group_order_keyboard())
+
+
+async def group_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if not query:
+        return
+    await query.answer()
+    if query.data == "group:normal":
+        await query.message.reply_text("🔹 <b>ORDER NORMAL</b>\nPilih provider untuk membuka chat pribadi bot.", parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton(f"{label} — {price}/PCS", url=f"https://t.me/{BOT_USERNAME}?start=normal_{key}")]
+            for key, (label, price) in PROVIDERS.items()
+        ]))
+    elif query.data == "group:vip":
+        vip_prices = {"im3": "Rp4.000", "3id": "Rp4.000", "smartfren": "Rp4.000", "xl_axis": "Rp4.800"}
+        await query.message.reply_text(VIP_TEXT, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton(f"👑 {label} — {vip_prices[key]}/PCS", url=f"https://t.me/{BOT_USERNAME}?start=vip_{key}")]
+            for key, (label, _price) in PROVIDERS.items()
+        ]))
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    keyboard = provider_keyboard(update.effective_user.id if update.effective_user else None)
     if update.effective_message is None:
         return
-
+    # Deep-link dari tombol grup: /start normal_im3 atau /start vip_im3.
+    if context.args:
+        payload = context.args[0].lower()
+        if payload.startswith(("normal_", "vip_")):
+            mode, key = payload.split("_", 1)
+            if key in PROVIDERS:
+                context.user_data["selected_providers"] = [key]
+                context.user_data["vip_requested"] = mode == "vip"
+                context.user_data["awaiting_number_list"] = False
+                label, normal_price = PROVIDERS[key]
+                vip_prices = {"im3": "Rp4.000", "3id": "Rp4.000", "smartfren": "Rp4.000", "xl_axis": "Rp4.800"}
+                price = vip_prices[key] if mode == "vip" else normal_price
+                text = (
+                    f"✅ <b>{label} BERHASIL DIPILIH</b>\n"
+                    f"💳 Tarif: <b>{price}/PCS</b>\n\n"
+                    + ("👑 <b>MODE VIP AKTIF — MINIMAL 50 PCS DALAM SATU LIST.</b>\n\n" if mode == "vip" else "🔹 <b>MODE ORDER NORMAL AKTIF.</b>\n\n")
+                    + "Anda dapat menambahkan provider lain atau menyelesaikan pilihan."
+                )
+                await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML,
+                    reply_markup=selected_provider_keyboard(vip=(mode == "vip")))
+                return
+    keyboard = provider_keyboard(update.effective_user.id if update.effective_user else None)
     if POSTER_PATH.is_file():
         with POSTER_PATH.open("rb") as poster:
-            await update.effective_message.reply_photo(
-                photo=poster,
-                caption=WELCOME_TEXT,
-                parse_mode=ParseMode.HTML,
-                reply_markup=keyboard,
-            )
+            await update.effective_message.reply_photo(photo=poster, caption=WELCOME_TEXT,
+                parse_mode=ParseMode.HTML, reply_markup=keyboard)
     else:
-        # Fallback aman: jangan tampilkan pesan error/path internal kepada member.
-        await update.effective_message.reply_text(
-            WELCOME_TEXT,
-            parse_mode=ParseMode.HTML,
-            reply_markup=keyboard,
-        )
+        await update.effective_message.reply_text(WELCOME_TEXT, parse_mode=ParseMode.HTML, reply_markup=keyboard)
 
 
 async def provider_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1151,6 +1211,8 @@ def main() -> None:
     app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("menu", group_menu))
+    app.add_handler(CallbackQueryHandler(group_menu_callback, pattern=r"^group:(normal|vip)$"))
     app.add_handler(CommandHandler("batal", cancel_command))
     app.add_handler(CallbackQueryHandler(provider_selected, pattern=r"^provider:"))
     app.add_handler(CallbackQueryHandler(stage6_admin_callback, pattern=r"^stage6:(amount|approve|reject):\d+$"))
