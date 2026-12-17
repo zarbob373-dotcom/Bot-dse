@@ -94,6 +94,72 @@ logging.basicConfig(
 logger = logging.getLogger("biometrik_dse")
 
 
+def _plain_telegram_text(value: str) -> str:
+    """Remove simple HTML formatting for a safe fallback after Telegram length errors."""
+    import html
+    value = re.sub(r"<br\s*/?>", "\n", value, flags=re.I)
+    value = re.sub(r"</(b|strong|i|em|u|code|pre)>", "", value, flags=re.I)
+    value = re.sub(r"<(b|strong|i|em|u|code|pre)(?:\s+[^>]*)?>", "", value, flags=re.I)
+    return html.unescape(value)
+
+
+def _split_telegram_text(value: str, limit: int = 3500) -> list[str]:
+    """Split long text on line boundaries, with a hard split for a single long line."""
+    chunks, current = [], ""
+    for line in value.splitlines() or [value]:
+        while len(line) > limit:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(line[:limit])
+            line = line[limit:]
+        candidate = line if not current else current + "\n" + line
+        if len(candidate) > limit:
+            if current:
+                chunks.append(current)
+            current = line
+        else:
+            current = candidate
+    if current or not chunks:
+        chunks.append(current)
+    return chunks
+
+
+async def safe_reply_text(message, text: str, **kwargs):
+    """Reply normally; if Telegram rejects an oversized message, split a plain-text fallback."""
+    try:
+        return await message.reply_text(text, **kwargs)
+    except Exception as exc:
+        if "message is too long" not in str(exc).lower() and "pesan terlalu panjang" not in str(exc).lower():
+            raise
+        logger.warning("Pesan reply melebihi batas Telegram; dipecah otomatis.")
+        fallback = _plain_telegram_text(text)
+        chunks = _split_telegram_text(fallback)
+        sent = None
+        reply_markup = kwargs.get("reply_markup")
+        for index, chunk in enumerate(chunks):
+            sent = await message.reply_text(chunk, reply_markup=reply_markup if index == len(chunks)-1 else None)
+        return sent
+
+
+async def safe_send_message(bot, *, chat_id: int, text: str, **kwargs):
+    """Send a message and automatically split oversized text into Telegram-safe chunks."""
+    try:
+        return await bot.send_message(chat_id=chat_id, text=text, **kwargs)
+    except Exception as exc:
+        if "message is too long" not in str(exc).lower() and "pesan terlalu panjang" not in str(exc).lower():
+            raise
+        logger.warning("Pesan ke %s melebihi batas Telegram; dipecah otomatis.", chat_id)
+        fallback = _plain_telegram_text(text)
+        chunks = _split_telegram_text(fallback)
+        sent = None
+        reply_markup = kwargs.get("reply_markup")
+        for index, chunk in enumerate(chunks):
+            sent = await bot.send_message(chat_id=chat_id, text=chunk,
+                reply_markup=reply_markup if index == len(chunks)-1 else None)
+        return sent
+
+
 def provider_keyboard(user_id: int | None = None, vip: bool = False) -> InlineKeyboardMarkup:
     rows = []
     vip_prices = {"im3": "Rp4.000", "3id": "Rp4.000", "smartfren": "Rp4.000", "xl_axis": "Rp4.800"}
@@ -173,15 +239,14 @@ async def group_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if message is None:
         return
     text = (
-        "🤖 <b>BIOMETRIK DSE — PILIH JENIS ORDER</b>\n\n"
-        "🔹 <b>ORDER NORMAL</b>\n"
-        "Pilih provider untuk membuka chat pribadi bot.\n\n"
-        "👑 <b>ORDER PROMO VIP</b>\n"
-        "Minimal 50 PCS dalam satu list; provider boleh digabung.\n"
-        "IM3 / 3ID / SMARTFREN Rp4.000/PCS • XL / AXIS Rp4.800/PCS.\n\n"
-        "🔒 Kirim daftar nomor dan bukti pembayaran hanya melalui chat pribadi bot."
+        "🤖 <b>BIOMETRIK DSE</b>\n"
+        "Pilih tombol provider untuk order melalui chat pribadi bot.\n\n"
+        "🔹 NORMAL: IM3/3ID/SMARTFREN Rp4.500 • XL/AXIS Rp5.500.\n"
+        "👑 VIP: IM3/3ID/SMARTFREN Rp4.000 • XL/AXIS Rp4.800.\n"
+        "Syarat VIP: minimal 50 PCS dalam satu list; provider boleh digabung.\n\n"
+        "🔒 Kirim list dan bukti pembayaran hanya di chat pribadi bot."
     )
-    await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=group_order_keyboard())
+    await safe_reply_text(message, text, parse_mode=ParseMode.HTML, reply_markup=group_order_keyboard())
 
 
 async def group_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -190,13 +255,13 @@ async def group_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
     await query.answer()
     if query.data == "group:normal":
-        await query.message.reply_text("🔹 <b>ORDER NORMAL</b>\nPilih provider untuk membuka chat pribadi bot.", parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([
+        await safe_reply_text(query.message, "🔹 <b>ORDER NORMAL</b>\nPilih provider untuk membuka chat pribadi bot.", parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton(f"{label} — {price}/PCS", url=f"https://t.me/{BOT_USERNAME}?start=normal_{key}")]
             for key, (label, price) in PROVIDERS.items()
         ]))
     elif query.data == "group:vip":
         vip_prices = {"im3": "Rp4.000", "3id": "Rp4.000", "smartfren": "Rp4.000", "xl_axis": "Rp4.800"}
-        await query.message.reply_text(VIP_TEXT, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([
+        await safe_reply_text(query.message, VIP_TEXT, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton(f"👑 {label} — {vip_prices[key]}/PCS", url=f"https://t.me/{BOT_USERNAME}?start=vip_{key}")]
             for key, (label, _price) in PROVIDERS.items()
         ]))
@@ -584,8 +649,8 @@ async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: in
     ])
     for admin_id in ADMIN_IDS:
         try:
-            await bot.send_message(chat_id=admin_id, text=caption, parse_mode=ParseMode.HTML,
-                                   reply_markup=keyboard)
+            await safe_send_message(bot, chat_id=admin_id, text=caption, parse_mode=ParseMode.HTML,
+                                    reply_markup=keyboard)
         except Exception:
             logger.exception("Gagal mengirim pengajuan order ke admin %s", admin_id)
 
@@ -813,7 +878,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
     STAGE8_SENDING.add(member_id)
     try:
-        await context.bot.send_message(chat_id=member_id, text=text)
+        await safe_send_message(context.bot, chat_id=member_id, text=text)
     except Exception as exc:
         logger.exception("Gagal mengirim rekap ke member %s", member_id)
         await q.message.reply_text(
