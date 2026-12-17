@@ -37,6 +37,8 @@ PENDING_STAGE5_PROCESSED = set()
 PENDING_STAGE8_ORDERS = {}  # payment proof awaiting admin decision; keyed by member Telegram ID
 PENDING_STAGE8_COLLECTING = set()
 PENDING_STAGE8_ADMIN_INPUT = {}  # admin_id -> member_id awaiting combined result list
+STAGE8_SENDING = set()  # prevent duplicate recap delivery / double debit
+STAGE5_PROCESS_NOTIFIED = set()  # member IDs already notified for processing
 
 
 def init_db() -> None:
@@ -545,6 +547,19 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         if member_id in PENDING_STAGE8_COLLECTING:
             await query.answer("Hasil order sedang diinput. Lanjutkan pada pesan sebelumnya.", show_alert=True)
             return
+        # Notifikasi dipicu tepat saat admin menekan tombol PROSES.
+        if member_id not in STAGE5_PROCESS_NOTIFIED:
+            try:
+                await send_processing_status(context.bot, member_id)
+                STAGE5_PROCESS_NOTIFIED.add(member_id)
+                await query.message.reply_text("✅ Notifikasi ORDERAN ANDA SEDANG DIPROSES berhasil dikirim ke member.")
+            except Exception as exc:
+                logger.exception("Gagal mengirim notifikasi PROSES ke member %s", member_id)
+                await query.message.reply_text(
+                    "⚠️ Notifikasi pribadi gagal dikirim ke member. "
+                    f"Telegram: {str(exc)[:250]}\nPastikan member sudah membuka chat pribadi bot dan menekan /start. "
+                    "Admin tetap dapat melanjutkan input hasil."
+                )
         PENDING_STAGE8_COLLECTING.add(member_id)
         context.user_data["stage8_collect_member"] = member_id
         context.user_data["stage8_success"] = []
@@ -699,16 +714,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     bal = get_balance(member_id)
     wallet_used = min(bal, charge)
     due = charge - wallet_used
-    if wallet_used:
-        add_balance(member_id, -wallet_used)
     details = "SUKSES\n" + "\n".join(success) + "\nGAGAL\n" + "\n".join(failed)
-    import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
-        cur = conn.execute(
-            "INSERT INTO stage8_recap(member_id,member_name,total_charge,wallet_used,remaining_due,success_count,failed_count,details,is_paid) VALUES(?,?,?,?,?,?,?,?,?)",
-            (member_id, order["name"], charge, wallet_used, due, len(success), len(failed), details, int(due == 0))
-        )
-        recap_id = cur.lastrowid
     if success and not failed:
         result_message = (
             "🎉 SELURUH NOMOR BERHASIL DIPROSES.\n"
@@ -741,7 +747,32 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         f"Sisa pembayaran: Rp{due:,}\n\n".replace(",", ".") +
         result_message + "\n\n" + payment_message
     )
-    await context.bot.send_message(chat_id=member_id, text=text)
+    # Jangan potong saldo sebelum Telegram mengonfirmasi rekap terkirim.
+    if member_id in STAGE8_SENDING:
+        await q.message.reply_text("⏳ Rekap untuk member ini sedang dikirim. Tunggu sebentar.")
+        return
+    STAGE8_SENDING.add(member_id)
+    try:
+        await context.bot.send_message(chat_id=member_id, text=text)
+    except Exception as exc:
+        logger.exception("Gagal mengirim rekap ke member %s", member_id)
+        await q.message.reply_text(
+            "❌ REKAP BELUM TERKIRIM. Saldo belum dipotong dan draf tetap disimpan. "
+            f"Periksa chat pribadi member (/start) lalu coba lagi. Telegram: {str(exc)[:250]}"
+        )
+        return
+    finally:
+        STAGE8_SENDING.discard(member_id)
+
+    # Hanya setelah pengiriman sukses, saldo dipotong dan rekap disimpan.
+    if wallet_used:
+        add_balance(member_id, -wallet_used)
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "INSERT INTO stage8_recap(member_id,member_name,total_charge,wallet_used,remaining_due,success_count,failed_count,details,is_paid) VALUES(?,?,?,?,?,?,?,?,?)",
+            (member_id, order["name"], charge, wallet_used, due, len(success), len(failed), details, int(due == 0))
+        )
     admin_kb = InlineKeyboardMarkup([[InlineKeyboardButton("💰 SISA BAYAR", callback_data="stage8:dues:0")]])
     await q.message.reply_text(
         f"REKAP MEMBER {member_id}\nStatus: {'LUNAS' if due == 0 else 'BELUM LUNAS'}\nSisa bayar: Rp{due:,}".replace(",", "."),
