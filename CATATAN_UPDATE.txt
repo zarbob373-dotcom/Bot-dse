@@ -1,0 +1,18 @@
+BIOMETRIK DSE - UPDATE PERSISTENSI & KEAMANAN TRANSAKSI
+
+Perubahan:
+- Pending bukti pembayaran dan order disimpan ke SQLite dan dipulihkan saat restart.
+- Migrasi database bersifat tambahan; tabel dan saldo lama tidak dihapus.
+- Debit saldo dan penyimpanan rekap dilakukan dalam satu transaksi SQLite.
+- Referensi debit unik mencegah pemotongan saldo dua kali.
+- Jalur penyelesaian order menolak saldo negatif.
+
+Tes lokal lulus:
+- Sintaks Python.
+- Migrasi database contoh yang sudah memiliki saldo dan riwayat.
+- Pemulihan pending payment/order setelah simulasi restart.
+- Kredit top up idempoten.
+- Debit order + rekap atomik dan anti-duplikasi.
+- Integritas arsip ZIP.
+
+Belum diuji langsung dengan Telegram API atau Railway. Editor promo belum diimplementasikan dan pilihan status provider masih perlu dilengkapi. Buat backup database lama sebelum deploy dan pastikan Railway menggunakan persistent volume untuk SQLite.
