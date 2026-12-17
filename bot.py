@@ -29,7 +29,7 @@ PROMO_GROUP_ID = (os.getenv("PROMO_GROUP_ID") or os.getenv("ID_GROUP_PROMO") or 
 QRIS_PATH = BASE_DIR / "qris_dse_store.jpg"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DANA_NUMBER = "089673476666"
-ADMIN_IDS = {int(x.strip()) for x in (os.getenv("ADMIN_IDS") or os.getenv("ID_ADMIN") or "").split(",") if x.strip().isdigit()}
+ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
 
 DB_PATH = BASE_DIR / "biometrik_dse.sqlite3"
 PENDING_STAGE6 = {}
@@ -479,25 +479,11 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 async def send_processing_status(bot, member_id: int, remaining: int | None = None) -> None:
-    """Kirim pesan proses langsung ke member dengan efek teks berjalan."""
-    text = "⌛ <b>ORDERAN ANDA SEDANG DIPROSES</b>\nMOHON MENUNGGU 🙏"
+    """Kirim notifikasi proses secara langsung dan tanpa bergantung pada tugas admin."""
+    text = "⏳ <b>ORDERAN ANDA SEDANG DIPROSES</b>\n\nMohon tunggu. Admin sedang memproses pesanan Anda. 🙏"
     if remaining is not None:
-        text += f"\nSisa pembayaran: <b>Rp{remaining:,}</b>".replace(",", ".")
-    sent = await bot.send_message(chat_id=member_id, text="⌛ <b>MOHON TUNGGU</b>",
-                                  parse_mode=ParseMode.HTML)
-    for dots in ("·", "··", "···"):
-        await asyncio.sleep(0.45)
-        try:
-            await sent.edit_text(
-                "⌛ <b>ORDERAN ANDA SEDANG DIPROSES</b>" + dots +
-                "\n<b>MOHON MENUNGGU 🙏</b>" +
-                (f"\nSisa pembayaran: <b>Rp{remaining:,}</b>".replace(",", ".")
-                 if remaining is not None else ""),
-                parse_mode=ParseMode.HTML
-            )
-        except Exception:
-            logger.debug("Tidak dapat memperbarui teks status proses", exc_info=True)
-            break
+        text += f"\n\nSisa pembayaran: <b>Rp{remaining:,}</b>".replace(",", ".")
+    await bot.send_message(chat_id=member_id, text=text, parse_mode=ParseMode.HTML)
 
 async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: int, total: int, remaining: int) -> None:
     """Kirim rekap dan seluruh list ke admin; saldo belum dipotong di tahap ini."""
@@ -1024,13 +1010,17 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             "vip": bool(record.get("vip", False)),
             "quantity": int(record.get("quantity", len(record.get("number_list", [])))),
         }
+        remaining = max(0, int(record.get("total", 0)) - balance)
+        # Beri tahu member segera setelah saldo dikreditkan; jangan menunggu pengiriman ke admin.
+        try:
+            await send_processing_status(context.bot, member_id, remaining)
+        except Exception:
+            logger.exception("Saldo ditambahkan tetapi notifikasi proses gagal dikirim ke member %s", member_id)
         await dispatch_order_to_admin(
             context.bot, member_id, order_record, balance,
-            int(record.get("total", 0)), max(0, int(record.get("total", 0)) - balance)
+            int(record.get("total", 0)), remaining
         )
-        await send_processing_status(context.bot, member_id,
-                                     max(0, int(record.get("total", 0)) - balance))
-        await query.message.reply_text(f"Saldo member {member_id} berhasil ditambahkan dan order dikirim ke admin.")
+        await query.message.reply_text(f"Saldo member {member_id} berhasil ditambahkan. Notifikasi proses telah dicoba dan order diteruskan ke admin.")
 
 
 async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
