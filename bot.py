@@ -22,6 +22,8 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 
 BASE_DIR = Path(__file__).resolve().parent
 POSTER_PATH = BASE_DIR / "biometrik_dse_menu.png"
+VIP_POSTER_PATH = BASE_DIR / "promo_vip_dse.png"
+PROMO_GROUP_ID = os.getenv("PROMO_GROUP_ID", "").strip()
 QRIS_PATH = BASE_DIR / "qris_dse_store.jpg"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 DANA_NUMBER = "089673476666"
@@ -93,6 +95,7 @@ def provider_keyboard(user_id: int | None = None) -> InlineKeyboardMarkup:
         rows.append([InlineKeyboardButton(f"{label} — {price}", callback_data=f"provider:{key}")])
     if user_id is not None and get_balance(user_id) > 0:
         rows.append([InlineKeyboardButton("💰 CEK SALDO", callback_data="provider:balance")])
+    rows.append([InlineKeyboardButton("⭐ PROMO VIP", callback_data="provider:vip")])
     rows.append([InlineKeyboardButton("❌ Batal", callback_data="provider:cancel")])
     return InlineKeyboardMarkup(rows)
 
@@ -125,6 +128,15 @@ def selected_provider_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("❌ Batal", callback_data="provider:cancel")],
     ])
 
+
+VIP_TEXT = (
+    "👑 <b>PROMO VIP BIOMETRIK DSE</b>\n\n"
+    "Minimal <b>50 PCS total</b> dalam satu order (provider boleh digabung).\n"
+    "• IM3 / 3ID / SMARTFREN: <b>Rp4.000/PCS</b>\n"
+    "• XL / AXIS: <b>Rp4.800/PCS</b>\n\n"
+    "Jika total kurang dari 50 PCS, tarif normal berlaku. Jika mencapai 50 PCS, harga VIP berlaku untuk seluruh PCS dalam order tersebut.\n\n"
+    "Pilih provider untuk memulai order VIP."
+)
 
 WELCOME_TEXT = (
     "✨ <b>SELAMAT DATANG</b> ✨\n\n"
@@ -163,6 +175,16 @@ async def provider_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     await query.answer()
     action = query.data.split(":", 1)[1]
     selected = context.user_data.setdefault("selected_providers", [])
+
+    if action == "vip":
+        context.user_data["vip_requested"] = True
+        vip_kb = provider_keyboard(query.from_user.id)
+        if VIP_POSTER_PATH.is_file():
+            with VIP_POSTER_PATH.open("rb") as poster:
+                await query.message.reply_photo(photo=poster, caption=VIP_TEXT, parse_mode=ParseMode.HTML, reply_markup=vip_kb)
+        else:
+            await query.message.reply_text(VIP_TEXT, parse_mode=ParseMode.HTML, reply_markup=vip_kb)
+        return
 
     if action == "balance":
         balance = get_balance(query.from_user.id)
@@ -203,6 +225,7 @@ async def provider_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     if action == "cancel":
         context.user_data.pop("selected_providers", None)
+        context.user_data.pop("vip_requested", None)
         context.user_data.pop("awaiting_number_list", None)
         context.user_data.pop("submitted_number_list", None)
         context.user_data.pop("awaiting_payment", None)
@@ -355,11 +378,18 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
         if detected in counts:
             counts[detected] += 1
 
-    total = sum(counts[key] * int(PROVIDERS[key][1].replace("Rp", "").replace(".", "")) for key in counts)
+    qty_total = sum(counts.values())
+    vip_applied = bool(context.user_data.get("vip_requested")) and qty_total >= 50
+    normal_prices = {"im3": 4500, "3id": 4500, "smartfren": 4500, "xl_axis": 5500}
+    vip_prices = {"im3": 4000, "3id": 4000, "smartfren": 4000, "xl_axis": 4800}
+    active_prices = vip_prices if vip_applied else normal_prices
+    total = sum(counts[key] * active_prices[key] for key in counts)
     summary = "\n".join(
-        f"• {PROVIDERS[key][0]}: <b>{counts[key]} nomor × {PROVIDERS[key][1]}</b>"
+        f"• {PROVIDERS[key][0]}: <b>{counts[key]} nomor × Rp{active_prices[key]:,}/PCS</b>".replace(",", ".")
         for key in selected if counts[key]
     )
+    if context.user_data.get("vip_requested") and not vip_applied:
+        summary += f"\n\n<i>Order baru {qty_total} PCS; minimal 50 PCS untuk harga VIP. Tarif normal digunakan.</i>"
 
     context.user_data["submitted_number_list"] = parsed
     context.user_data["provider_counts"] = counts
@@ -377,7 +407,10 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
         "total": total,
         "balance": member_balance,
         "remaining": remaining,
+        "vip": vip_applied,
+        "quantity": qty_total,
     }
+    context.user_data["vip_requested"] = False
     context.user_data["stage5_order"] = order_record
 
     progress = await message.reply_text(
@@ -399,6 +432,8 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
         context.user_data["awaiting_payment"] = True
         await progress.edit_text(
             "⚠️ <b>SALDO BELUM MENCAPAI 50% DARI TOTAL ORDER</b>\n\n"
+            f"Jumlah nomor: <b>{qty_total} PCS</b>\n" +
+            ("👑 <b>HARGA VIP AKTIF</b>\n" if vip_applied else "") +
             f"Total order: <b>Rp{total:,}</b>\n".replace(",", ".") +
             f"Saldo Anda: <b>Rp{member_balance:,}</b>\n".replace(",", ".") +
             f"Kekurangan top up: <b>Rp{remaining:,}</b>\n\n".replace(",", ".") +
@@ -444,6 +479,8 @@ async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: in
         "total": int(total),
         "balance": int(balance),
         "remaining": int(remaining),
+        "vip": bool(record.get("vip", False)),
+        "quantity": int(record.get("quantity", len(rows))),
     }
     provider_text = ", ".join(PROVIDERS[k][0] for k in providers if k in PROVIDERS) or "-"
     list_text = "\n".join(f"{i}. {phone} {iccid4}" for i, (phone, iccid4) in enumerate(rows, 1))
@@ -452,7 +489,8 @@ async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: in
         f"Member: {record.get('name', 'Member')}\n"
         f"Telegram ID: <code>{member_id}</code>\n"
         f"Provider: {provider_text}\n"
-        f"Jumlah nomor: <b>{len(rows)}</b>\n"
+        f"Jumlah nomor: <b>{len(rows)}</b>\n" +
+        ("👑 <b>HARGA VIP AKTIF</b>\n" if record.get("vip") else "") +
         f"Total order: <b>Rp{total:,}</b>\n".replace(",", ".") +
         f"Saldo member saat pengajuan: <b>Rp{balance:,}</b>\n".replace(",", ".") +
         f"Sisa pembayaran: <b>Rp{remaining:,}</b>\n\n".replace(",", ".") +
@@ -631,7 +669,9 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await q.message.reply_text("Draf/order tidak tersedia. Tekan PROSES lagi.")
         return
     success, failed = draft["success"], draft["failed"]
-    price_map = {k: int(re.sub(r"\D", "", v[1])) for k, v in PROVIDERS.items()}
+    price_map = ({"im3": 4000, "3id": 4000, "smartfren": 4000, "xl_axis": 4800}
+                 if order.get("vip") else
+                 {"im3": 4500, "3id": 4500, "smartfren": 4500, "xl_axis": 5500})
     phone_provider = {}
     for phone, iccid in order["number_list"]:
         phone_provider[phone] = next((k for k in order["providers"] if phone.startswith(PROVIDER_PREFIXES.get(k, ()))), None)
@@ -865,6 +905,8 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
         "proof_file_id": message.photo[-1].file_id,
         "number_list": context.user_data.get("submitted_number_list", []),
         "providers": context.user_data.get("selected_providers", []),
+        "vip": bool(context.user_data.get("stage5_order", {}).get("vip", False)),
+        "quantity": len(context.user_data.get("submitted_number_list", [])),
     }
     admin_keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("💰 INPUT NOMINAL SALDO", callback_data=f"stage6:amount:{user.id}")],
@@ -945,6 +987,8 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             "number_list": record.get("number_list", []),
             "providers": record.get("providers", []),
             "total": int(record.get("total", 0)),
+            "vip": bool(record.get("vip", False)),
+            "quantity": int(record.get("quantity", len(record.get("number_list", [])))),
         }
         await dispatch_order_to_admin(
             context.bot, member_id, order_record, balance,
@@ -984,7 +1028,7 @@ async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYP
 
 async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     collecting_mid = context.user_data.get("stage8_collect_member")
-    for key in ("selected_providers", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft"):
+    for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft"):
         context.user_data.pop(key, None)
     if collecting_mid is not None:
         PENDING_STAGE8_COLLECTING.discard(int(collecting_mid))
@@ -999,12 +1043,51 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         )
 
 
+async def delete_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
+    data = context.job.data or {}
+    try:
+        await context.bot.delete_message(chat_id=data["chat_id"], message_id=data["message_id"])
+        logger.info("Pesan promo VIP dihapus otomatis dari grup.")
+    except Exception:
+        logger.exception("Gagal menghapus pesan promo VIP; periksa izin bot di grup.")
+
+
+async def post_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not PROMO_GROUP_ID:
+        return
+    caption = VIP_TEXT + "\n\nKlik /start di chat pribadi bot untuk memesan."
+    try:
+        if VIP_POSTER_PATH.is_file():
+            with VIP_POSTER_PATH.open("rb") as poster:
+                sent = await context.bot.send_photo(chat_id=int(PROMO_GROUP_ID), photo=poster,
+                    caption=caption, parse_mode=ParseMode.HTML)
+        else:
+            sent = await context.bot.send_message(chat_id=int(PROMO_GROUP_ID), text=caption,
+                parse_mode=ParseMode.HTML)
+        context.job_queue.run_once(delete_group_promo, when=600,
+            data={"chat_id": sent.chat_id, "message_id": sent.message_id},
+            name=f"delete_vip_{sent.message_id}")
+        logger.info("Promo VIP diposting ke grup; penghapusan dijadwalkan 10 menit lagi.")
+    except Exception:
+        logger.exception("Gagal mengirim promo VIP ke grup; periksa PROMO_GROUP_ID dan izin bot.")
+
+
+async def post_init(app: Application) -> None:
+    if app.job_queue and PROMO_GROUP_ID:
+        app.job_queue.run_repeating(post_group_promo, interval=7200, first=0, name="promo_vip_group")
+        logger.info("Jadwal promo VIP grup aktif: setiap 2 jam, hapus setelah 10 menit.")
+    elif not PROMO_GROUP_ID:
+        logger.warning("PROMO_GROUP_ID belum diatur; promo grup otomatis belum aktif.")
+    else:
+        logger.error("JobQueue tidak tersedia; pastikan python-telegram-bot[job-queue] terpasang.")
+
+
 def main() -> None:
     if not BOT_TOKEN:
         raise SystemExit("BOT_TOKEN belum diatur pada Environment Variables.")
 
     init_db()
-    app = Application.builder().token(BOT_TOKEN).build()
+    app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("batal", cancel_command))
