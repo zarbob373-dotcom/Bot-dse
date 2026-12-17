@@ -30,7 +30,9 @@ QRIS_PATH = BASE_DIR / "qris_dse_store.jpg"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 BOT_USERNAME = os.getenv("BOT_USERNAME", "BioRegDSEBot").strip().lstrip("@")
 DANA_NUMBER = "089673476666"
-ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
+# Support both variable names used in Railway.
+_ADMIN_IDS_RAW = (os.getenv("ADMIN_IDS") or os.getenv("ID_ADMIN") or "").strip()
+ADMIN_IDS = {int(x.strip()) for x in _ADMIN_IDS_RAW.split(",") if x.strip().isdigit()}
 
 DB_PATH = BASE_DIR / "biometrik_dse.sqlite3"
 PENDING_STAGE6 = {}
@@ -239,11 +241,11 @@ async def group_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if message is None:
         return
     text = (
-        "🤖 <b>BIOMETRIK DSE</b>\n"
+        "🤖 <b>BIOMETRIK DSE — MENU ORDER</b>\n\n"
         "Pilih tombol provider untuk order melalui chat pribadi bot.\n\n"
         "🔹 NORMAL: IM3/3ID/SMARTFREN Rp4.500 • XL/AXIS Rp5.500.\n"
         "👑 VIP: IM3/3ID/SMARTFREN Rp4.000 • XL/AXIS Rp4.800.\n"
-        "Syarat VIP: minimal 50 PCS dalam satu list; provider boleh digabung.\n\n"
+        "Syarat VIP: minimal 50 PCS total dalam satu order; provider boleh digabung.\n\n"
         "🔒 Kirim list dan bukti pembayaran hanya di chat pribadi bot."
     )
     await safe_reply_text(message, text, parse_mode=ParseMode.HTML, reply_markup=group_order_keyboard())
@@ -1233,39 +1235,54 @@ async def delete_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def post_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Post combined NORMAL + VIP order menu, then delete only this bot message."""
     if not PROMO_GROUP_ID:
         return
-    caption = VIP_TEXT + "\n\nKlik /start di chat pribadi bot untuk memesan."
+    caption = (
+        "🤖 <b>BIOMETRIK DSE — MENU ORDER</b>\n\n"
+        "🔹 <b>ORDER NORMAL</b>: IM3 / 3ID / SMARTFREN Rp4.500 • XL / AXIS Rp5.500\n"
+        "👑 <b>ORDER VIP</b>: IM3 / 3ID / SMARTFREN Rp4.000 • XL / AXIS Rp4.800\n"
+        "Syarat VIP: minimal 50 PCS total dalam satu order; provider boleh digabung.\n\n"
+        "Pilih provider di bawah. Tombol membuka chat pribadi bot. "
+        "Kirim list dan bukti pembayaran hanya melalui chat pribadi."
+    )
     try:
+        group_id = int(PROMO_GROUP_ID)
+        keyboard = group_order_keyboard()
         if VIP_POSTER_PATH.is_file():
             with VIP_POSTER_PATH.open("rb") as poster:
-                sent = await context.bot.send_photo(chat_id=int(PROMO_GROUP_ID), photo=poster,
-                    caption=caption, parse_mode=ParseMode.HTML)
+                sent = await context.bot.send_photo(
+                    chat_id=group_id, photo=poster, caption=caption,
+                    parse_mode=ParseMode.HTML, reply_markup=keyboard
+                )
         else:
-            sent = await context.bot.send_message(chat_id=int(PROMO_GROUP_ID), text=caption,
-                parse_mode=ParseMode.HTML)
-        context.job_queue.run_once(delete_group_promo, when=600,
-            data={"chat_id": sent.chat_id, "message_id": sent.message_id},
-            name=f"delete_vip_{sent.message_id}")
-        logger.info("Promo VIP diposting ke grup; penghapusan dijadwalkan 10 menit lagi.")
+            sent = await context.bot.send_message(
+                chat_id=group_id, text=caption,
+                parse_mode=ParseMode.HTML, reply_markup=keyboard
+            )
+        if context.job_queue:
+            context.job_queue.run_once(
+                delete_group_promo, when=600,
+                data={"chat_id": sent.chat_id, "message_id": sent.message_id},
+                name=f"delete_dse_menu_{sent.message_id}"
+            )
+        logger.info("Menu NORMAL + VIP diposting; pesan bot dihapus setelah 10 menit.")
     except Exception:
-        logger.exception("Gagal mengirim promo VIP ke grup; periksa PROMO_GROUP_ID dan izin bot.")
+        logger.exception("Gagal mengirim menu NORMAL + VIP ke grup; periksa ID_GROUP_PROMO dan izin bot.")
 
 
 async def post_init(app: Application) -> None:
     if app.job_queue and PROMO_GROUP_ID:
-        jakarta = ZoneInfo("Asia/Jakarta")
-        for hour in (8, 10, 12, 14, 16, 18, 20, 22):
-            app.job_queue.run_daily(
-                post_group_promo,
-                time=dt_time(hour=hour, minute=0, tzinfo=jakarta),
-                name=f"promo_vip_group_{hour:02d}00",
-            )
-        logger.info("Jadwal promo VIP aktif setiap hari pukul 08,10,12,14,16,18,20,22 WIB; hapus setelah 10 menit.")
+        # Kirim pertama 5 detik setelah startup, lalu ulangi setiap 2 jam.
+        app.job_queue.run_repeating(
+            post_group_promo, interval=7200, first=5,
+            name="biometrik_dse_group_menu_every_2_hours",
+        )
+        logger.info("Menu grup NORMAL + VIP aktif setiap 2 jam; pesan bot dihapus setelah 10 menit.")
     elif not PROMO_GROUP_ID:
-        logger.warning("ID grup promo belum diatur. Atur PROMO_GROUP_ID atau ID_GROUP_PROMO.")
+        logger.warning("ID grup promo belum diatur. Atur ID_GROUP_PROMO atau PROMO_GROUP_ID.")
     else:
-        logger.error("JobQueue tidak tersedia; pastikan python-telegram-bot[job-queue] terpasang.")
+        logger.error("JobQueue tidak tersedia; pasang python-telegram-bot[job-queue] pada requirements.txt.")
 
 
 def main() -> None:
