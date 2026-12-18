@@ -1,0 +1,16 @@
+DSE AUTO CHECK - CATATAN IMPLEMENTASI
+
+File: dse_iccid_autocheck.py
+
+Yang tersedia:
+- Validasi nomor berformat 628 dan tepat 4 digit terakhir ICCID.
+- Aturan hasil: diterima IOH terverifikasi = BELUM AKTIF; ditolak IOH terverifikasi dengan alasan asli = DITOLAK; selain itu = UNKNOWN.
+- Maksimal dua percobaan total jika respons tidak jelas.
+- Menyimpan status, waktu UTC, jumlah percobaan, dan respons mentah ke tabel iccid_check_audit.
+- Tidak memiliki fungsi OTP, scan wajah, biometrik, atau registrasi.
+- Tidak mengarang endpoint, token, format API, maupun hasil IOH.
+
+BATASAN PENTING:
+Belum ada endpoint/kredensial/dokumentasi pemeriksaan ICCID resmi IOH yang diberikan atau diverifikasi. Karena itu adapter default tidak aktif dan pemeriksaan tanpa adapter menghasilkan UNKNOWN. File ini adalah lapisan AUTO CHECK siap-integrasi, bukan bukti koneksi IOH.
+
+Integrasi live hanya boleh dilakukan setelah IOH memberikan endpoint pemeriksaan khusus, metode autentikasi, skema request/response, serta izin penggunaan. Jangan arahkan adapter ke halaman registrasi.
