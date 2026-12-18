@@ -1,6 +1,8 @@
-"""BIOMETRIK DSE - Tahap 4: menu provider dan validasi awal daftar nomor.
+"""BIOMETRIK DSE - pemeriksaan 4 digit terakhir ICCID melalui respons resmi IOH.
 
-Pemeriksaan prefix hanya indikasi awal, bukan verifikasi operator resmi.
+Aturan hasil: ICCID diterima/masuk = BELUM AKTIF; penolakan = alasan asli IOH;
+respons tidak jelas/tidak terverifikasi = UNKNOWN. Tidak melakukan biometrik atau registrasi.
+Pemeriksaan live hanya boleh diaktifkan dengan endpoint dan kredensial resmi IOH.
 """
 
 import asyncio
@@ -10,17 +12,19 @@ import os
 import re
 import json
 import uuid
+import shutil
+import sqlite3
 from pathlib import Path
 from datetime import time as dt_time
 from zoneinfo import ZoneInfo
-from dse_autocheck import run_batch, parse_line
+
 from PIL import Image
 try:
     import pytesseract
 except ImportError:
     pytesseract = None
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup, Update
 from telegram.constants import ChatAction, ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
@@ -34,7 +38,10 @@ BOT_USERNAME = os.getenv("BOT_USERNAME", "BioRegDSEBot").strip().lstrip("@")
 DANA_NUMBER = "089673476666"
 ADMIN_IDS = {int(x.strip()) for x in (os.getenv("ADMIN_IDS") or os.getenv("ID_ADMIN") or "").split(",") if x.strip().isdigit()}
 
-DB_PATH = BASE_DIR / "biometrik_dse.sqlite3"
+# Railway: set DATA_DIR to the mounted persistent-volume path (for example /data).
+DATA_DIR = Path(os.getenv("DATA_DIR", str(BASE_DIR))).expanduser()
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH = DATA_DIR / "biometrik_dse.sqlite3"
 PENDING_STAGE6 = {}
 PENDING_STAGE8_ORDERS = {}  # payment proof awaiting admin decision; keyed by member Telegram ID
 PENDING_STAGE8_COLLECTING = set()
@@ -87,6 +94,11 @@ def init_db() -> None:
             id INTEGER PRIMARY KEY AUTOINCREMENT, order_ref TEXT NOT NULL,
             member_id INTEGER NOT NULL, actor_id INTEGER, action TEXT NOT NULL,
             detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS notification_outbox (
+            ref TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, message_text TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PENDING', attempts INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            sent_at TEXT)""")
         recap_columns = {row[1] for row in conn.execute("PRAGMA table_info(stage8_recap)").fetchall()}
         if "order_ref" not in recap_columns:
             conn.execute("ALTER TABLE stage8_recap ADD COLUMN order_ref TEXT")
@@ -107,7 +119,101 @@ def init_db() -> None:
             conn.execute('INSERT OR IGNORE INTO provider_prices(provider_key,mode,price) VALUES(?,?,?)',(key,'vip',price))
         for key in normal:
             conn.execute("INSERT OR IGNORE INTO provider_status(provider_key,status) VALUES(?,'normal')",(key,))
+        # Operasional tambahan: status layanan, komplain, audit admin, backup, dan ICCID evidence.
+        conn.execute("""CREATE TABLE IF NOT EXISTS service_status (
+            id INTEGER PRIMARY KEY CHECK(id=1), status TEXT NOT NULL DEFAULT 'NORMAL',
+            note TEXT NOT NULL DEFAULT '', updated_by INTEGER, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        conn.execute("INSERT OR IGNORE INTO service_status(id,status,note) VALUES(1,'NORMAL','')")
+        conn.execute("""CREATE TABLE IF NOT EXISTS member_complaints (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, member_id INTEGER NOT NULL, order_ref TEXT NOT NULL DEFAULT '',
+            message TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'BARU', admin_reply TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS admin_audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, admin_id INTEGER NOT NULL, action TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS backup_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, status TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS ioh_iccid_checks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, order_ref TEXT NOT NULL, phone_masked TEXT NOT NULL,
+            iccid_last4 TEXT NOT NULL, attempt INTEGER NOT NULL CHECK(attempt IN (1,2)),
+            status TEXT NOT NULL CHECK(status IN ('BELUM AKTIF','DITOLAK','UNKNOWN')),
+            raw_response TEXT NOT NULL, checked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(order_ref,phone_masked,attempt))""")
 
+
+
+def set_service_status(status: str, note: str, admin_id: int) -> None:
+    if status not in {"NORMAL", "SIBUK", "PEMELIHARAAN"}:
+        raise ValueError("Status layanan tidak valid")
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("UPDATE service_status SET status=?,note=?,updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=1", (status,note,admin_id))
+        conn.execute("INSERT INTO admin_audit_log(admin_id,action,detail) VALUES(?,?,?)", (admin_id,"SERVICE_STATUS",f"{status}: {note}"))
+
+def get_service_status() -> tuple[str,str,str]:
+    with sqlite3.connect(DB_PATH) as conn:
+        row=conn.execute("SELECT status,note,updated_at FROM service_status WHERE id=1").fetchone()
+    return row or ("UNKNOWN","Status belum tersedia","")
+
+def create_database_backup() -> Path:
+    """Consistent SQLite backup; store on persistent DATA_DIR/backups."""
+    backup_dir=DATA_DIR / "backups"
+    backup_dir.mkdir(parents=True,exist_ok=True)
+    target=backup_dir / f"biometrik_dse_{__import__('datetime').datetime.now().strftime('%Y%m%d_%H%M%S')}.sqlite3"
+    src=sqlite3.connect(DB_PATH)
+    dst=sqlite3.connect(target)
+    try:
+        src.backup(dst)
+        dst.execute("PRAGMA integrity_check")
+        result=dst.execute("PRAGMA integrity_check").fetchone()[0]
+        if result != "ok":
+            raise RuntimeError(f"Backup integrity_check: {result}")
+    finally:
+        dst.close(); src.close()
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("INSERT INTO backup_log(path,status,detail) VALUES(?,?,?)", (str(target),"SUCCESS","SQLite backup + integrity_check ok"))
+    return target
+
+async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    status,note,updated=get_service_status()
+    await update.effective_message.reply_text(f"🚦 STATUS LAYANAN BIOMETRIK DSE\nStatus: {status}\nInfo: {note or '-'}\nPembaruan: {updated or '-'}\n\nPemeriksaan otomatis IOH: BELUM TERHUBUNG (akses resmi belum dikonfigurasi).")
+
+async def complaint_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    msg=" ".join(context.args).strip()
+    if not msg:
+        await update.effective_message.reply_text("Kirim komplain dengan format: /komplain [pesan komplain]\nContoh: /komplain Mohon cek order DSE-123")
+        return
+    uid=update.effective_user.id
+    with sqlite3.connect(DB_PATH) as conn:
+        cur=conn.execute("INSERT INTO member_complaints(member_id,message) VALUES(?,?)",(uid,msg))
+        complaint_id=cur.lastrowid
+    await update.effective_message.reply_text(f"✅ Komplain #{complaint_id} tercatat dengan status BARU. Admin akan meninjau.")
+    for admin in ADMIN_IDS:
+        try:
+            await context.bot.send_message(admin,f"📨 KOMPLAIN BARU #{complaint_id}\nMember: {uid}\nPesan: {msg}")
+        except Exception:
+            logger.exception("Gagal mengirim notifikasi komplain ke admin %s",admin)
+
+async def backup_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_user.id not in ADMIN_IDS:
+        await update.effective_message.reply_text("Akses khusus admin."); return
+    try:
+        target=create_database_backup()
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute("INSERT INTO admin_audit_log(admin_id,action,detail) VALUES(?,?,?)",(update.effective_user.id,"MANUAL_BACKUP",str(target)))
+        await update.effective_message.reply_text(f"✅ Backup database berhasil.\nFile: {target.name}\nLokasi: DATA_DIR/backups")
+    except Exception as exc:
+        logger.exception("Backup database gagal")
+        await update.effective_message.reply_text(f"❌ Backup gagal: {exc}")
+
+async def setstatus_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_user.id not in ADMIN_IDS:
+        await update.effective_message.reply_text("Akses khusus admin."); return
+    if not context.args or context.args[0].upper() not in {"NORMAL","SIBUK","PEMELIHARAAN"}:
+        await update.effective_message.reply_text("Format: /setstatus NORMAL|SIBUK|PEMELIHARAAN [keterangan]"); return
+    status=context.args[0].upper(); note=" ".join(context.args[1:])
+    set_service_status(status,note,update.effective_user.id)
+    await update.effective_message.reply_text(f"✅ Status layanan diubah menjadi {status}.")
 
 
 def persist_pending(kind: str, user_id: int, record: dict | None) -> None:
@@ -192,8 +298,8 @@ def remove_stage8_draft(member_id: int) -> None:
     persist_pending("draft", int(member_id), None)
 
 
-def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple) -> tuple[int, bool]:
-    """Atomically debit wallet and store the recap exactly once per order."""
+def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple, outbox_text: str = "") -> tuple[int, bool]:
+    """Atomically debit wallet, store recap, and queue notification exactly once."""
     if wallet_amount < 0:
         raise ValueError("Debit tidak boleh negatif")
     import sqlite3
@@ -201,6 +307,9 @@ def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute("SELECT 1 FROM wallet_debit_ledger WHERE ref=?", (ref,)).fetchone()
         if existing:
+            if outbox_text:
+                conn.execute("INSERT OR IGNORE INTO notification_outbox(ref,chat_id,message_text) VALUES(?,?,?)",
+                             (f"order-recap:{ref}", int(user_id), outbox_text))
             row = conn.execute("SELECT balance FROM member_balances WHERE user_id=?", (user_id,)).fetchone()
             conn.commit()
             return (int(row[0]) if row else 0), False
@@ -215,10 +324,38 @@ def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple
         conn.execute("INSERT INTO wallet_debit_ledger(ref,user_id,amount) VALUES(?,?,?)", (ref,user_id,wallet_amount))
         conn.execute("INSERT OR IGNORE INTO wallet_transactions(ref,user_id,kind,amount,balance_before,balance_after,note) VALUES(?,?,?,?,?,?,?)", (f"debit:{ref}",user_id,"ORDER_DEBIT",int(wallet_amount),balance,after,"Biaya nomor sukses"))
         conn.execute("INSERT OR IGNORE INTO stage8_recap(order_ref,member_id,member_name,total_charge,wallet_used,remaining_due,success_count,failed_count,details,is_paid) VALUES(?,?,?,?,?,?,?,?,?,?)", (ref, *recap))
+        if outbox_text:
+            conn.execute("INSERT OR IGNORE INTO notification_outbox(ref,chat_id,message_text) VALUES(?,?,?)", (f"order-recap:{ref}", int(user_id), outbox_text))
         row = conn.execute("SELECT balance FROM member_balances WHERE user_id=?", (user_id,)).fetchone()
         conn.commit()
         return (int(row[0]) if row else 0), True
 
+
+
+def get_outbox_status(ref: str) -> str | None:
+    import sqlite3
+    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+        row = conn.execute("SELECT status FROM notification_outbox WHERE ref=?", (ref,)).fetchone()
+    return str(row[0]) if row else None
+
+
+async def send_pending_outbox(bot, limit: int = 20) -> int:
+    """Retry durable notifications; Telegram delivery is at-least-once."""
+    import sqlite3
+    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+        rows = conn.execute("SELECT ref,chat_id,message_text FROM notification_outbox WHERE status='PENDING' ORDER BY created_at LIMIT ?", (int(limit),)).fetchall()
+    sent_count = 0
+    for ref, chat_id, message_text in rows:
+        try:
+            await safe_send_message(bot, chat_id=int(chat_id), text=message_text)
+            with sqlite3.connect(DB_PATH, timeout=30) as conn:
+                conn.execute("UPDATE notification_outbox SET status='SENT',sent_at=CURRENT_TIMESTAMP,last_error='' WHERE ref=? AND status='PENDING'", (ref,))
+            sent_count += 1
+        except Exception as exc:
+            logger.exception("Outbox %s gagal dikirim; akan dicoba ulang.", ref)
+            with sqlite3.connect(DB_PATH, timeout=30) as conn:
+                conn.execute("UPDATE notification_outbox SET attempts=attempts+1,last_error=? WHERE ref=? AND status='PENDING'", (str(exc)[:500], ref))
+    return sent_count
 
 def debit_wallet_once(ref: str, user_id: int, amount: int) -> tuple[int, bool]:
     """Atomically debit wallet once; never permits a negative balance."""
@@ -631,6 +768,89 @@ def admin_main_keyboard() -> InlineKeyboardMarkup:
     ])
 
 
+def member_reply_keyboard() -> ReplyKeyboardMarkup:
+    """Menu utama member yang menetap di bawah kolom chat Telegram."""
+    return ReplyKeyboardMarkup([
+        [KeyboardButton("🛒 MULAI ORDER")],
+        [KeyboardButton("💰 CEK SALDO"), KeyboardButton("💳 TOP UP")],
+        [KeyboardButton("📋 RIWAYAT ORDER"), KeyboardButton("🧾 RIWAYAT TOP UP")],
+        [KeyboardButton("👑 PROMO VIP"), KeyboardButton("📢 INFO & PROMO")],
+        [KeyboardButton("👤 PROFIL SAYA"), KeyboardButton("👨‍💻 HUBUNGI ADMIN")],
+        [KeyboardButton("❌ BATAL")],
+    ], resize_keyboard=True, is_persistent=True, input_field_placeholder="Pilih menu BIOMETRIK DSE")
+
+
+def admin_reply_keyboard() -> ReplyKeyboardMarkup:
+    """Panel admin utama yang menetap di bawah kolom chat."""
+    return ReplyKeyboardMarkup([
+        [KeyboardButton("⚙️ BUKA PANEL ADMIN")],
+        [KeyboardButton("❌ BATAL")],
+    ], resize_keyboard=True, is_persistent=True, input_field_placeholder="Pilih menu admin")
+
+
+async def handle_main_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Route ReplyKeyboard menu labels without intercepting ordinary order-list text."""
+    msg, user = update.effective_message, update.effective_user
+    if not msg or not user or not msg.text:
+        return False
+    choice = msg.text.strip()
+    if choice in {"❌ BATAL", "BATAL"}:
+        await cancel_command(update, context)
+        return True
+
+    if user.id in ADMIN_IDS:
+        if choice == "⚙️ BUKA PANEL ADMIN":
+            await msg.reply_text("⚙️ PANEL ADMIN — pilih tindakan:", reply_markup=admin_main_keyboard())
+            return True
+        return False
+
+    uid = user.id
+    if choice == "🛒 MULAI ORDER":
+        due = get_member_outstanding_due(uid)
+        if due > 0 or member_has_pending_order(uid):
+            due_text = f"Tagihan belum lunas: Rp{due:,}.".replace(",", ".") if due else "Masih ada order yang belum selesai."
+            await msg.reply_text("⚠️ ORDER BARU DIKUNCI\n\n" + due_text + " Selesaikan kewajiban sebelumnya terlebih dahulu.", reply_markup=member_reply_keyboard())
+        elif emergency_active():
+            await msg.reply_text("🚨 Layanan sementara dihentikan. Saldo Anda tetap aman.", reply_markup=member_reply_keyboard())
+        else:
+            await msg.reply_text("🛒 PILIH PROVIDER UNTUK ORDER:", reply_markup=provider_keyboard(uid))
+        return True
+    if choice == "💰 CEK SALDO":
+        await msg.reply_text(f"💰 SALDO ANDA: Rp{get_balance(uid):,}".replace(",", "."), reply_markup=member_reply_keyboard())
+        return True
+    if choice == "💳 TOP UP":
+        context.user_data["awaiting_standalone_topup_amount"] = True
+        await msg.reply_text("💳 TOP UP SALDO\nKirim nominal dalam angka rupiah. Saldo ditambahkan setelah admin memverifikasi pembayaran.", reply_markup=cancel_keyboard())
+        return True
+    if choice in {"📋 RIWAYAT ORDER", "🧾 RIWAYAT TOP UP"}:
+        import sqlite3
+        with sqlite3.connect(DB_PATH) as conn:
+            if choice == "📋 RIWAYAT ORDER":
+                rows = conn.execute("SELECT created_at,total_charge,success_count,failed_count,remaining_due FROM stage8_recap WHERE member_id=? ORDER BY id DESC LIMIT 10", (uid,)).fetchall()
+                lines = ["📋 RIWAYAT ORDER TERBARU"]
+                lines += [f"• {created} | {ok} sukses, {bad} gagal | Total Rp{int(total):,} | Sisa Rp{int(due):,}".replace(",", ".") for created,total,ok,bad,due in rows] if rows else ["Belum ada riwayat order."]
+            else:
+                rows = conn.execute("SELECT created_at,amount FROM finance_income WHERE member_id=? AND category='TOP UP MEMBER' ORDER BY id DESC LIMIT 10", (uid,)).fetchall()
+                lines = ["🧾 RIWAYAT TOP UP TERBARU"]
+                lines += [f"• {created} | Rp{int(amount):,}".replace(",", ".") for created,amount in rows] if rows else ["Belum ada riwayat top up."]
+        await msg.reply_text("\n".join(lines), reply_markup=member_reply_keyboard())
+        return True
+    if choice == "👑 PROMO VIP":
+        await msg.reply_text(VIP_TEXT, parse_mode=ParseMode.HTML, reply_markup=provider_keyboard(uid, vip=True))
+        return True
+    if choice == "📢 INFO & PROMO":
+        await msg.reply_text("📢 INFO & PROMO\nPromo VIP minimal 50 PCS dalam satu order. IM3/3ID/SMARTFREN Rp4.000 dan XL/AXIS Rp4.800 per PCS.", reply_markup=member_reply_keyboard())
+        return True
+    if choice == "👤 PROFIL SAYA":
+        username = f"@{user.username}" if user.username else "Tidak ada"
+        await msg.reply_text(f"👤 PROFIL MEMBER\nNama: {user.full_name}\nUsername: {username}\nTelegram ID: {uid}\nSaldo: Rp{get_balance(uid):,}".replace(",", "."), reply_markup=member_reply_keyboard())
+        return True
+    if choice == "👨‍💻 HUBUNGI ADMIN":
+        await msg.reply_text("Hubungi admin: https://t.me/botdsebio", reply_markup=member_reply_keyboard())
+        return True
+    return False
+
+
 async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     user = update.effective_user
@@ -639,12 +859,12 @@ async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if user.id in ADMIN_IDS:
         await message.reply_text(
             "⚙️ BIOMETRIK DSE\nPANEL ADMIN\n\nPilih fungsi yang ingin dikelola.",
-            reply_markup=admin_main_keyboard(),
+            reply_markup=admin_reply_keyboard(),
         )
     else:
         await message.reply_text(
             "✨ BIOMETRIK DSE ✨\nSELAMAT DATANG, MEMBER!\n\nPilih layanan yang Anda butuhkan.",
-            reply_markup=member_main_keyboard(user.id),
+            reply_markup=member_reply_keyboard(),
         )
 
 
@@ -671,10 +891,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 due = get_member_outstanding_due(update.effective_user.id)
                 if due > 0 or member_has_pending_order(update.effective_user.id):
                     amount_text = f"Tagihan belum lunas: Rp{due:,}.".replace(",", ".") if due > 0 else "Anda masih memiliki order yang belum selesai."
-                    await message.reply_text("⚠️ ORDER BARU DIKUNCI\n\n" + amount_text + " Lunasi tagihan atau selesaikan order sebelumnya terlebih dahulu.", reply_markup=member_main_keyboard(update.effective_user.id))
+                    await message.reply_text("⚠️ ORDER BARU DIKUNCI\n\n" + amount_text + " Lunasi tagihan atau selesaikan order sebelumnya terlebih dahulu.", reply_markup=member_reply_keyboard())
                     return
                 if emergency_active() or provider_status(key) != "normal":
-                    await message.reply_text("⚠️ Provider sedang tidak menerima order. Silakan pilih provider lain atau coba kembali nanti.", reply_markup=member_main_keyboard(update.effective_user.id))
+                    await message.reply_text("⚠️ Provider sedang tidak menerima order. Silakan pilih provider lain atau coba kembali nanti.", reply_markup=member_reply_keyboard())
                     return
                 context.user_data["selected_providers"] = [key]
                 context.user_data["vip_requested"] = mode == "vip"
@@ -756,7 +976,10 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     elif action == "promo":
         await q.message.edit_text("📢 INFO & PROMO\nPromo terbaru akan ditampilkan di sini. Silakan periksa pengumuman grup BIOMETRIK DSE.")
     elif action == "home":
-        await q.message.edit_text("✨ MENU UTAMA BIOMETRIK DSE", reply_markup=member_main_keyboard(uid))
+        await q.message.reply_text(
+            "✨ MENU UTAMA BIOMETRIK DSE\nPilih layanan melalui keyboard di bawah pesan ini.",
+            reply_markup=member_reply_keyboard(),
+        )
 
 
 async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1250,6 +1473,8 @@ async def delete_message_job(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if await handle_main_menu_text(update, context):
+        return
     if await receive_admin_rejection_text(update, context):
         return
     if await receive_stage8_admin_text(update, context):
@@ -1675,15 +1900,14 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         context.user_data["stage8_success"] = []
         context.user_data["stage8_failed"] = []
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("📝 INPUT HASIL PER NOMOR", callback_data=f"stage8:inputall:{member_id}")],
-            [InlineKeyboardButton("✅ SET SEMUA SUKSES", callback_data=f"stage8:allok:{member_id}")],
-            [InlineKeyboardButton("❌ SET SEMUA GAGAL", callback_data=f"stage8:allfail:{member_id}")],
+            [InlineKeyboardButton("📝 INPUT HASIL ICCID", callback_data=f"stage8:inputall:{member_id}")],
             [InlineKeyboardButton("❌ BATAL", callback_data=f"stage8:cancel:{member_id}")],
         ])
         await query.message.reply_text(
-            "📋 HASIL ORDER MEMBER\nAdmin dapat menggabungkan semua nomor dalam SATU DAFTAR. "
-            "Tambahkan emoji ✅ pada setiap nomor sukses. Nomor tanpa emoji ✅ dianggap gagal; "
-            "keterangan kegagalan bebas ditulis admin.",
+            "📋 HASIL PEMERIKSAAN ICCID MEMBER\nAdmin dapat menggabungkan semua nomor dalam SATU DAFTAR. "
+            "Tandai ✅ hanya jika respons IOH menyatakan ICCID diterima/masuk (hasil: BELUM AKTIF). "
+            "Tandai ❌ hanya jika IOH benar-benar menolak, lalu tulis alasan penolakan asli IOH setelah |. "
+            "Gunakan ❔ UNKNOWN jika respons tidak jelas/tidak dapat diverifikasi. UNKNOWN tidak ditagihkan.",
             reply_markup=kb
         )
     elif action == "cancel":
@@ -1738,8 +1962,8 @@ async def receive_stage8_admin_text(update: Update, context: ContextTypes.DEFAUL
     parsed = [(line, stage8_order_key(line)) for line in lines]
     if any(key is None for _, key in parsed):
         await message.reply_text(
-            "Ada baris yang formatnya tidak terbaca. Format: nomor spasi 4 digit ICCID. "
-            "Tambahkan ✅ pada nomor sukses; tanpa ✅ dihitung gagal."
+            "Ada baris yang formatnya tidak terbaca. Format: nomor spasi 4 digit ICCID, lalu status emoji. "
+            "Gunakan ✅ diterima IOH/BELUM AKTIF, ❌ ditolak (alasan IOH wajib), atau ❔ UNKNOWN."
         )
         return True
 
@@ -1756,9 +1980,32 @@ async def receive_stage8_admin_text(update: Update, context: ContextTypes.DEFAUL
         )
         return True
 
-    success = [line for line, _ in parsed if "✅" in line]
-    failed = [line for line, _ in parsed if "✅" not in line]
-    draft = {"member_id": int(member_id), "success": success, "failed": failed, "all_lines": lines}
+    success, failed, unknown_results = [], [], []
+    for line, _key in parsed:
+        has_accepted = "✅" in line
+        has_rejected = "❌" in line
+        has_unknown = "❔" in line or bool(re.search(r"\bUNKNOWN\b", line, re.I))
+        if sum((has_accepted, has_rejected, has_unknown)) != 1:
+            await message.reply_text(
+                "Setiap baris wajib memiliki tepat satu status: ✅ diterima IOH/BELUM AKTIF, "
+                "❌ ditolak IOH (wajib alasan asli setelah |), atau ❔ UNKNOWN."
+            )
+            return True
+        if has_rejected:
+            reason = line.split("|", 1)[1].strip() if "|" in line else ""
+            if not reason:
+                await message.reply_text(
+                    "Alasan penolakan IOH wajib dicantumkan setelah tanda |. "
+                    "Jangan mengarang alasan. Contoh: nomor 1234 ❌ | alasan asli IOH"
+                )
+                return True
+            failed.append(line)
+        elif has_accepted:
+            success.append(line)
+        else:
+            unknown_results.append(line)
+    unknown = unknown_results
+    draft = {"member_id": int(member_id), "success": success, "failed": failed, "unknown": unknown, "all_lines": lines}
     context.user_data["stage8_draft"] = draft
     save_stage8_draft(int(member_id), draft)
     kb = InlineKeyboardMarkup([
@@ -1766,7 +2013,7 @@ async def receive_stage8_admin_text(update: Update, context: ContextTypes.DEFAUL
         [InlineKeyboardButton("❌ BATAL", callback_data=f"stage8:cancel:{member_id}")],
     ])
     await message.reply_text(
-        f"📋 HASIL SIAP DIKIRIM\\n✅ Sukses: {len(success)}\\n❌ Gagal: {len(failed)}\\n"
+        f"📋 HASIL SIAP DIKIRIM\n✅ ICCID diterima/BELUM AKTIF: {len(success)}\n❌ ICCID ditolak: {len(failed)}\n❔ UNKNOWN: {len(unknown)}\n"
         "Tekan tombol KIRIM REKAP KE MEMBER di bawah ini.",
         reply_markup=kb
     )
@@ -1789,16 +2036,21 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         order = PENDING_STAGE8_ORDERS.get(member_id)
         if not order:
             await q.message.reply_text("Data order tidak ditemukan."); return
+        if action == "allfail":
+            await q.message.reply_text(
+                "Untuk hasil penolakan, input satu per satu/seluruh list dengan alasan asli dari IOH. "
+                "Bot tidak boleh membuat alasan penolakan sendiri."
+            )
+            return
         all_lines = [f"{phone} {iccid}" for phone,iccid in order["number_list"]]
-        if action == "allok":
-            success = [line + " ✅" for line in all_lines]; failed=[]
-        else:
-            success=[]; failed=all_lines
-        draft={"member_id":member_id,"success":success,"failed":failed,"all_lines":all_lines}
+        success = [line + " ✅" for line in all_lines]
+        failed=[]
+        unknown=[]
+        draft={"member_id":member_id,"success":success,"failed":failed,"unknown":unknown,"all_lines":all_lines}
         context.user_data["stage8_draft"]=draft
         save_stage8_draft(member_id, draft)
         kb=InlineKeyboardMarkup([[InlineKeyboardButton("📨 KIRIM REKAP KE MEMBER",callback_data=f"stage8:send:{member_id}")],[InlineKeyboardButton("✏️ EDIT HASIL PER NOMOR",callback_data=f"stage8:inputall:{member_id}")],[InlineKeyboardButton("❌ BATAL",callback_data=f"stage8:cancel:{member_id}")]])
-        await q.message.reply_text(f"📋 HASIL SIAP DIKIRIM\nSukses: {len(success)}\nGagal: {len(failed)}\nPeriksa kembali sebelum mengirim.",reply_markup=kb)
+        await q.message.reply_text(f"📋 HASIL SIAP DIKIRIM\nICCID diterima/BELUM AKTIF: {len(success)}\nICCID ditolak: {len(failed)}\nUNKNOWN: {len(unknown)}\nPeriksa kembali sebelum mengirim.",reply_markup=kb)
         return
     if action == "inputall":
         if member_id not in PENDING_STAGE8_ORDERS:
@@ -1808,12 +2060,14 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         context.user_data["stage8_input_section"] = "all"
         prompt = (
             "Kirim SELURUH HASIL dalam satu pesan, satu nomor per baris.\n"
-            "Beri emoji ✅ pada nomor yang sukses. Nomor tanpa emoji ✅ dihitung gagal.\n"
-            "Untuk nomor gagal, admin boleh menambahkan alasan setelah tanda |.\n\n"
+            "Beri emoji ✅ hanya jika IOH menerima ICCID (hasil member: BELUM AKTIF), "
+            "❌ jika IOH menolak, dan ❔ UNKNOWN jika respons tidak jelas/tidak terverifikasi.\n"
+            "Untuk ❌, tulis alasan penolakan asli IOH setelah tanda |. Jangan membuat alasan sendiri.\n"
+            "UNKNOWN tidak ditagihkan.\n\n"
             "Contoh:\n"
-            "085712345678 1234✅\n"
-            "085812345678 5678 | Data tidak sesuai\n"
-            "085834567890 9012✅"
+            "085712345678 1234 ✅\n"
+            "085812345678 5678 ❌ | [alasan asli dari IOH]\n"
+            "085834567890 9012 ❔ UNKNOWN"
         )
         await q.message.reply_text(prompt)
         return
@@ -1834,6 +2088,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await q.message.reply_text("Draf/order tidak tersedia. Tekan PROSES lagi.")
         return
     success, failed = draft["success"], draft["failed"]
+    unknown = draft.get("unknown", [])
     price_map = dict(order.get("prices") or {key: get_price(key, bool(order.get("vip"))) for key in order.get("providers", [])})
     phone_provider = {}
     for phone, iccid in order["number_list"]:
@@ -1842,76 +2097,67 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     bal = get_balance(member_id)
     wallet_used = min(bal, charge)
     due = charge - wallet_used
-    details = "SUKSES\n" + "\n".join(success) + "\nGAGAL\n" + "\n".join(failed)
-    if success and not failed:
-        result_message = (
-            "🎉 SELURUH NOMOR BERHASIL DIPROSES.\n"
-            "TERIMA KASIH TELAH MENGGUNAKAN LAYANAN BIOMETRIK DSE. 🙏"
-        )
-    elif failed and not success:
-        result_message = (
-            "❌ SELURUH NOMOR BELUM BERHASIL.\n"
-            "Silakan perbaiki data dan lakukan REGISTRASI ULANG DARI AWAL.\n"
-            "Saldo untuk seluruh nomor yang gagal TIDAK DIPOTONG.\n"
-            "Terima kasih telah menggunakan layanan BIOMETRIK DSE. 🙏"
-        )
-    else:
-        result_message = (
-            "✅ Nomor yang berhasil telah diproses. Terima kasih telah menggunakan layanan BIOMETRIK DSE. 🙏\n\n"
-            "❌ Untuk nomor yang gagal, silakan perbaiki data dan lakukan REGISTRASI ULANG DARI AWAL.\n"
-            "Saldo untuk nomor yang gagal TIDAK DIPOTONG. 🙏"
-        )
+    details = ("SUKSES\n" + "\n".join(success) + "\nGAGAL\n" + "\n".join(failed)
+               + "\nUNKNOWN\n" + "\n".join(unknown))
+    result_parts = []
+    if success:
+        result_parts.append("✅ ICCID DITERIMA IOH — status nomor: BELUM AKTIF.")
+    if failed:
+        result_parts.append("❌ ICCID DITOLAK IOH — alasan mengikuti respons asli IOH. Nomor ditolak tidak dipotong saldonya.")
+    if unknown:
+        result_parts.append("❔ Nomor UNKNOWN belum dapat dipastikan. Nomor ini tidak ditagihkan dan menunggu verifikasi admin.")
+    result_message = "\n\n".join(result_parts) or "Belum ada hasil yang dapat dikonfirmasi."
     payment_message = (
         "✅ PEMBAYARAN LUNAS."
         if due == 0
         else "⚠️ SEGERA LUNASI PEMBAYARAN ANDA."
     )
     text = (
-        f"📋 REKAP ORDER BIOMETRIK DSE\n\n✅ SUKSES ({len(success)}):\n" +
+        f"📋 REKAP PEMERIKSAAN ICCID DSE\n\n✅ ICCID DITERIMA / BELUM AKTIF ({len(success)}):\n" +
         ("\n".join(success) or "Tidak ada") +
-        f"\n\n❌ GAGAL ({len(failed)}):\n" + ("\n".join(failed) or "Tidak ada") +
-        f"\n\nBiaya nomor sukses: Rp{charge:,}\n".replace(",", ".") +
+        f"\n\n❌ ICCID DITOLAK IOH ({len(failed)}):\n" + ("\n".join(failed) or "Tidak ada") +
+        f"\n\n❔ UNKNOWN ({len(unknown)}):\n" + ("\n".join(unknown) or "Tidak ada") +
+        f"\nUNKNOWN belum ditagihkan dan menunggu verifikasi admin.\n" +
+        f"\nBiaya pemeriksaan ICCID yang diterima: Rp{charge:,}\n".replace(",", ".") +
         f"Saldo digunakan: Rp{wallet_used:,}\n".replace(",", ".") +
         f"Sisa pembayaran: Rp{due:,}\n\n".replace(",", ".") +
         result_message + "\n\n" + payment_message
     )
-    # Jangan potong saldo sebelum Telegram mengonfirmasi rekap terkirim.
+    # Debit, rekap, dan notifikasi disimpan atomik sebelum pesan dikirim.
+    # Kegagalan Telegram tidak membatalkan transaksi; outbox akan mencoba ulang.
     if member_id in STAGE8_SENDING:
-        await q.message.reply_text("⏳ Rekap untuk member ini sedang dikirim. Tunggu sebentar.")
+        await q.message.reply_text("⏳ Rekap sedang difinalisasi. Tunggu sebentar.")
         return
     STAGE8_SENDING.add(member_id)
-    try:
-        await safe_send_message(context.bot, chat_id=member_id, text=text)
-    except Exception as exc:
-        logger.exception("Gagal mengirim rekap ke member %s", member_id)
-        await q.message.reply_text(
-            "❌ REKAP BELUM TERKIRIM. Saldo belum dipotong dan draf tetap disimpan. "
-            f"Periksa chat pribadi member (/start) lalu coba lagi. Telegram: {str(exc)[:250]}"
-        )
-        return
-    finally:
-        STAGE8_SENDING.discard(member_id)
-
-    # Hanya setelah pengiriman sukses, saldo dipotong dan rekap disimpan.
     order_ref = str(order.get("order_ref") or f"order:{member_id}:{q.message.message_id}")
     try:
         _new_balance, finalized = finalize_order_once(
             f"debit:{order_ref}", member_id, wallet_used,
             (member_id, order["name"], charge, wallet_used, due, len(success), len(failed), details, int(due == 0)),
+            outbox_text=text,
         )
     except ValueError:
-        await q.message.reply_text("❌ Saldo berubah dan tidak mencukupi. Rekap tidak diselesaikan; periksa saldo dan hubungi admin.")
+        await q.message.reply_text("❌ Saldo berubah dan tidak mencukupi. Transaksi belum difinalisasi; periksa saldo dan hubungi admin.")
         return
+    except Exception:
+        logger.exception("Gagal memfinalisasi order %s", order_ref)
+        await q.message.reply_text("❌ Finalisasi database gagal. Order tetap tersimpan untuk pemeriksaan admin.")
+        return
+    finally:
+        STAGE8_SENDING.discard(member_id)
+
+    try:
+        delivered = await send_pending_outbox(context.bot)
+    except Exception:
+        logger.exception("Pemrosesan outbox gagal setelah finalisasi order %s", order_ref)
+        delivered = 0
+    if get_outbox_status(f"order-recap:debit:{order_ref}") != "SENT":
+        await q.message.reply_text("⚠️ Transaksi dan saldo sudah difinalisasi. Pesan rekap belum terkonfirmasi; sistem akan mencoba ulang otomatis.")
     if not finalized:
-        PENDING_STAGE8_ORDERS.pop(member_id, None)
-        persist_pending("order", member_id, None)
-        remove_stage8_draft(member_id)
-        release_order_claim(member_id)
-        await q.message.reply_text("⚠️ Order ini sudah pernah diselesaikan. Tidak ada pemotongan saldo ulang.")
-        return
+        await q.message.reply_text("ℹ️ Order ini sudah pernah difinalisasi. Tidak ada pemotongan saldo ulang.")
     admin_kb = InlineKeyboardMarkup([[InlineKeyboardButton("💰 SISA BAYAR", callback_data="stage8:dues:0")]])
     await q.message.reply_text(
-        f"REKAP MEMBER {member_id}\nStatus: {'LUNAS' if due == 0 else 'BELUM LUNAS'}\nSisa bayar: Rp{due:,}".replace(",", "."),
+        f"REKAP MEMBER {member_id}\nStatus: {'LUNAS' if due == 0 else 'BELUM LUNAS'}\nSisa bayar: Rp{due:,}\nUNKNOWN menunggu: {len(unknown)} nomor".replace(",", "."),
         reply_markup=admin_kb
     )
     context.user_data.pop("stage8_draft", None)
@@ -2275,7 +2521,8 @@ async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if collecting_mid is not None:
         PENDING_STAGE8_COLLECTING.discard(int(collecting_mid))
     if update.effective_message:
-        await update.effective_message.reply_text("❌ Proses dibatalkan.")
+        markup = admin_reply_keyboard() if update.effective_user and update.effective_user.id in ADMIN_IDS else member_reply_keyboard()
+        await update.effective_message.reply_text("❌ Proses dibatalkan.", reply_markup=markup)
 
 
 async def finance_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2363,6 +2610,23 @@ async def post_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def post_init(app: Application) -> None:
+    if app.job_queue:
+        app.job_queue.run_repeating(lambda context: send_pending_outbox(context.bot), interval=60, first=10,
+                                    name="retry_notification_outbox")
+    if app.job_queue:
+        async def scheduled_backup(context):
+            try:
+                path=create_database_backup()
+                logger.info("Backup harian berhasil: %s", path)
+                for admin_id in ADMIN_IDS:
+                    try: await context.bot.send_message(admin_id, f"✅ Backup harian berhasil: {path.name}")
+                    except Exception: logger.exception("Notifikasi backup gagal")
+            except Exception:
+                logger.exception("Backup harian gagal")
+                for admin_id in ADMIN_IDS:
+                    try: await context.bot.send_message(admin_id, "🚨 BACKUP HARIAN GAGAL. Periksa log Railway dan volume DATA_DIR.")
+                    except Exception: logger.exception("Notifikasi backup gagal")
+        app.job_queue.run_daily(scheduled_backup, time=dt_time(hour=3, minute=0, tzinfo=ZoneInfo("Asia/Jakarta")), name="daily_database_backup")
     if app.job_queue and PROMO_GROUP_ID:
         jakarta = ZoneInfo("Asia/Jakarta")
         for hour in (8, 10, 12, 14, 16, 18, 20, 22):
@@ -2389,6 +2653,10 @@ def main() -> None:
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("keuangan", finance_command))
     app.add_handler(CommandHandler("catatmasuk", manual_income_command))
+    app.add_handler(CommandHandler("status", status_command))
+    app.add_handler(CommandHandler("komplain", complaint_command))
+    app.add_handler(CommandHandler("backup", backup_command))
+    app.add_handler(CommandHandler("setstatus", setstatus_command))
     app.add_handler(CommandHandler("menu", group_menu))
     app.add_handler(CallbackQueryHandler(group_menu_callback, pattern=r"^group:(normal|vip)$"))
     app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:"))
@@ -2409,7 +2677,8 @@ def main() -> None:
     # receive_number_list memanggil receive_admin_amount terlebih dahulu.
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, receive_number_list))
 
-    logger.info("BIOMETRIK DSE berjalan. Tahap 6: verifikasi admin dan penambahan saldo.")
+    logger.info("BIOMETRIK DSE berjalan. Mode pemeriksaan ICCID saja; tidak ada biometrik/registrasi.")
+    logger.warning("Koneksi API IOH belum dikonfigurasi/terverifikasi; jangan tampilkan hasil otomatis sebelum adapter resmi tersedia.")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
