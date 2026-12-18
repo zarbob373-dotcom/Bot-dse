@@ -1342,7 +1342,7 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
             continue
         phone, iccid4 = parsed_line
         if phone in seen:
-            errors.append(f"Baris {line_no}: nomor duplikat ({phone_input}).")
+            errors.append(f"Baris {line_no}: nomor duplikat ({phone}).")
             continue
         seen.add(phone)
 
