@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from datetime import time as dt_time
 from zoneinfo import ZoneInfo
-
+from dse_autocheck import run_batch, parse_line
 from PIL import Image
 try:
     import pytesseract
