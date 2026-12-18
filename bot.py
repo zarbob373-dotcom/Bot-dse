@@ -1,4 +1,4 @@
-"""BIOMETRIK DSE V3.2 - pengembangan lanjutan menu admin/member.
+"""BIOMETRIK DSE V3.5 - katalog provider grup dengan deep-link chat pribadi.
 
 Aturan hasil: ICCID diterima/masuk = BELUM AKTIF; penolakan = alasan asli IOH;
 respons tidak jelas/tidak terverifikasi = UNKNOWN. Tidak melakukan biometrik atau registrasi.
@@ -962,14 +962,45 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     if message is None:
         return
-    # Semua proses order hanya boleh berlangsung di chat pribadi.
-    if update.effective_chat and update.effective_chat.type != "private":
-        url = f"https://t.me/{BOT_USERNAME}?start=menu"
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("💬 BUKA CHAT PRIBADI", url=url)]])
-        await message.reply_text(
-            "🔒 Untuk keamanan, menu member dan admin hanya tersedia di chat pribadi bot.",
-            reply_markup=kb,
+    # Di grup, /start menampilkan katalog provider. Setiap tombol provider
+    # memakai deep-link Telegram ke chat pribadi dengan payload mode_provider.
+    # Pesan katalog dibuat tunggal per grup: perintah lama dihapus dan katalog
+    # sebelumnya diedit agar tidak menumpuk.
+    chat = update.effective_chat
+    if chat and chat.type != "private":
+        notice = (
+            "🤖 <b>BIOMETRIK DSE — PILIH PROVIDER</b>\n\n"
+            "Tekan provider untuk membuka chat pribadi BioRegDSEBot.\n"
+            "Provider pilihan akan terbawa otomatis ke chat pribadi.\n\n"
+            "🔹 <b>NORMAL</b>: IM3 / TRI / SMARTFREN Rp4.500 • XL / AXIS Rp5.500\n"
+            "👑 <b>VIP</b>: IM3 / TRI / SMARTFREN Rp4.000 • XL / AXIS Rp4.800\n"
+            "Syarat VIP: minimal 50 PCS dalam satu list.\n\n"
+            "🔒 List nomor dan pembayaran hanya dilakukan di chat pribadi."
         )
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        notices = context.bot_data.setdefault("group_start_notices", {})
+        old_id = notices.get(chat.id)
+        if old_id:
+            try:
+                await context.bot.edit_message_text(
+                    chat_id=chat.id, message_id=old_id, text=notice,
+                    parse_mode=ParseMode.HTML, reply_markup=group_order_keyboard(),
+                    disable_web_page_preview=True,
+                )
+                return
+            except Exception:
+                notices.pop(chat.id, None)
+        try:
+            sent = await context.bot.send_message(
+                chat_id=chat.id, text=notice, parse_mode=ParseMode.HTML,
+                reply_markup=group_order_keyboard(), disable_web_page_preview=True,
+            )
+            notices[chat.id] = sent.message_id
+        except Exception:
+            logger.exception("Gagal menampilkan daftar provider di grup %s", chat.id)
         return
 
     # Deep-link provider dari grup: /start normal_im3 atau /start vip_im3.
