@@ -29,7 +29,7 @@ from telegram.constants import ChatAction, ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 BASE_DIR = Path(__file__).resolve().parent
-POSTER_PATH = BASE_DIR / "biometrik_dse_menu.png"
+POSTER_PATH = BASE_DIR / "biometrik_dse_menu.jpg"
 VIP_POSTER_PATH = BASE_DIR / "promo_vip_dse.png"
 PROMO_GROUP_ID = (os.getenv("PROMO_GROUP_ID") or os.getenv("ID_GROUP_PROMO") or "").strip()
 QRIS_PATH = BASE_DIR / "qris_dse_store.jpg"
@@ -969,9 +969,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat = update.effective_chat
     if chat and chat.type != "private":
         notice = (
-            "🤖 <b>BIOMETRIK DSE — PILIH PROVIDER</b>\n\n"
-            "Tekan provider untuk membuka chat pribadi BioRegDSEBot.\n"
-            "Provider pilihan akan terbawa otomatis ke chat pribadi.\n\n"
+            "✨ <b>𝗦𝗘𝗟𝗔𝗠𝗔𝗧 𝗗𝗔𝗧𝗔𝗡𝗚</b> ✨\n\n"
+            "<b>𝗦𝗜𝗟𝗔𝗞𝗔𝗡 𝗣𝗜𝗟𝗜𝗛 𝗣𝗥𝗢𝗩𝗜𝗗𝗘𝗥 𝗔𝗡𝗗𝗔</b>\n\n"
+            "Pilih tombol provider di bawah. Chat pribadi bot akan terbuka dan pilihan provider terbawa otomatis.\n\n"
             "🔹 <b>NORMAL</b>: IM3 / TRI / SMARTFREN Rp4.500 • XL / AXIS Rp5.500\n"
             "👑 <b>VIP</b>: IM3 / TRI / SMARTFREN Rp4.000 • XL / AXIS Rp4.800\n"
             "Syarat VIP: minimal 50 PCS dalam satu list.\n\n"
@@ -994,13 +994,18 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             except Exception:
                 notices.pop(chat.id, None)
         try:
+            if POSTER_PATH.is_file():
+                with POSTER_PATH.open("rb") as poster_file:
+                    await context.bot.send_photo(chat_id=chat.id, photo=poster_file)
+            else:
+                logger.warning("Poster grup tidak ditemukan: %s", POSTER_PATH)
             sent = await context.bot.send_message(
                 chat_id=chat.id, text=notice, parse_mode=ParseMode.HTML,
                 reply_markup=group_order_keyboard(), disable_web_page_preview=True,
             )
             notices[chat.id] = sent.message_id
         except Exception:
-            logger.exception("Gagal menampilkan daftar provider di grup %s", chat.id)
+            logger.exception("Gagal menampilkan katalog provider di grup %s", chat.id)
         return
 
     # Deep-link provider dari grup: /start normal_im3 atau /start vip_im3.
