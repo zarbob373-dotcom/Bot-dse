@@ -824,6 +824,7 @@ def member_main_keyboard(user_id: int) -> InlineKeyboardMarkup:
          InlineKeyboardButton("📢 INFO & PROMO", callback_data="menu:promo")],
         [InlineKeyboardButton("👤 PROFIL SAYA", callback_data="menu:profile"),
          InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")],
+        [InlineKeyboardButton("🏠 MENU UTAMA / START", callback_data="menu:home")],
     ])
 
 
@@ -842,6 +843,7 @@ def admin_main_keyboard() -> InlineKeyboardMarkup:
          InlineKeyboardButton("🚨 MODE DARURAT", callback_data="admin:emergency")],
         [InlineKeyboardButton("🎁 PROMO VIP", callback_data="admin:promos")],
         [InlineKeyboardButton("📤 SALIN LIST MEMBER", callback_data="admin:export_members")],
+        [InlineKeyboardButton("🏠 MENU UTAMA / START", callback_data="admin:home")],
     ])
 
 
@@ -853,16 +855,23 @@ def member_reply_keyboard() -> ReplyKeyboardMarkup:
         [KeyboardButton("📋 RIWAYAT ORDER"), KeyboardButton("🧾 RIWAYAT TOP UP")],
         [KeyboardButton("👑 PROMO VIP"), KeyboardButton("📢 INFO & PROMO")],
         [KeyboardButton("👤 PROFIL SAYA"), KeyboardButton("👨‍💻 HUBUNGI ADMIN")],
-        [KeyboardButton("❌ BATAL")],
+        [KeyboardButton("🏠 MENU UTAMA / START")],
     ], resize_keyboard=True, is_persistent=True, input_field_placeholder="Pilih menu BIOMETRIK DSE")
 
 
 def admin_reply_keyboard() -> ReplyKeyboardMarkup:
-    """Panel admin utama yang menetap di bawah kolom chat."""
+    """Keyboard admin saat berada di menu awal."""
     return ReplyKeyboardMarkup([
         [KeyboardButton("⚙️ BUKA PANEL ADMIN")],
-        [KeyboardButton("❌ BATAL")],
+        [KeyboardButton("🏠 MENU UTAMA / START")],
     ], resize_keyboard=True, is_persistent=True, input_field_placeholder="Pilih menu admin")
+
+
+def admin_panel_reply_keyboard() -> ReplyKeyboardMarkup:
+    """Saat panel terbuka, sembunyikan tombol buka-panel agar tidak membingungkan."""
+    return ReplyKeyboardMarkup([
+        [KeyboardButton("🏠 MENU UTAMA / START")],
+    ], resize_keyboard=True, is_persistent=True, input_field_placeholder="Panel admin aktif")
 
 
 async def handle_main_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -871,12 +880,16 @@ async def handle_main_menu_text(update: Update, context: ContextTypes.DEFAULT_TY
     if not msg or not user or not msg.text:
         return False
     choice = msg.text.strip()
+    if choice in {"🏠 MENU UTAMA / START", "🏠 MENU UTAMA", "/start"}:
+        await start(update, context)
+        return True
     if choice in {"❌ BATAL", "BATAL"}:
         await cancel_command(update, context)
         return True
 
     if user.id in ADMIN_IDS:
         if choice == "⚙️ BUKA PANEL ADMIN":
+            await msg.reply_text("Panel admin aktif. Gunakan tombol menu di bawah pesan.", reply_markup=admin_panel_reply_keyboard())
             await msg.reply_text("⚙️ PANEL ADMIN — pilih tindakan:", reply_markup=admin_main_keyboard())
             return True
         return False
@@ -1014,7 +1027,14 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         else:
             await q.message.edit_text("🛒 PILIH PROVIDER UNTUK ORDER:", reply_markup=provider_keyboard(uid))
     elif action == "export_members":
-        await show_member_export_menu(q.message)
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("📋 SEMUA NOMOR MEMBER", callback_data="adminexport:all")],
+            [InlineKeyboardButton("🟢 MEMBER AKTIF", callback_data="adminexport:active")],
+            [InlineKeyboardButton("👑 MEMBER VIP", callback_data="adminexport:vip")],
+            [InlineKeyboardButton("⛔ MEMBER DIBLOKIR", callback_data="adminexport:blocked")],
+            [InlineKeyboardButton("🔙 KEMBALI KE PANEL", callback_data="admin:home")],
+        ])
+        await q.message.edit_text("📤 SALIN LIST MEMBER\nPilih kategori ekspor. File hanya berisi nomor HP, satu nomor per baris.", reply_markup=kb)
     elif action == "balance":
         balance = get_balance(uid)
         await q.message.edit_text(f"💰 SALDO ANDA: Rp{balance:,}".replace(",", "."),
@@ -1186,7 +1206,7 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         # agar admin dapat menyelesaikannya setelah memeriksa kondisi operasional.
         await q.message.edit_text("🚨 MODE DARURAT " + status_text + "\nOrder yang sudah masuk tetap tersimpan.", reply_markup=admin_main_keyboard())
     elif action == "home":
-        await q.message.edit_text("⚙️ PANEL ADMIN", reply_markup=admin_main_keyboard())
+        await q.message.edit_text("⚙️ PANEL ADMIN — pilih tindakan:", reply_markup=admin_main_keyboard())
     elif action == "promos":
         await show_promo_admin_menu(q.message)
 
@@ -2670,14 +2690,20 @@ async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Cancel only the current draft; show one clean home keyboard, never repeat notices."""
     collecting_mid = context.user_data.get("stage8_collect_member")
     for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "reject_order_member", "reject_prompt_message_id", "awaiting_promo_content"):
         context.user_data.pop(key, None)
     if collecting_mid is not None:
         PENDING_STAGE8_COLLECTING.discard(int(collecting_mid))
-    if update.effective_message:
-        markup = admin_reply_keyboard() if update.effective_user and update.effective_user.id in ADMIN_IDS else member_reply_keyboard()
-        await update.effective_message.reply_text("❌ Proses dibatalkan.", reply_markup=markup)
+    msg = update.effective_message
+    user = update.effective_user
+    if not msg or not user:
+        return
+    markup = admin_reply_keyboard() if user.id in ADMIN_IDS else member_reply_keyboard()
+    # No repeated "Proses dibatalkan" message; the home screen itself confirms reset.
+    text = "⚙️ BIOMETRIK DSE\nPANEL ADMIN\n\nPilih fungsi yang ingin dikelola." if user.id in ADMIN_IDS else "✨ MENU UTAMA BIOMETRIK DSE\nPilih layanan melalui keyboard di bawah."
+    await msg.reply_text(text, reply_markup=markup)
 
 
 async def finance_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
