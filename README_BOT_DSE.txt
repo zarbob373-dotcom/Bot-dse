@@ -11,9 +11,9 @@ Install:
 
 Required environment variables:
   BOT_TOKEN=Telegram bot token
-  ADMIN_IDS=123456789,987654321
+  ADMIN_IDS=8024668838
   BOT_USERNAME=BioRegDSEBot
-  PROMO_GROUP_ID=-1001234567890
+  PROMO_GROUP_ID=-1005933750701
 
 Optional:
   ID_GROUP_PROMO may be used instead of PROMO_GROUP_ID.
