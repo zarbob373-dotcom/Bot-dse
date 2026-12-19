@@ -1183,13 +1183,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             uid = update.effective_user.id
             if action == "balance":
                 await message.reply_text(
-                    f"💰 <b>SALDO MEMBER</b>\\nSaldo Anda: <b>Rp{get_balance(uid):,}</b>".replace(",", "."),
+                    f"💰 <b>SALDO MEMBER</b>\nSaldo Anda: <b>Rp{get_balance(uid):,}</b>".replace(",", "."),
                     parse_mode=ParseMode.HTML,
                 )
             elif action == "topup":
                 context.user_data["awaiting_standalone_topup_amount"] = True
                 await message.reply_text(
-                    "💳 <b>TOP UP SALDO</b>\\nKirim nominal top up dalam angka rupiah (contoh: 50000).",
+                    "💳 <b>TOP UP SALDO</b>\nKirim nominal top up dalam angka rupiah (contoh: 50000).",
                     parse_mode=ParseMode.HTML, reply_markup=cancel_keyboard(),
                 )
             elif action == "history":
@@ -1205,7 +1205,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                         lines.append(f"• {created} | {ok} sukses, {bad} gagal | Total Rp{int(total):,} | Sisa Rp{int(due):,}".replace(",", "."))
                 else:
                     lines.append("Belum ada riwayat order.")
-                await message.reply_text("\\n".join(lines), parse_mode=ParseMode.HTML)
+                await message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
             elif action == "topup_history":
                 import sqlite3
                 with sqlite3.connect(DB_PATH) as conn:
@@ -1215,17 +1215,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     ).fetchall()
                 lines = ["🧾 <b>RIWAYAT TOP UP TERBARU</b>"]
                 lines += [f"• {created} | Rp{int(amount):,} | {ref[-18:]}".replace(",", ".") for created, amount, ref in rows] if rows else ["Belum ada riwayat top up."]
-                await message.reply_text("\\n".join(lines), parse_mode=ParseMode.HTML)
+                await message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
             elif action == "profile":
                 balance = get_balance(uid)
                 username = f"@{update.effective_user.username}" if update.effective_user.username else "Tidak ada"
                 await message.reply_text(
-                    f"👤 <b>PROFIL MEMBER</b>\\nNama: {html.escape(update.effective_user.full_name)}\\nUsername: {html.escape(username)}\\nSaldo: <b>Rp{balance:,}</b>".replace(",", "."),
+                    f"👤 <b>PROFIL MEMBER</b>\nNama: {html.escape(update.effective_user.full_name)}\nUsername: {html.escape(username)}\nSaldo: <b>Rp{balance:,}</b>".replace(",", "."),
                     parse_mode=ParseMode.HTML,
                 )
             elif action == "contact":
                 await message.reply_text(
-                    "💬 <b>BANTUAN ADMIN</b>\\nTekan tombol di bawah untuk menghubungi admin.",
+                    "💬 <b>BANTUAN ADMIN</b>\nTekan tombol di bawah untuk menghubungi admin.",
                     parse_mode=ParseMode.HTML,
                     reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")]]),
                 )
@@ -1234,9 +1234,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 current_special = html.escape(special_raw if special_raw else "Promo khusus belum diatur.")
                 special_state = "AKTIF" if get_setting("special_promo_enabled", "1") == "1" else "NONAKTIF"
                 await message.reply_text(
-                    "🎁 <b>INFO &amp; PROMO BIOMETRIK DSE</b>\\n\\n"
+                    "🎁 <b>INFO &amp; PROMO BIOMETRIK DSE</b>\n\n"
                     + current_special
-                    + f"\\n\\n⏰ Promo dasar: setiap 2 jam pada 08.00–22.00 WIB.\\n⚡ Promo khusus: {special_state}, 20 menit setelah promo dasar.",
+                    + f"\n\n⏰ Promo dasar: setiap 2 jam pada 08.00–22.00 WIB.\n⚡ Promo khusus: {special_state}, 20 menit setelah promo dasar.",
                     parse_mode=ParseMode.HTML,
                 )
             else:
