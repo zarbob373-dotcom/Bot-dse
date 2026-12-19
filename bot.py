@@ -576,7 +576,7 @@ def group_order_keyboard() -> InlineKeyboardMarkup:
         vip_price = f"Rp{get_price(key, True):,}".replace(",", ".")
         normal_url = f"https://t.me/{BOT_USERNAME}?start=normal_{key}"
         vip_url = f"https://t.me/{BOT_USERNAME}?start=vip_{key}"
-        rows.append([InlineKeyboardButton(f"{label} | NORMAL | {normal_price}", url=normal_url)])
+        rows.append([InlineKeyboardButton(f"{label} | {normal_price}", url=normal_url)])
         rows.append([InlineKeyboardButton(f"{label} | VIP | {vip_price}", url=vip_url)])
     if not rows:
         rows.append([InlineKeyboardButton("🚨 SEMUA PROVIDER SEMENTARA TIDAK TERSEDIA", callback_data="provider:unavailable")])
