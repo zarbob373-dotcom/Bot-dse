@@ -566,9 +566,10 @@ VIP_TEXT = (
 
 
 
-def group_order_keyboard() -> InlineKeyboardMarkup:
-    """Full-width provider buttons keep mode and price readable on narrow phone screens."""
-    rows = []
+def group_order_keyboards() -> tuple[InlineKeyboardMarkup, InlineKeyboardMarkup]:
+    """Keep standard and VIP provider choices in separate full-width button groups."""
+    normal_rows = []
+    vip_rows = []
     for key, (label, _normal_price) in PROVIDERS.items():
         if emergency_active() or provider_status(key) != "normal":
             continue
@@ -576,11 +577,12 @@ def group_order_keyboard() -> InlineKeyboardMarkup:
         vip_price = f"Rp{get_price(key, True):,}".replace(",", ".")
         normal_url = f"https://t.me/{BOT_USERNAME}?start=normal_{key}"
         vip_url = f"https://t.me/{BOT_USERNAME}?start=vip_{key}"
-        rows.append([InlineKeyboardButton(f"{label} | {normal_price}", url=normal_url)])
-        rows.append([InlineKeyboardButton(f"{label} | VIP | {vip_price}", url=vip_url)])
-    if not rows:
-        rows.append([InlineKeyboardButton("🚨 SEMUA PROVIDER SEMENTARA TIDAK TERSEDIA", callback_data="provider:unavailable")])
-    return InlineKeyboardMarkup(rows)
+        normal_rows.append([InlineKeyboardButton(f"{label} | {normal_price}", url=normal_url)])
+        vip_rows.append([InlineKeyboardButton(f"{label} | VIP | {vip_price}", url=vip_url)])
+    if not normal_rows:
+        unavailable = [[InlineKeyboardButton("🚨 SEMUA PROVIDER SEMENTARA TIDAK TERSEDIA", callback_data="provider:unavailable")]]
+        return InlineKeyboardMarkup(unavailable), InlineKeyboardMarkup(unavailable)
+    return InlineKeyboardMarkup(normal_rows), InlineKeyboardMarkup(vip_rows)
 
 async def upsert_group_announcement(message, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Keep one reusable group announcement per chat instead of stacking replies."""
@@ -677,11 +679,20 @@ async def group_order_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         await query.answer("Gunakan tombol ORDER di grup resmi.", show_alert=True)
         return
     await query.answer()
+    normal_keyboard, vip_keyboard = group_order_keyboards()
     await safe_reply_text(
         query.message,
         "🛒 <b>PILIH PROVIDER ORDER</b>\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
-        "Silakan pilih <b>PROVIDER</b> dan <b>MODE NORMAL / VIP</b> melalui tombol di bawah.\n\n"
+        "📦 <b>ORDER REGULER</b>\n"
+        "Pilih provider reguler pada tombol berikut:",
+        parse_mode=ParseMode.HTML,
+        reply_markup=normal_keyboard,
+    )
+    await safe_reply_text(
+        query.message,
+        "👑 <b>ORDER VIP</b>\n"
+        "Pilih provider VIP pada tombol berikut.\n\n"
         "📲 Chat pribadi bot akan terbuka otomatis sesuai pilihan kamu.\n\n"
         "🔐 <b>PRIVASI &amp; KEAMANAN</b>\n"
         "• Jangan kirim nomor telepon atau LIST di grup.\n"
@@ -690,7 +701,7 @@ async def group_order_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         "💬 <b>BUTUH BANTUAN?</b>\n"
         "Hubungi admin melalui tombol <b>BANTUAN ADMIN</b>.",
         parse_mode=ParseMode.HTML,
-        reply_markup=group_order_keyboard(),
+        reply_markup=vip_keyboard,
     )
 
 
@@ -704,11 +715,20 @@ async def group_order_command(update: Update, context: ContextTypes.DEFAULT_TYPE
             await clear_member_notification(context, update.effective_user.id)
         await send_main_menu(update, context)
         return
+    normal_keyboard, vip_keyboard = group_order_keyboards()
     await safe_reply_text(
         message,
         "🛒 <b>PILIH PROVIDER ORDER</b>\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
-        "Silakan pilih <b>PROVIDER</b> dan <b>MODE NORMAL / VIP</b> melalui tombol di bawah.\n\n"
+        "📦 <b>ORDER REGULER</b>\n"
+        "Pilih provider reguler pada tombol berikut:",
+        parse_mode=ParseMode.HTML,
+        reply_markup=normal_keyboard,
+    )
+    await safe_reply_text(
+        message,
+        "👑 <b>ORDER VIP</b>\n"
+        "Pilih provider VIP pada tombol berikut.\n\n"
         "📲 Chat pribadi bot akan terbuka otomatis sesuai pilihan kamu.\n\n"
         "🔐 <b>PRIVASI &amp; KEAMANAN</b>\n"
         "• Jangan kirim nomor telepon atau LIST di grup.\n"
@@ -717,7 +737,7 @@ async def group_order_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         "💬 <b>BUTUH BANTUAN?</b>\n"
         "Hubungi admin melalui tombol <b>BANTUAN ADMIN</b>.",
         parse_mode=ParseMode.HTML,
-        reply_markup=group_order_keyboard(),
+        reply_markup=vip_keyboard,
     )
 
 
