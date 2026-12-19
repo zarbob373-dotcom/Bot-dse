@@ -589,13 +589,14 @@ async def upsert_group_announcement(message, context: ContextTypes.DEFAULT_TYPE)
     text = (
         "🤖 <b>BIOMETRIK DSE</b>\n\n"
         "🛒 <b>TUTORIAL ORDER</b>\n"
-        "Buka chat pribadi bot melalui tombol di bawah, lalu tekan tombol "
-        "<b>ORDER</b> pada keyboard bawah untuk memilih provider.\n\n"
+        "Tekan tombol <b>ORDER</b> di bawah untuk memilih provider dan mode NORMAL/VIP. "
+        "Bot akan membuka chat pribadi dengan pilihan provider yang sudah dibawa.\n\n"
         "🔒 <b>PRIVASI &amp; KEAMANAN</b>\n"
         "Kirim daftar nomor dan bukti pembayaran hanya melalui chat pribadi bot. "
         "Jangan pernah membagikan PIN, kata sandi, atau kode OTP."
     )
     keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🛒 ORDER", callback_data="group:order")],
         [InlineKeyboardButton("💬 BUKA CHAT PRIBADI", url=private_url)],
         [InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")],
     ])
@@ -641,6 +642,24 @@ async def group_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await send_main_menu(update, context)
         return
     await upsert_group_announcement(message, context)
+
+
+async def group_order_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Tombol ORDER hanya di grup; provider dipilih di grup lalu diteruskan ke chat pribadi."""
+    query = update.callback_query
+    if query is None or query.message is None:
+        return
+    if query.message.chat.type == "private":
+        await query.answer("Gunakan tombol ORDER di grup resmi.", show_alert=True)
+        return
+    await query.answer()
+    await safe_reply_text(
+        query.message,
+        "🛒 <b>PILIH PROVIDER ORDER</b>\\n"
+        "Pilih provider dan mode NORMAL/VIP. Chat pribadi bot akan terbuka dengan pilihan tersebut.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=group_order_keyboard(),
+    )
 
 
 async def group_order_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3015,6 +3034,7 @@ def main() -> None:
     app.add_handler(CommandHandler("catatmasuk", manual_income_command))
     app.add_handler(CommandHandler("menu", group_menu))
     app.add_handler(CommandHandler("ordergrup", group_order_command))
+    app.add_handler(CallbackQueryHandler(group_order_callback, pattern=r"^group:order$"))
     app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:"))
     app.add_handler(CallbackQueryHandler(tutorial_done_callback, pattern=r"^tutorial:start$"))
     app.add_handler(CallbackQueryHandler(list_review_callback, pattern=r"^list:(edit|send|cancel)$"))
