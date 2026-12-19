@@ -1,8 +1,8 @@
-"""BIOMETRIK DSE - build final bersih dengan notifikasi tutorial.
+"""BIOMETRIK DSE - notifikasi animasi promo di grup.
 
-Deep-link provider membuka chat pribadi dan menampilkan tutorial MASUKKAN LIST.
-Notifikasi tutorial dihapus saat tombol ditekan atau setelah sekitar 10 menit.
-Notifikasi promo tetap terpisah dan dihapus 10 menit sesuai jadwal promo.
+Deep-link provider membuka chat pribadi dan menampilkan tutorial teks MASUKKAN LIST.
+GIF notifikasi promo looping tampil di grup sampai diganti pemberitahuan berikutnya.
+Pesan promo dasar dan khusus tetap dihapus setelah 10 menit sesuai jadwal.
 Pemeriksaan prefix hanya indikasi awal, bukan verifikasi operator resmi.
 """
 
@@ -87,6 +87,9 @@ def init_db() -> None:
         conn.execute("""CREATE TABLE IF NOT EXISTS member_notice_state (
             user_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS group_animation_notice (
+            slot INTEGER PRIMARY KEY CHECK(slot=1), chat_id INTEGER NOT NULL,
+            message_id INTEGER NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS pending_workflows (
             kind TEXT NOT NULL, user_id INTEGER NOT NULL, payload TEXT NOT NULL,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -879,16 +882,43 @@ async def send_member_promo_notice(context: ContextTypes.DEFAULT_TYPE, user_id: 
     # Notifikasi promo pribadi tetap tampil sampai diganti notifikasi berikutnya.
 
 
-async def notify_members_new_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Kirim notifikasi promo hanya kepada member yang sudah memilih provider."""
-    for user_id in registered_member_ids():
+async def notify_members_new_promo(
+    context: ContextTypes.DEFAULT_TYPE, title: str = "PROMO BARU TELAH TERSEDIA"
+) -> None:
+    """Kirim GIF looping ke grup dan ganti notifikasi animasi sebelumnya."""
+    if not PROMO_GROUP_ID:
+        logger.warning("Notifikasi animasi grup tidak dikirim: PROMO_GROUP_ID belum diatur.")
+        return
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        previous = conn.execute("SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1").fetchone()
+    if previous:
         try:
-            await send_member_promo_notice(context, user_id)
+            await context.bot.delete_message(chat_id=int(previous[0]), message_id=int(previous[1]))
         except Exception:
-            logger.info(
-                "Notifikasi promo tidak terkirim ke member %s; mungkin belum pernah membuka chat bot.",
-                user_id, exc_info=True,
-            )
+            logger.info("Notifikasi animasi grup sebelumnya sudah tidak tersedia.")
+    animation = make_promo_animation(title, "BIOMETRIK DSE", "Lihat menu INFO & PROMO")
+    caption = (
+        "📢 <b>PEMBERITAHUAN PROMO BIOMETRIK DSE</b>\n\n"
+        "Informasi promo terbaru tersedia melalui menu <b>INFO & PROMO</b> di bot.\n"
+        "Animasi ini tetap tampil sampai diganti pemberitahuan berikutnya.\n\n"
+        "🔒 Jangan pernah membagikan PIN, kata sandi, atau kode OTP."
+    )
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")
+    ]])
+    sent = await context.bot.send_animation(
+        chat_id=int(PROMO_GROUP_ID), animation=animation, caption=caption,
+        parse_mode=ParseMode.HTML, reply_markup=keyboard,
+    )
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "INSERT INTO group_animation_notice(slot,chat_id,message_id) VALUES(1,?,?) "
+            "ON CONFLICT(slot) DO UPDATE SET chat_id=excluded.chat_id,"
+            "message_id=excluded.message_id,updated_at=CURRENT_TIMESTAMP",
+            (int(sent.chat_id), int(sent.message_id)),
+        )
+    logger.info("GIF notifikasi looping dipasang di grup sampai diganti promo berikutnya.")
 
 
 
@@ -1022,7 +1052,6 @@ async def send_member_tutorial_notice(
     import sqlite3
     await clear_all_member_notices(context, user_id)
     provider_label = PROVIDERS.get(provider_key, (provider_key.upper(), 0))[0]
-    animation = make_member_tutorial_animation(provider_label, vip=vip)
     caption = (
         "📘 <b>TUTORIAL MEMASUKKAN LIST</b>\n\n"
         f"Provider: <b>{html.escape(provider_label)}</b>\n"
@@ -1032,14 +1061,14 @@ async def send_member_tutorial_notice(
         "Pemisah yang diterima: spasi, #, koma, atau /. Minimal 3 nomor.\n\n"
         "Tekan MENGERTI untuk menutup tutorial dan mulai memasukkan LIST. "
         "Jangan pernah membagikan PIN, kata sandi, atau kode OTP. "
-        "Tutorial ini terhapus otomatis setelah sekitar 10 menit tanpa tindakan."
+        "Tutorial tetap tersedia sampai Anda menekan tombol MENGERTI atau mulai mengirim LIST."
     )
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("✅ MENGERTI, MASUKKAN LIST", callback_data="tutorial:start")],
         [InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")],
     ])
-    sent = await context.bot.send_animation(
-        chat_id=int(user_id), animation=animation, caption=caption,
+    sent = await context.bot.send_message(
+        chat_id=int(user_id), text=caption,
         parse_mode=ParseMode.HTML, reply_markup=keyboard,
     )
     with sqlite3.connect(DB_PATH) as conn:
@@ -2960,7 +2989,7 @@ async def post_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
             data={"chat_id": sent.chat_id, "message_id": sent.message_id},
             name=f"delete_vip_{sent.message_id}")
         logger.info("Promo VIP diposting ke grup; penghapusan dijadwalkan 10 menit lagi.")
-        await notify_members_new_promo(context)
+        await notify_members_new_promo(context, "PROMO DASAR TERSEDIA")
     except Exception:
         logger.exception("Gagal mengirim promo VIP ke grup; periksa PROMO_GROUP_ID dan izin bot.")
 
@@ -2995,7 +3024,7 @@ async def post_special_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
             name=f"delete_special_promo_{sent.message_id}",
         )
         logger.info("Promo khusus diposting terpisah; penghapusan dijadwalkan 10 menit lagi.")
-        await notify_members_new_promo(context)
+        await notify_members_new_promo(context, "PROMO KHUSUS TERSEDIA")
     except Exception:
         logger.exception("Gagal mengirim promo khusus ke grup.")
 
@@ -3014,7 +3043,7 @@ async def post_init(app: Application) -> None:
                 time=dt_time(hour=hour, minute=20, tzinfo=jakarta),
                 name=f"promo_special_group_{hour:02d}20",
             )
-        logger.info("Promo dasar aktif pada jam genap 08.00–22.00 WIB; promo khusus terpisah pada :20. Masing-masing dihapus setelah 10 menit.")
+        logger.info("Promo dasar aktif 08.00–22.00 WIB tiap 2 jam; promo khusus terpisah pada :20. Pesan promo terjadwal dihapus setelah 10 menit; GIF notifikasi grup tetap sampai diganti.")
     elif not PROMO_GROUP_ID:
         logger.warning("ID grup promo belum diatur. Atur PROMO_GROUP_ID atau ID_GROUP_PROMO.")
     else:
