@@ -882,15 +882,57 @@ async def send_member_promo_notice(context: ContextTypes.DEFAULT_TYPE, user_id: 
     # Notifikasi promo pribadi tetap tampil sampai diganti notifikasi berikutnya.
 
 
+def make_group_notice_poster() -> io.BytesIO:
+    """Poster tutorial order dan privasi untuk pengumuman grup."""
+    width, height = 1080, 1350
+    image = Image.new("RGB", (width, height), (5, 13, 35))
+    draw = ImageDraw.Draw(image)
+    for y in range(height):
+        t = y / height
+        draw.line((0, y, width, y), fill=(int(5 + 5*t), int(16 + 18*t), int(43 + 30*t)))
+    try:
+        bold = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 54)
+        heading = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 39)
+        body = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 31)
+    except OSError:
+        bold = heading = body = ImageFont.load_default()
+    draw.rounded_rectangle((35, 35, 1045, 170), radius=34, fill=(8, 31, 67), outline=(0, 190, 255), width=6)
+    draw.text((540, 102), "BIOMETRIK DSE", font=bold, fill=(245, 250, 255), anchor="mm")
+    draw.rounded_rectangle((75, 205, 1005, 320), radius=28, fill=(116, 75, 5), outline=(255, 203, 48), width=5)
+    draw.text((540, 262), "PEMBERITAHUAN", font=heading, fill=(255, 232, 150), anchor="mm")
+    draw.rounded_rectangle((55, 365, 1025, 760), radius=34, fill=(10, 35, 77), outline=(0, 183, 255), width=5)
+    draw.text((105, 425), "TUTORIAL ORDER", font=heading, fill=(102, 218, 255), anchor="lm")
+    for y, line in zip((510, 588, 666), (
+        "1. Buka chat pribadi Bot BIOMETRIK DSE.",
+        "2. Klik menu ORDER untuk memulai.",
+        "3. Ikuti petunjuk bot sampai selesai.",
+    )):
+        draw.text((105, y), line, font=body, fill=(246, 249, 255), anchor="lm")
+    draw.rounded_rectangle((55, 800, 1025, 1170), radius=34, fill=(10, 35, 77), outline=(0, 183, 255), width=5)
+    draw.text((105, 860), "PRIVASI & KEAMANAN", font=heading, fill=(102, 218, 255), anchor="lm")
+    for y, line in zip((950, 1016, 1082), (
+        "Jaga kerahasiaan data akun Anda.",
+        "Jangan bagikan PIN, kata sandi,",
+        "atau kode OTP kepada siapa pun.",
+    )):
+        draw.text((105, y), line, font=body, fill=(246, 249, 255), anchor="lm")
+    draw.rounded_rectangle((190, 1210, 890, 1315), radius=48, fill=(245, 176, 18), outline=(255, 230, 125), width=5)
+    draw.text((540, 1262), "HUBUNGI ADMIN  »", font=heading, fill=(18, 25, 42), anchor="mm")
+    output = io.BytesIO()
+    image.save(output, format="JPEG", quality=88, optimize=True)
+    output.seek(0)
+    output.name = "biometrik_dse_pemberitahuan.jpg"
+    return output
+
+
 async def notify_members_new_promo(
-    context: ContextTypes.DEFAULT_TYPE, title: str = "PROMO BARU TELAH TERSEDIA"
+    context: ContextTypes.DEFAULT_TYPE, title: str = "PEMBERITAHUAN BIOMETRIK DSE"
 ) -> None:
-    """Kirim GIF looping ke grup dan ganti notifikasi animasi sebelumnya."""
+    """Kirim poster tutorial dan keamanan ke grup; poster lama diganti poster terbaru."""
     if not PROMO_GROUP_ID:
-        logger.warning("Notifikasi animasi grup tidak dikirim: PROMO_GROUP_ID belum diatur.")
+        logger.warning("Notifikasi grup tidak dikirim: PROMO_GROUP_ID belum diatur.")
         return
-    # Terima ContextTypes.DEFAULT_TYPE maupun ExtBot secara langsung.
-    bot = context if hasattr(context, "send_animation") else context.bot
+    bot = context if hasattr(context, "send_photo") else context.bot
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
         previous = conn.execute("SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1").fetchone()
@@ -898,19 +940,17 @@ async def notify_members_new_promo(
         try:
             await bot.delete_message(chat_id=int(previous[0]), message_id=int(previous[1]))
         except Exception:
-            logger.info("Notifikasi animasi grup sebelumnya sudah tidak tersedia.")
-    animation = make_promo_animation(title, "BIOMETRIK DSE", "Lihat menu INFO & PROMO")
+            logger.info("Notifikasi grup sebelumnya sudah tidak tersedia.")
+    poster = make_group_notice_poster()
     caption = (
-        "📢 <b>PEMBERITAHUAN PROMO BIOMETRIK DSE</b>\n\n"
-        "Informasi promo terbaru tersedia melalui menu <b>INFO & PROMO</b> di bot.\n"
-        "Animasi ini tetap tampil sampai diganti pemberitahuan berikutnya.\n\n"
-        "🔒 Jangan pernah membagikan PIN, kata sandi, atau kode OTP."
+        "📢 <b>PANDUAN MEMBER BIOMETRIK DSE</b>\\n"
+        "Silakan baca tutorial order dan informasi privasi & keamanan pada poster."
     )
     keyboard = InlineKeyboardMarkup([[
         InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")
     ]])
-    sent = await bot.send_animation(
-        chat_id=int(PROMO_GROUP_ID), animation=animation, caption=caption,
+    sent = await bot.send_photo(
+        chat_id=int(PROMO_GROUP_ID), photo=poster, caption=caption,
         parse_mode=ParseMode.HTML, reply_markup=keyboard,
     )
     with sqlite3.connect(DB_PATH) as conn:
@@ -920,7 +960,7 @@ async def notify_members_new_promo(
             "message_id=excluded.message_id,updated_at=CURRENT_TIMESTAMP",
             (int(sent.chat_id), int(sent.message_id)),
         )
-    logger.info("GIF notifikasi berhasil dikirim ke grup tujuan: title=%r chat_id=%s message_id=%s; GIF tetap tampil sampai diganti promo berikutnya.", getattr(sent.chat, "title", None), sent.chat_id, sent.message_id)
+    logger.info("Poster tutorial dan keamanan berhasil dikirim ke grup: chat_id=%s message_id=%s.", sent.chat_id, sent.message_id)
 
 
 
