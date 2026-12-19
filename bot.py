@@ -773,7 +773,7 @@ VIP_TEXT = (
 
 WELCOME_TEXT = (
     "✨ <b>SELAMAT DATANG</b> ✨\n\n"
-    "<b>SILAKAN PILIH PROVIDER ANDA</b>\n"
+    "<b>SILAHKAN PILIH PROVIDER ANDA</b>\n"
     "Tekan salah satu tombol provider di bawah ini."
 )
 
