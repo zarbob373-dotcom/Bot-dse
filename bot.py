@@ -889,7 +889,8 @@ async def notify_members_new_promo(
     if not PROMO_GROUP_ID:
         logger.warning("Notifikasi animasi grup tidak dikirim: PROMO_GROUP_ID belum diatur.")
         return
-    bot = getattr(context, "bot", context)
+    # Terima ContextTypes.DEFAULT_TYPE maupun ExtBot secara langsung.
+    bot = context if hasattr(context, "send_animation") else context.bot
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
         previous = conn.execute("SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1").fetchone()
