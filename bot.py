@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import json
+import html
 import uuid
 from pathlib import Path
 from datetime import time as dt_time
@@ -20,7 +21,7 @@ try:
 except ImportError:
     pytesseract = None
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup, Update)
 from telegram.constants import ChatAction, ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
@@ -32,6 +33,7 @@ QRIS_PATH = BASE_DIR / "qris_dse_store.jpg"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 BOT_USERNAME = os.getenv("BOT_USERNAME", "BioRegDSEBot").strip().lstrip("@")
 DANA_NUMBER = "089673476666"
+SPECIAL_PROMO_TEXT = (os.getenv("SPECIAL_PROMO_TEXT") or "⚡ PROMO KHUSUS BIOMETRIK DSE\n\nCek menu INFO & PROMO di chat pribadi bot untuk melihat informasi promo terbaru.").strip()
 ADMIN_IDS = {int(x.strip()) for x in (os.getenv("ADMIN_IDS") or os.getenv("ID_ADMIN") or "").split(",") if x.strip().isdigit()}
 
 DB_PATH = BASE_DIR / "biometrik_dse.sqlite3"
@@ -562,29 +564,49 @@ def group_order_keyboard() -> InlineKeyboardMarkup:
     """Provider buttons in a group open the member's private bot chat."""
     rows = [[InlineKeyboardButton("🔹 ORDER NORMAL", callback_data="group:normal")]]
     for key, (label, price) in PROVIDERS.items():
+        if emergency_active() or provider_status(key) != "normal":
+            continue
         url = f"https://t.me/{BOT_USERNAME}?start=normal_{key}"
         rows.append([InlineKeyboardButton(f"{label} — {price}/PCS", url=url)])
     rows.append([InlineKeyboardButton("👑 ORDER PROMO VIP (MIN. 50 PCS)", callback_data="group:vip")])
     vip_prices = {"im3": "Rp4.000", "3id": "Rp4.000", "smartfren": "Rp4.000", "xl_axis": "Rp4.800"}
     for key, (label, _price) in PROVIDERS.items():
+        if emergency_active() or provider_status(key) != "normal":
+            continue
         url = f"https://t.me/{BOT_USERNAME}?start=vip_{key}"
         rows.append([InlineKeyboardButton(f"👑 {label} — {vip_prices[key]}/PCS", url=url)])
     return InlineKeyboardMarkup(rows)
 
 
 async def group_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Locked group announcement: private-order tutorial, privacy, and admin contact only."""
     message = update.effective_message
     if message is None:
         return
     text = (
-        "🤖 <b>BIOMETRIK DSE</b>\n"
-        "Pilih tombol provider untuk order melalui chat pribadi bot.\n\n"
-        "🔹 NORMAL: IM3/3ID/SMARTFREN Rp4.500 • XL/AXIS Rp5.500.\n"
-        "👑 VIP: IM3/3ID/SMARTFREN Rp4.000 • XL/AXIS Rp4.800.\n"
-        "Syarat VIP: minimal 50 PCS dalam satu list; provider boleh digabung.\n\n"
-        "🔒 Kirim list dan bukti pembayaran hanya di chat pribadi bot."
+        "🤖 <b>BIOMETRIK DSE</b>\n\n"
+        "🛒 Untuk melakukan order, buka chat pribadi bot lalu tekan tombol <b>ORDER</b> pada keyboard bawah.\n\n"
+        "🔒 <b>PRIVASI &amp; KEAMANAN</b>\n"
+        "Kirim daftar nomor dan bukti pembayaran hanya melalui chat pribadi bot. "
+        "Jangan pernah membagikan PIN, kata sandi, atau kode OTP kepada siapa pun."
     )
-    await safe_reply_text(message, text, parse_mode=ParseMode.HTML, reply_markup=group_order_keyboard())
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")]
+    ])
+    await safe_reply_text(message, text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+
+
+async def group_order_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Optional group command that exposes provider deep-links without altering the announcement."""
+    message = update.effective_message
+    if message is None:
+        return
+    await safe_reply_text(
+        message,
+        "🛒 <b>PILIH PROVIDER</b>\nTekan provider untuk membuka chat pribadi bot dan melanjutkan order.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=group_order_keyboard(),
+    )
 
 
 async def group_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -605,7 +627,18 @@ async def group_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         ]))
 
 
-def member_main_keyboard(user_id: int) -> InlineKeyboardMarkup:
+def member_main_keyboard(user_id: int) -> ReplyKeyboardMarkup:
+    """Persistent member keyboard at the bottom of the private chat."""
+    return ReplyKeyboardMarkup(
+        [[KeyboardButton("🛒 ORDER"), KeyboardButton("👤 PANEL MEMBER")]],
+        resize_keyboard=True,
+        is_persistent=True,
+        input_field_placeholder="Pilih ORDER atau PANEL MEMBER",
+    )
+
+
+def member_panel_inline_keyboard(user_id: int) -> InlineKeyboardMarkup:
+    """Detailed member services opened from the persistent PANEL MEMBER button."""
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🛒 MULAI ORDER", callback_data="menu:order")],
         [InlineKeyboardButton("💰 CEK SALDO", callback_data="menu:balance"),
@@ -797,8 +830,41 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 )
                 await message.reply_text(text, parse_mode=ParseMode.HTML,
                     reply_markup=selected_provider_keyboard(vip=(mode == "vip")))
+                await message.reply_text("Keyboard layanan member tersedia di bagian bawah chat.", reply_markup=member_main_keyboard(update.effective_user.id))
                 return
     await send_main_menu(update, context)
+
+
+async def member_reply_keyboard_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle persistent bottom keyboard buttons and clear only the active notice."""
+    message = update.effective_message
+    user = update.effective_user
+    chat = update.effective_chat
+    if not message or not user or not chat or chat.type != "private" or user.id in ADMIN_IDS:
+        return
+    text = (message.text or "").strip()
+    if text not in {"🛒 ORDER", "👤 PANEL MEMBER"}:
+        return
+    await clear_member_notification(context, user.id)
+    register_member(user.id)
+    if text == "🛒 ORDER":
+        due = get_member_outstanding_due(user.id)
+        if due > 0:
+            await message.reply_text(
+                f"⚠️ <b>TAGIHAN SEBELUMNYA BELUM LUNAS</b>\nTotal tagihan: <b>Rp{due:,}</b>. Lunasi terlebih dahulu sebelum membuat order baru.".replace(",", "."),
+                parse_mode=ParseMode.HTML,
+            )
+        elif member_has_pending_order(user.id):
+            await message.reply_text("⚠️ Anda masih memiliki order yang belum selesai. Selesaikan order tersebut terlebih dahulu.")
+        elif emergency_active():
+            await message.reply_text("🚨 Layanan sementara dihentikan. Order baru belum dapat diterima.")
+        else:
+            await message.reply_text("🛒 <b>PILIH PROVIDER UNTUK ORDER</b>", parse_mode=ParseMode.HTML,
+                                     reply_markup=provider_keyboard(user.id))
+    else:
+        await message.reply_text("👤 <b>PANEL MEMBER</b>\nPilih layanan yang Anda butuhkan.",
+                                 parse_mode=ParseMode.HTML,
+                                 reply_markup=member_panel_inline_keyboard(user.id))
 
 
 async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -818,12 +884,12 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         if due > 0:
             await q.message.edit_text(
                 f"⚠️ TAGIHAN SEBELUMNYA BELUM LUNAS\n\nTotal tagihan: Rp{due:,}\n\nSilakan lunasi tagihan terlebih dahulu. Order baru dikunci sampai admin memverifikasi pelunasan.".replace(",", "."),
-                reply_markup=member_main_keyboard(uid),
+                reply_markup=member_panel_inline_keyboard(uid),
             )
         elif member_has_pending_order(uid):
-            await q.message.edit_text("⚠️ Anda masih memiliki order yang belum selesai. Selesaikan order tersebut sebelum membuat order baru.", reply_markup=member_main_keyboard(uid))
+            await q.message.edit_text("⚠️ Anda masih memiliki order yang belum selesai. Selesaikan order tersebut sebelum membuat order baru.", reply_markup=member_panel_inline_keyboard(uid))
         elif emergency_active():
-            await q.message.edit_text("🚨 LAYANAN SEMENTARA DIHENTIKAN. Order baru belum dapat diterima. Saldo member tetap aman.", reply_markup=member_main_keyboard(uid))
+            await q.message.edit_text("🚨 LAYANAN SEMENTARA DIHENTIKAN. Order baru belum dapat diterima. Saldo member tetap aman.", reply_markup=member_panel_inline_keyboard(uid))
         else:
             await q.message.edit_text("🛒 PILIH PROVIDER UNTUK ORDER:", reply_markup=provider_keyboard(uid))
     elif action == "balance":
@@ -864,9 +930,18 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     elif action == "vip":
         await q.message.edit_text(VIP_TEXT, parse_mode=ParseMode.HTML, reply_markup=provider_keyboard(uid, vip=True))
     elif action == "promo":
-        await q.message.edit_text("📢 INFO & PROMO\nPromo terbaru akan ditampilkan di sini. Silakan periksa pengumuman grup BIOMETRIK DSE.")
+        current_special = html.escape(get_setting("special_promo_text", SPECIAL_PROMO_TEXT))
+        await q.message.edit_text(
+            "📢 <b>INFO &amp; PROMO BIOMETRIK DSE</b>\n\n"
+            + VIP_TEXT + "\n\n"
+            + current_special
+            + "\n\n⏰ Promo dasar: setiap 2 jam pada 08.00–22.00 WIB."
+            + "\n⚡ Promo khusus: 20 menit setelah setiap promo dasar.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=member_panel_inline_keyboard(uid),
+        )
     elif action == "home":
-        await q.message.edit_text("✨ MENU UTAMA BIOMETRIK DSE", reply_markup=member_main_keyboard(uid))
+        await q.message.edit_text("✨ MENU UTAMA BIOMETRIK DSE", reply_markup=member_panel_inline_keyboard(uid))
 
 
 async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -996,7 +1071,27 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     elif action == "home":
         await q.message.edit_text("⚙️ PANEL ADMIN", reply_markup=admin_main_keyboard())
     elif action == "promos":
-        await q.message.edit_text("🎁 PROMO VIP\nEditor promo foto/pesan terjadwal belum tersedia pada versi ini.", reply_markup=admin_main_keyboard())
+        current_special = get_setting("special_promo_text", SPECIAL_PROMO_TEXT)
+        await q.message.edit_text(
+            "🎁 PENGELOLA PROMO\n\n"
+            "Promo dasar: otomatis setiap 2 jam pada 08.00–22.00 WIB.\n"
+            "Promo khusus: otomatis 20 menit setelah setiap promo dasar.\n"
+            "Kedua jadwal berjalan terpisah dan masing-masing pesan grup dihapus setelah 10 menit.\n\n"
+            f"Teks promo khusus saat ini:\n{html.escape(current_special)[:1200]}",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("✏️ EDIT TEKS PROMO KHUSUS", callback_data="admin:promo_edit")],
+                [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+            ]),
+        )
+    elif action == "promo_edit":
+        context.user_data["awaiting_special_promo_text"] = True
+        await q.message.reply_text(
+            "✏️ Kirim teks PROMO KHUSUS yang baru (maksimal 900 karakter). "
+            "Teks diperlakukan sebagai teks biasa, bukan HTML. Promo dasar tidak akan berubah. "
+            "Ketik /batal untuk membatalkan.",
+            reply_markup=admin_main_keyboard(),
+        )
 
 
 async def admin_price_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1363,7 +1458,33 @@ async def delete_message_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.info("Pesan penolakan tidak dapat dihapus otomatis: %s", data)
 
 
+async def receive_special_promo_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Persist the admin-edited special-promo text without changing the base promo schedule."""
+    message = update.effective_message
+    user = update.effective_user
+    if not message or not user or not context.user_data.get("awaiting_special_promo_text"):
+        return False
+    if user.id not in ADMIN_IDS:
+        context.user_data.pop("awaiting_special_promo_text", None)
+        return False
+    raw = (message.text or "").strip()
+    if not raw or len(raw) > 900:
+        await message.reply_text("Teks promo tidak boleh kosong dan maksimal 900 karakter. Kirim ulang teks promo khusus.")
+        return True
+    set_setting("special_promo_text", raw)
+    context.user_data.pop("awaiting_special_promo_text", None)
+    await notify_members_new_promo(context)
+    await message.reply_text(
+        "✅ Teks PROMO KHUSUS berhasil disimpan. Jadwal promo dasar tidak berubah. "
+        "Perubahan digunakan pada jadwal promo khusus berikutnya.",
+        reply_markup=admin_main_keyboard(),
+    )
+    return True
+
+
 async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if await receive_special_promo_text(update, context):
+        return
     if await receive_admin_rejection_text(update, context):
         return
     if await receive_stage8_admin_text(update, context):
@@ -1880,7 +2001,7 @@ async def receive_stage8_admin_text(update: Update, context: ContextTypes.DEFAUL
         [InlineKeyboardButton("❌ BATAL", callback_data=f"stage8:cancel:{member_id}")],
     ])
     await message.reply_text(
-        f"📋 HASIL SIAP DIKIRIM\\n✅ Sukses: {len(success)}\\n❌ Gagal: {len(failed)}\\n"
+        f"📋 HASIL SIAP DIKIRIM\n✅ Sukses: {len(success)}\n❌ Gagal: {len(failed)}\n"
         "Tekan tombol KIRIM REKAP KE MEMBER di bawah ini.",
         reply_markup=kb
     )
@@ -2384,7 +2505,7 @@ async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYP
 
 async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     collecting_mid = context.user_data.get("stage8_collect_member")
-    for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "reject_order_member", "reject_prompt_message_id"):
+    for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "awaiting_special_promo_text", "reject_order_member", "reject_prompt_message_id"):
         context.user_data.pop(key, None)
     if collecting_mid is not None:
         PENDING_STAGE8_COLLECTING.discard(int(collecting_mid))
@@ -2477,6 +2598,35 @@ async def post_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("Gagal mengirim promo VIP ke grup; periksa PROMO_GROUP_ID dan izin bot.")
 
 
+async def post_special_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Separate special promotion, scheduled 20 minutes after each base promotion."""
+    if not PROMO_GROUP_ID:
+        return
+    special_text = get_setting("special_promo_text", SPECIAL_PROMO_TEXT)
+    caption = html.escape(special_text) + "\n\nDetail promo tersedia melalui menu INFO &amp; PROMO di chat pribadi bot."
+    try:
+        if VIP_POSTER_PATH.is_file():
+            with VIP_POSTER_PATH.open("rb") as poster:
+                sent = await context.bot.send_photo(
+                    chat_id=int(PROMO_GROUP_ID), photo=poster,
+                    caption=caption, parse_mode=ParseMode.HTML,
+                )
+        else:
+            sent = await context.bot.send_message(
+                chat_id=int(PROMO_GROUP_ID), text=caption,
+                parse_mode=ParseMode.HTML,
+            )
+        context.job_queue.run_once(
+            delete_group_promo, when=600,
+            data={"chat_id": sent.chat_id, "message_id": sent.message_id},
+            name=f"delete_special_promo_{sent.message_id}",
+        )
+        logger.info("Promo khusus diposting terpisah; penghapusan dijadwalkan 10 menit lagi.")
+        await notify_members_new_promo(context)
+    except Exception:
+        logger.exception("Gagal mengirim promo khusus ke grup.")
+
+
 async def post_init(app: Application) -> None:
     if app.job_queue and PROMO_GROUP_ID:
         jakarta = ZoneInfo("Asia/Jakarta")
@@ -2486,7 +2636,12 @@ async def post_init(app: Application) -> None:
                 time=dt_time(hour=hour, minute=0, tzinfo=jakarta),
                 name=f"promo_vip_group_{hour:02d}00",
             )
-        logger.info("Jadwal promo VIP aktif setiap hari pukul 08,10,12,14,16,18,20,22 WIB; hapus setelah 10 menit.")
+            app.job_queue.run_daily(
+                post_special_group_promo,
+                time=dt_time(hour=hour, minute=20, tzinfo=jakarta),
+                name=f"promo_special_group_{hour:02d}20",
+            )
+        logger.info("Promo dasar aktif pada jam genap 08.00–22.00 WIB; promo khusus terpisah pada :20. Masing-masing dihapus setelah 10 menit.")
     elif not PROMO_GROUP_ID:
         logger.warning("ID grup promo belum diatur. Atur PROMO_GROUP_ID atau ID_GROUP_PROMO.")
     else:
@@ -2505,6 +2660,7 @@ def main() -> None:
     app.add_handler(CommandHandler("keuangan", finance_command))
     app.add_handler(CommandHandler("catatmasuk", manual_income_command))
     app.add_handler(CommandHandler("menu", group_menu))
+    app.add_handler(CommandHandler("ordergrup", group_order_command))
     app.add_handler(CallbackQueryHandler(group_menu_callback, pattern=r"^group:(normal|vip)$"))
     app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:"))
     app.add_handler(CallbackQueryHandler(list_review_callback, pattern=r"^list:(edit|send|cancel)$"))
@@ -2518,6 +2674,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:0$"))
     app.add_handler(CallbackQueryHandler(stage8_paid_callback, pattern=r"^stage8:paid:\d+$"))
+    app.add_handler(MessageHandler(filters.Regex(r"^(🛒 ORDER|👤 PANEL MEMBER)$"), member_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
     app.add_handler(MessageHandler(filters.Document.ALL, receive_number_list))
     # Handler teks umum menangani dua kondisi: input nominal admin dan list member.
