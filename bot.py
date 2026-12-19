@@ -750,6 +750,12 @@ async def clear_member_notification(
             logger.info("Notifikasi promo lama member %s sudah tidak dapat dihapus.", user_id)
 
 
+async def clear_all_member_notices(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> None:
+    """Pastikan hanya satu notifikasi aktif milik bot yang tersisa di chat pribadi."""
+    await clear_member_tutorial_notification(context, int(user_id))
+    await clear_member_notification(context, int(user_id))
+
+
 async def delete_member_notification(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Hapus notifikasi promo pribadi 10 menit setelah dikirim."""
     data = context.job.data or {}
@@ -828,13 +834,14 @@ async def _delete_member_promo_later(bot, data: dict, delay: int = 600) -> None:
 async def send_member_promo_notice(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> None:
     """Kirim hanya pemberitahuan PROMO kepada member yang pernah memilih provider."""
     import sqlite3
-    await clear_member_notification(context, user_id)
+    await clear_all_member_notices(context, user_id)
     animation = make_promo_animation(
         "PROMO BARU TELAH TERSEDIA", "BIOMETRIK DSE", "Lihat menu INFO & PROMO"
     )
     caption = (
         "📢 <b>INFO PROMO BARU BIOMETRIK DSE</b>\n\n"
-        "Detail promo tersedia melalui menu <b>INFO & PROMO</b> pada PANEL MEMBER."
+        "Detail promo tersedia melalui menu <b>INFO & PROMO</b> pada PANEL MEMBER.\n\n"
+        "🔒 Jaga keamanan akun. Jangan pernah membagikan PIN, kata sandi, atau kode OTP."
     )
     keyboard = InlineKeyboardMarkup([[
         InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")
@@ -1004,7 +1011,7 @@ async def send_member_tutorial_notice(
 ) -> None:
     """Kirim tutorial setelah provider dipilih; hapus saat tombol ditekan atau idle 10 menit."""
     import sqlite3
-    await clear_member_tutorial_notification(context, user_id)
+    await clear_all_member_notices(context, user_id)
     provider_label = PROVIDERS.get(provider_key, (provider_key.upper(), 0))[0]
     animation = make_member_tutorial_animation(provider_label, vip=vip)
     caption = (
@@ -1014,12 +1021,14 @@ async def send_member_tutorial_notice(
         + "Siapkan nomor HP dan 4 digit ICCID. Kirim satu data pada setiap baris.\n\n"
         "<pre>6285712345678 1234\n6289512345678 5678\n081234567890 9012</pre>"
         "Pemisah yang diterima: spasi, #, koma, atau /. Minimal 3 nomor.\n\n"
-        "Tekan tombol di bawah untuk menutup tutorial dan mulai memasukkan LIST. "
+        "Tekan MENGERTI untuk menutup tutorial dan mulai memasukkan LIST. "
+        "Jangan pernah membagikan PIN, kata sandi, atau kode OTP. "
         "Tutorial ini terhapus otomatis setelah sekitar 10 menit tanpa tindakan."
     )
-    keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton("✅ MENGERTI, MASUKKAN LIST", callback_data="tutorial:start")
-    ]])
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ MENGERTI, MASUKKAN LIST", callback_data="tutorial:start")],
+        [InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")],
+    ])
     sent = await context.bot.send_animation(
         chat_id=int(user_id), animation=animation, caption=caption,
         parse_mode=ParseMode.HTML, reply_markup=keyboard,
