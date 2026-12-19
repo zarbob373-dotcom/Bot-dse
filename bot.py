@@ -920,7 +920,7 @@ async def notify_members_new_promo(
             "message_id=excluded.message_id,updated_at=CURRENT_TIMESTAMP",
             (int(sent.chat_id), int(sent.message_id)),
         )
-    logger.info("GIF notifikasi looping dipasang di grup sampai diganti promo berikutnya.")
+    logger.info("GIF notifikasi berhasil dikirim ke grup tujuan: title=%r chat_id=%s message_id=%s; GIF tetap tampil sampai diganti promo berikutnya.", getattr(sent.chat, "title", None), sent.chat_id, sent.message_id)
 
 
 
