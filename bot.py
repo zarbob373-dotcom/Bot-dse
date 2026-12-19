@@ -26,6 +26,11 @@ from telegram.constants import ChatAction, ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 BASE_DIR = Path(__file__).resolve().parent
+try:
+    from dotenv import load_dotenv
+    load_dotenv(BASE_DIR / ".env")
+except ImportError:
+    pass
 POSTER_PATH = BASE_DIR / "biometrik_dse_menu.png"
 VIP_POSTER_PATH = BASE_DIR / "promo_vip_dse.png"
 PROMO_GROUP_ID = (os.getenv("PROMO_GROUP_ID") or os.getenv("ID_GROUP_PROMO") or "").strip()
@@ -483,24 +488,19 @@ async def safe_send_message(bot, *, chat_id: int, text: str, **kwargs):
 
 
 def provider_keyboard(user_id: int | None = None, vip: bool = False) -> InlineKeyboardMarkup:
-    """Provider selection always opens the private bot chat with its mode/provider preselected."""
+    """Provider chooser for an already-open private chat; buttons stay inside this chat."""
     rows = []
-    vip_prices = {"im3": "Rp4.000", "3id": "Rp4.000", "smartfren": "Rp4.000", "xl_axis": "Rp4.800"}
-    mode = "vip" if vip else "normal"
-    for key, (label, normal_price) in PROVIDERS.items():
+    for key, (label, _normal_price) in PROVIDERS.items():
         if emergency_active() or provider_status(key) != "normal":
             continue
         price_value = get_price(key, vip)
         price = f"Rp{price_value:,}".replace(",", ".")
-        deep_link = f"https://t.me/{BOT_USERNAME}?start={mode}_{key}"
-        rows.append([InlineKeyboardButton(f"{label} — {price}/PCS", url=deep_link)])
+        rows.append([InlineKeyboardButton(f"{label} — {price}/PCS", callback_data=f"provider:{key}")])
     if emergency_active():
         rows.append([InlineKeyboardButton("🚨 LAYANAN SEMENTARA DIHENTIKAN", callback_data="provider:unavailable")])
-    if user_id is not None and get_balance(user_id) > 0:
-        rows.append([InlineKeyboardButton("💰 CEK SALDO", callback_data="provider:balance")])
     if not vip:
-        rows.append([InlineKeyboardButton("⭐ PROMO VIP", callback_data="provider:vip")])
-    rows.append([InlineKeyboardButton("❌ Batal", callback_data="provider:cancel")])
+        rows.append([InlineKeyboardButton("👑 PROMO VIP", callback_data="provider:vip")])
+    rows.append([InlineKeyboardButton("❌ BATAL", callback_data="provider:cancel")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -561,34 +561,29 @@ WELCOME_TEXT = (
 
 
 def group_order_keyboard() -> InlineKeyboardMarkup:
-    """Provider buttons in a group open the member's private bot chat."""
-    rows = [[InlineKeyboardButton("🔹 ORDER NORMAL", callback_data="group:normal")]]
-    for key, (label, price) in PROVIDERS.items():
-        if emergency_active() or provider_status(key) != "normal":
-            continue
-        url = f"https://t.me/{BOT_USERNAME}?start=normal_{key}"
-        rows.append([InlineKeyboardButton(f"{label} — {price}/PCS", url=url)])
-    rows.append([InlineKeyboardButton("👑 ORDER PROMO VIP (MIN. 50 PCS)", callback_data="group:vip")])
-    vip_prices = {"im3": "Rp4.000", "3id": "Rp4.000", "smartfren": "Rp4.000", "xl_axis": "Rp4.800"}
-    for key, (label, _price) in PROVIDERS.items():
-        if emergency_active() or provider_status(key) != "normal":
-            continue
-        url = f"https://t.me/{BOT_USERNAME}?start=vip_{key}"
-        rows.append([InlineKeyboardButton(f"👑 {label} — {vip_prices[key]}/PCS", url=url)])
-    return InlineKeyboardMarkup(rows)
-
+    """Keep the group shortcut simple; provider deep-links appear after NORMAL/VIP is chosen."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔹 ORDER NORMAL", callback_data="group:normal")],
+        [InlineKeyboardButton("👑 ORDER PROMO VIP (MIN. 50 PCS)", callback_data="group:vip")],
+    ])
 
 async def group_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Locked group announcement: private-order tutorial, privacy, and admin contact only."""
+    """Group announcement is intentionally limited to private ordering, safety, and admin contact."""
     message = update.effective_message
     if message is None:
         return
+    if message.chat.type == "private":
+        if update.effective_user and update.effective_user.id not in ADMIN_IDS:
+            await clear_member_notification(context, update.effective_user.id)
+        await send_main_menu(update, context)
+        return
     text = (
         "🤖 <b>BIOMETRIK DSE</b>\n\n"
-        "🛒 Untuk melakukan order, buka chat pribadi bot lalu tekan tombol <b>ORDER</b> pada keyboard bawah.\n\n"
+        "🛒 <b>TUTORIAL ORDER</b>\n"
+        f"Buka <a href=\"https://t.me/{BOT_USERNAME}\">chat pribadi BIOMETRIK DSE</a>, lalu tekan tombol <b>ORDER</b> pada keyboard bawah.\n\n"
         "🔒 <b>PRIVASI &amp; KEAMANAN</b>\n"
         "Kirim daftar nomor dan bukti pembayaran hanya melalui chat pribadi bot. "
-        "Jangan pernah membagikan PIN, kata sandi, atau kode OTP kepada siapa pun."
+        "Jangan pernah membagikan PIN, kata sandi, atau kode OTP."
     )
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")]
@@ -597,13 +592,19 @@ async def group_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 async def group_order_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Optional group command that exposes provider deep-links without altering the announcement."""
+    """Separate command for provider deep-links; keep provider choices out of /menu announcement."""
     message = update.effective_message
     if message is None:
         return
+    if message.chat.type == "private":
+        if update.effective_user and update.effective_user.id not in ADMIN_IDS:
+            await clear_member_notification(context, update.effective_user.id)
+        await send_main_menu(update, context)
+        return
     await safe_reply_text(
         message,
-        "🛒 <b>PILIH PROVIDER</b>\nTekan provider untuk membuka chat pribadi bot dan melanjutkan order.",
+        "🛒 <b>PILIH PROVIDER ORDER</b>\n"
+        "Tekan provider untuk membuka chat pribadi BIOMETRIK DSE dan melanjutkan order.",
         parse_mode=ParseMode.HTML,
         reply_markup=group_order_keyboard(),
     )
@@ -628,7 +629,7 @@ async def group_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 def member_main_keyboard(user_id: int) -> ReplyKeyboardMarkup:
-    """Persistent member keyboard at the bottom of the private chat."""
+    """Two persistent controls shown only on the member's bottom Telegram keyboard."""
     return ReplyKeyboardMarkup(
         [[KeyboardButton("🛒 ORDER"), KeyboardButton("👤 PANEL MEMBER")]],
         resize_keyboard=True,
@@ -638,17 +639,17 @@ def member_main_keyboard(user_id: int) -> ReplyKeyboardMarkup:
 
 
 def member_panel_inline_keyboard(user_id: int) -> InlineKeyboardMarkup:
-    """Detailed member services opened from the persistent PANEL MEMBER button."""
+    """Detailed member services; these appear only after PANEL MEMBER is pressed."""
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🛒 MULAI ORDER", callback_data="menu:order")],
         [InlineKeyboardButton("💰 CEK SALDO", callback_data="menu:balance"),
-         InlineKeyboardButton("💳 TOP UP", callback_data="menu:topup")],
+         InlineKeyboardButton("💳 TOP UP SALDO", callback_data="menu:topup")],
         [InlineKeyboardButton("📋 RIWAYAT ORDER", callback_data="menu:history"),
          InlineKeyboardButton("🧾 RIWAYAT TOP UP", callback_data="menu:topup_history")],
         [InlineKeyboardButton("👑 PROMO VIP", callback_data="menu:vip"),
          InlineKeyboardButton("📢 INFO & PROMO", callback_data="menu:promo")],
         [InlineKeyboardButton("👤 PROFIL SAYA", callback_data="menu:profile"),
-         InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")],
+         InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", callback_data="menu:contact")],
     ])
 
 
@@ -713,59 +714,210 @@ async def delete_member_notification(context: ContextTypes.DEFAULT_TYPE) -> None
         conn.execute("DELETE FROM member_notifications WHERE user_id=? AND message_id=?", (user_id, message_id))
 
 
-def make_promo_animation() -> io.BytesIO:
-    """Create a short looping vertical-scroll GIF; the Telegram message is removed after 10 minutes."""
-    width, height, frames = 480, 260, 18
-    canvas_frames = []
+def make_promo_animation(title: str = "INFO PROMO TERBARU", subtitle: str = "BIOMETRIK DSE", detail: str = "Buka INFO & PROMO") -> io.BytesIO:
+    """Create a looping vertical-scroll card; the Telegram message itself is removed after 10 minutes."""
+    width, height, frame_count = 640, 360, 40
     try:
-        font = ImageFont.truetype("DejaVuSans-Bold.ttf", 30)
-        small = ImageFont.truetype("DejaVuSans.ttf", 21)
+        font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+        small_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        big = ImageFont.truetype(font_path, 36)
+        medium = ImageFont.truetype(font_path, 26)
+        small = ImageFont.truetype(small_path, 20)
     except OSError:
-        font, small = ImageFont.load_default(), ImageFont.load_default()
-    for index in range(frames):
-        image = Image.new("RGB", (width, height), (12, 25, 43))
+        big = medium = small = ImageFont.load_default()
+
+    frames = []
+    for index in range(frame_count):
+        image = Image.new("RGB", (width, height), (10, 13, 35))
         draw = ImageDraw.Draw(image)
-        draw.rounded_rectangle((12, 12, width-12, height-12), radius=22, outline=(40, 190, 170), width=3)
-        y = height - (index * 19 % (height + 150))
-        draw.text((width//2, y), "📢 INFO PROMO BARU", font=font, fill=(255, 220, 120), anchor="mm")
-        draw.text((width//2, y+48), "BIOMETRIK DSE", font=small, fill=(245, 248, 252), anchor="mm")
-        draw.text((width//2, y+88), "Buka menu INFO & PROMO", font=small, fill=(100, 230, 210), anchor="mm")
-        canvas_frames.append(image)
+        # Subtle purple-blue gradient and a framed card.
+        for y in range(height):
+            t = y / max(1, height - 1)
+            color = (int(11 + 26*t), int(18 + 9*t), int(50 + 38*t))
+            draw.line((0, y, width, y), fill=color)
+        draw.rounded_rectangle((18, 18, width-18, height-18), radius=30, fill=(19, 22, 55), outline=(95, 91, 230), width=4)
+        draw.rounded_rectangle((34, 34, width-34, height-34), radius=24, outline=(35, 185, 220), width=2)
+        draw.text((width//2, 70), "BIOMETRIK DSE", font=medium, fill=(100, 220, 255), anchor="mm")
+        # Moving text passes vertically through a viewport.
+        travel = height + 185
+        y = height + 100 - ((index * 14) % travel)
+        draw.text((width//2, y), title.upper(), font=big, fill=(255, 215, 115), anchor="mm")
+        draw.text((width//2, y+56), subtitle, font=medium, fill=(248, 250, 255), anchor="mm")
+        draw.text((width//2, y+104), detail, font=small, fill=(120, 235, 225), anchor="mm")
+        draw.rounded_rectangle((190, 292, 450, 326), radius=16, fill=(67, 44, 139))
+        draw.text((320, 309), "INFO RESMI DARI BOT", font=small, fill=(245, 245, 255), anchor="mm")
+        frames.append(image)
     output = io.BytesIO()
-    canvas_frames[0].save(output, format="GIF", save_all=True, append_images=canvas_frames[1:],
-                          duration=110, loop=0, optimize=True)
+    frames[0].save(output, format="GIF", save_all=True, append_images=frames[1:], duration=90, loop=0, optimize=True)
     output.seek(0)
-    output.name = "promo_berjalan.gif"
+    output.name = "pemberitahuan_berjalan.gif"
     return output
 
 
-async def notify_members_new_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Replace each member's active notice and keep it for 10 minutes."""
+async def _delete_member_notice_later(bot, data: dict, delay: int = 600) -> None:
+    """Fallback deletion timer when PTB JobQueue is unavailable."""
+    await asyncio.sleep(delay)
+    user_id = int(data.get("user_id", 0))
+    chat_id = int(data.get("chat_id", user_id))
+    message_id = int(data.get("message_id", 0))
+    try:
+        await bot.delete_message(chat_id=chat_id, message_id=message_id)
+    except Exception:
+        logger.info("Notifikasi member %s tidak dapat dihapus pada akhir durasi.", user_id)
     import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("DELETE FROM member_notifications WHERE user_id=? AND message_id=?", (user_id, message_id))
+
+
+async def send_member_notice(context: ContextTypes.DEFAULT_TYPE, user_id: int, kind: str = "welcome") -> None:
+    """Send one active animated private notice; a new notice always replaces the previous one."""
+    import sqlite3
+    await clear_member_notification(context, user_id)
+    if kind == "promo":
+        title = "PROMO BARU TELAH TERSEDIA"
+        subtitle = "BIOMETRIK DSE"
+        detail = "Lihat detail pada menu INFO & PROMO"
+        caption = (
+            "📢 <b>INFO PROMO BARU BIOMETRIK DSE</b>\n\n"
+            "Detail promo tersedia melalui menu <b>INFO & PROMO</b> pada PANEL MEMBER."
+        )
+    else:
+        title = "SELAMAT DATANG"
+        subtitle = "TEKAN ORDER DI KEYBOARD BAWAH"
+        detail = "Data dan pembayaran hanya melalui chat pribadi"
+        caption = (
+            "✨ <b>SELAMAT DATANG DI BIOMETRIK DSE</b> ✨\n\n"
+            "🛒 Untuk memesan, tekan <b>ORDER</b> pada keyboard bawah.\n"
+            "🔒 Kirim daftar dan bukti pembayaran hanya melalui chat pribadi bot. "
+            "Jangan pernah membagikan PIN, kata sandi, atau OTP."
+        )
+    animation = make_promo_animation(title, subtitle, detail)
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")]
+    ])
+    sent = await context.bot.send_animation(
+        chat_id=int(user_id), animation=animation, caption=caption,
+        parse_mode=ParseMode.HTML, reply_markup=keyboard,
+    )
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "INSERT INTO member_notifications(user_id,chat_id,message_id) VALUES(?,?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET chat_id=excluded.chat_id,message_id=excluded.message_id,created_at=CURRENT_TIMESTAMP",
+            (int(user_id), int(sent.chat_id), int(sent.message_id)),
+        )
+    if context.job_queue:
+        context.job_queue.run_once(
+            delete_member_notification, when=600,
+            data={"user_id": int(user_id), "chat_id": int(sent.chat_id), "message_id": int(sent.message_id)},
+            name=f"delete_member_notice_{user_id}_{sent.message_id}",
+        )
+    else:
+        asyncio.create_task(_delete_member_notice_later(context.bot, {
+            "user_id": int(user_id), "chat_id": int(sent.chat_id), "message_id": int(sent.message_id)
+        }, 600))
+
+
+async def notify_members_new_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Notify registered members of a new promo using the same single-notice slot."""
     recipients = registered_member_ids()
     if not recipients:
         logger.info("Belum ada member terdaftar untuk notifikasi promo pribadi.")
         return
     for user_id in recipients:
-        await clear_member_notification(context, user_id)
         try:
-            animation = make_promo_animation()
-            keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")]])
-            sent = await context.bot.send_animation(
-                chat_id=user_id, animation=animation,
-                caption="📢 <b>INFO PROMO BARU BIOMETRIK DSE</b>\n\nBuka menu <b>INFO & PROMO</b> untuk melihat detail promo.",
-                parse_mode=ParseMode.HTML, reply_markup=keyboard,
-            )
-            with sqlite3.connect(DB_PATH) as conn:
-                conn.execute("INSERT INTO member_notifications(user_id,chat_id,message_id) VALUES(?,?,?) "
-                             "ON CONFLICT(user_id) DO UPDATE SET chat_id=excluded.chat_id,message_id=excluded.message_id,created_at=CURRENT_TIMESTAMP",
-                             (user_id, sent.chat_id, sent.message_id))
-            if context.job_queue:
-                context.job_queue.run_once(delete_member_notification, when=600,
-                    data={"user_id": user_id, "chat_id": sent.chat_id, "message_id": sent.message_id},
-                    name=f"delete_member_promo_{user_id}_{sent.message_id}")
+            await send_member_notice(context, user_id, kind="promo")
         except Exception:
             logger.info("Notifikasi promo tidak terkirim ke member %s (mungkin belum membuka bot).", user_id, exc_info=True)
+
+
+def make_member_welcome_poster() -> io.BytesIO:
+    """Render the member welcome poster in a purple/blue neon style without exposing provider buttons."""
+    width, height = 1080, 1440
+    image = Image.new("RGB", (width, height), (10, 14, 40))
+    draw = ImageDraw.Draw(image)
+    for y in range(height):
+        t = y / max(1, height - 1)
+        color = (int(13 + 22*t), int(17 + 5*t), int(52 + 45*t))
+        draw.line((0, y, width, y), fill=color)
+
+    def font(size: int, bold: bool = False):
+        paths = (
+            ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "DejaVuSans-Bold.ttf"]
+            if bold else
+            ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "DejaVuSans.ttf"]
+        )
+        for path in paths:
+            try:
+                return ImageFont.truetype(path, size)
+            except OSError:
+                pass
+        return ImageFont.load_default()
+
+    f_title = font(66, True)
+    f_sub = font(28, False)
+    f_head = font(34, True)
+    f_body = font(27, False)
+    f_small = font(23, False)
+    f_price = font(31, True)
+
+    # Decorative light rings.
+    for r in (280, 370, 460):
+        draw.ellipse((width-150-r, 70-r, width-150+r, 70+r), outline=(34, 73, 137), width=2)
+    draw.rounded_rectangle((42, 40, width-42, 235), radius=42, fill=(19, 24, 66), outline=(65, 183, 234), width=4)
+    draw.ellipse((80, 80, 190, 190), fill=(32, 56, 115), outline=(98, 221, 255), width=4)
+    draw.text((135, 135), "DSE", font=font(34, True), fill=(245, 250, 255), anchor="mm")
+    draw.text((225, 103), "BIOMETRIK DSE", font=f_title, fill=(246, 250, 255))
+    draw.text((230, 180), "LAYANAN REGISTRASI & ADMINISTRASI", font=f_sub, fill=(120, 219, 255))
+
+    # Welcome block.
+    draw.rounded_rectangle((42, 265, width-42, 425), radius=34, fill=(27, 34, 82), outline=(131, 90, 222), width=3)
+    draw.text((78, 300), "SELAMAT DATANG!", font=f_head, fill=(255, 218, 126))
+    draw.text((78, 354), "Layanan cepat, rapi, aman, dan transparan.", font=f_body, fill=(244, 247, 255))
+
+    # Provider price list.
+    draw.rounded_rectangle((42, 455, width-42, 865), radius=34, fill=(20, 25, 65), outline=(76, 125, 238), width=3)
+    draw.text((78, 490), "DAFTAR HARGA PROVIDER", font=f_head, fill=(153, 211, 255))
+    provider_colors = {
+        "im3": (220, 172, 44), "3id": (172, 92, 220),
+        "smartfren": (224, 82, 101), "xl_axis": (60, 160, 221),
+    }
+    for index, (key, (label, _price)) in enumerate(PROVIDERS.items()):
+        y1 = 550 + index * 72
+        draw.rounded_rectangle((72, y1, width-72, y1+58), radius=18, fill=(34, 42, 91), outline=provider_colors.get(key, (85, 133, 220)), width=2)
+        clean_label = label.replace("🟡", "").replace("🟣", "").replace("🔴", "").replace("🔵", "").strip()
+        draw.text((100, y1+29), clean_label, font=f_body, fill=(249, 250, 255), anchor="lm")
+        status = provider_status(key)
+        if emergency_active() or status != "normal":
+            shown = "SEDANG NONAKTIF"
+            price_fill = (255, 158, 150)
+        else:
+            shown = f"Rp{get_price(key, False):,}".replace(",", ".")
+            price_fill = (255, 220, 133)
+        draw.text((width-105, y1+29), shown, font=f_price if status == "normal" else f_small, fill=price_fill, anchor="rm")
+
+    # VIP promotion card.
+    draw.rounded_rectangle((42, 890, width-42, 1065), radius=34, fill=(68, 48, 33), outline=(243, 188, 85), width=4)
+    draw.text((80, 925), "PROMO VIP MEMBER", font=f_head, fill=(255, 218, 126))
+    draw.text((80, 980), "Minimal 50 PCS dalam satu order.", font=f_body, fill=(255, 250, 238))
+    draw.text((80, 1025), "Harga khusus berlaku untuk seluruh PCS setelah syarat terpenuhi.", font=f_small, fill=(255, 220, 155))
+
+    # Transaction steps.
+    draw.rounded_rectangle((42, 1090, width-42, 1340), radius=34, fill=(19, 25, 64), outline=(105, 94, 221), width=3)
+    draw.text((78, 1120), "ALUR TRANSAKSI", font=f_head, fill=(177, 157, 255))
+    steps_left = ["1. Tekan ORDER di keyboard bawah", "2. Pilih provider yang dibutuhkan", "3. Kirim list nomor + ICCID 4 digit"]
+    steps_right = ["4. Bayar bila diminta sistem", "5. Admin memproses pesanan", "6. Saldo dipotong untuk nomor sukses"]
+    f_step = font(20)
+    for i, text in enumerate(steps_left):
+        draw.text((80, 1180 + i*48), text, font=f_step, fill=(244, 247, 255))
+    for i, text in enumerate(steps_right):
+        draw.text((560, 1180 + i*48), text, font=f_step, fill=(244, 247, 255))
+
+    draw.text((width//2, 1390), "MULAI DENGAN MENEKAN TOMBOL ORDER DI BAWAH", font=f_small, fill=(108, 226, 239), anchor="mm")
+    output = io.BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    output.seek(0)
+    output.name = "menu_utama_biometrik_dse.png"
+    return output
 
 
 async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -775,12 +927,28 @@ async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
     if user.id in ADMIN_IDS:
         await message.reply_text(
-            "⚙️ BIOMETRIK DSE\nPANEL ADMIN\n\nPilih fungsi yang ingin dikelola.",
+            "⚙️ <b>BIOMETRIK DSE — PANEL ADMIN</b>\n\n"
+            "Pilih fungsi pengelolaan pada tombol di bawah pesan ini.\n"
+            "Akses admin dipisahkan dari menu member.",
+            parse_mode=ParseMode.HTML,
             reply_markup=admin_main_keyboard(),
         )
-    else:
+        return
+    caption = (
+        "✨ <b>BIOMETRIK DSE</b> ✨\n"
+        "Pusat layanan registrasi dan administrasi.\n\n"
+        "Gunakan tombol <b>ORDER</b> atau <b>PANEL MEMBER</b> pada keyboard bawah."
+    )
+    try:
+        poster = make_member_welcome_poster()
+        await message.reply_photo(
+            photo=poster, caption=caption, parse_mode=ParseMode.HTML,
+            reply_markup=member_main_keyboard(user.id),
+        )
+    except Exception:
+        logger.exception("Poster menu utama gagal dibuat/dikirim; menggunakan tampilan teks.")
         await message.reply_text(
-            "✨ BIOMETRIK DSE ✨\nSELAMAT DATANG, MEMBER!\n\nPilih layanan yang Anda butuhkan.",
+            caption, parse_mode=ParseMode.HTML,
             reply_markup=member_main_keyboard(user.id),
         )
 
@@ -802,8 +970,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_chat and update.effective_chat.type == "private" and update.effective_user:
         register_member(update.effective_user.id)
         await clear_member_notification(context, update.effective_user.id)
+        if update.effective_user.id not in ADMIN_IDS:
+            try:
+                await send_member_notice(context, update.effective_user.id, kind="welcome")
+            except Exception:
+                logger.exception("Pemberitahuan sambutan tidak dapat dikirim kepada member %s", update.effective_user.id)
 
-    # Deep-link provider dari grup: /start normal_im3 atau /start vip_im3.
+    # Deep-link provider dari tombol ORDERGRUP: /start normal_im3 atau vip_im3.
     if context.args:
         payload = context.args[0].lower()
         if payload.startswith(("normal_", "vip_")):
@@ -822,6 +995,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 context.user_data["awaiting_number_list"] = False
                 label, normal_price = PROVIDERS[key]
                 price = f"Rp{get_price(key, mode == 'vip'):,}".replace(",", ".")
+                await send_main_menu(update, context)
                 text = (
                     f"✅ <b>{label} BERHASIL DIPILIH</b>\n"
                     f"💳 Tarif: <b>{price}/PCS</b>\n\n"
@@ -830,7 +1004,6 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 )
                 await message.reply_text(text, parse_mode=ParseMode.HTML,
                     reply_markup=selected_provider_keyboard(vip=(mode == "vip")))
-                await message.reply_text("Keyboard layanan member tersedia di bagian bawah chat.", reply_markup=member_main_keyboard(update.effective_user.id))
                 return
     await send_main_menu(update, context)
 
@@ -862,9 +1035,12 @@ async def member_reply_keyboard_handler(update: Update, context: ContextTypes.DE
             await message.reply_text("🛒 <b>PILIH PROVIDER UNTUK ORDER</b>", parse_mode=ParseMode.HTML,
                                      reply_markup=provider_keyboard(user.id))
     else:
-        await message.reply_text("👤 <b>PANEL MEMBER</b>\nPilih layanan yang Anda butuhkan.",
-                                 parse_mode=ParseMode.HTML,
-                                 reply_markup=member_panel_inline_keyboard(user.id))
+        await message.reply_text(
+            "👤 <b>PANEL MEMBER BIOMETRIK DSE</b>\n\n"
+            "Kelola saldo, top up, riwayat transaksi, promo, dan profil Anda melalui menu berikut.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=member_panel_inline_keyboard(user.id),
+        )
 
 
 async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -928,20 +1104,46 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         username = f"@{q.from_user.username}" if q.from_user.username else "Tidak ada"
         await q.message.edit_text(f"👤 PROFIL MEMBER\nNama: {q.from_user.full_name}\nUsername: {username}\nTelegram ID: {uid}\nSaldo: Rp{balance:,}".replace(",", "."), reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 MENU UTAMA", callback_data="menu:home")]]))
     elif action == "vip":
-        await q.message.edit_text(VIP_TEXT, parse_mode=ParseMode.HTML, reply_markup=provider_keyboard(uid, vip=True))
+        vip_info = VIP_TEXT.replace(
+            "Pilih provider untuk memulai order VIP.",
+            "Untuk memulai order VIP, tekan tombol ORDER pada keyboard bawah lalu pilih PROMO VIP."
+        )
+        await q.message.edit_text(
+            vip_info, parse_mode=ParseMode.HTML,
+            reply_markup=member_panel_inline_keyboard(uid),
+        )
+    elif action == "contact":
+        await q.message.edit_text(
+            "👨‍💻 <b>HUBUNGI ADMIN BIOMETRIK DSE</b>\n\nTekan tombol di bawah untuk membuka chat admin.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("👨‍💻 BUKA CHAT ADMIN", url="https://t.me/botdsebio")],
+                [InlineKeyboardButton("🔙 PANEL MEMBER", callback_data="menu:home")],
+            ]),
+        )
     elif action == "promo":
-        current_special = html.escape(get_setting("special_promo_text", SPECIAL_PROMO_TEXT))
+        special_raw = get_setting("special_promo_text", SPECIAL_PROMO_TEXT)
+        current_special = html.escape(special_raw if special_raw else "Promo khusus belum diatur.")
+        special_state = "AKTIF" if get_setting("special_promo_enabled", "1") == "1" else "NONAKTIF"
+        vip_public_info = VIP_TEXT.replace(
+            "Pilih provider untuk memulai order VIP.",
+            "Untuk memakai promo VIP, tekan ORDER pada keyboard bawah lalu pilih PROMO VIP."
+        )
         await q.message.edit_text(
             "📢 <b>INFO &amp; PROMO BIOMETRIK DSE</b>\n\n"
-            + VIP_TEXT + "\n\n"
+            + vip_public_info + "\n\n"
             + current_special
-            + "\n\n⏰ Promo dasar: setiap 2 jam pada 08.00–22.00 WIB."
-            + "\n⚡ Promo khusus: 20 menit setelah setiap promo dasar.",
+            + "\n\n⏰ Promo dasar: setiap 2 jam pada 08.00–22.00 WIB (tetap aktif)."
+            + f"\n⚡ Promo khusus: {special_state}, jadwal 20 menit setelah setiap promo dasar.",
             parse_mode=ParseMode.HTML,
             reply_markup=member_panel_inline_keyboard(uid),
         )
     elif action == "home":
-        await q.message.edit_text("✨ MENU UTAMA BIOMETRIK DSE", reply_markup=member_panel_inline_keyboard(uid))
+        await q.message.edit_text(
+            "👤 <b>PANEL MEMBER BIOMETRIK DSE</b>\n\nPilih layanan yang ingin Anda buka.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=member_panel_inline_keyboard(uid),
+        )
 
 
 async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1070,17 +1272,31 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         await q.message.edit_text("🚨 MODE DARURAT " + status_text + "\nOrder yang sudah masuk tetap tersimpan.", reply_markup=admin_main_keyboard())
     elif action == "home":
         await q.message.edit_text("⚙️ PANEL ADMIN", reply_markup=admin_main_keyboard())
-    elif action == "promos":
+    elif action in ("promos", "promo_toggle", "promo_delete"):
+        if action == "promo_toggle":
+            enabled_now = get_setting("special_promo_enabled", "1") == "1"
+            set_setting("special_promo_enabled", "0" if enabled_now else "1")
+        elif action == "promo_delete":
+            set_setting("special_promo_enabled", "0")
+            set_setting("special_promo_text", "")
         current_special = get_setting("special_promo_text", SPECIAL_PROMO_TEXT)
+        special_enabled = get_setting("special_promo_enabled", "1") == "1"
+        toggle_label = "⏸ NONAKTIFKAN PROMO KHUSUS" if special_enabled else "▶️ AKTIFKAN PROMO KHUSUS"
+        state_label = "AKTIF" if special_enabled else "NONAKTIF"
         await q.message.edit_text(
-            "🎁 PENGELOLA PROMO\n\n"
-            "Promo dasar: otomatis setiap 2 jam pada 08.00–22.00 WIB.\n"
-            "Promo khusus: otomatis 20 menit setelah setiap promo dasar.\n"
-            "Kedua jadwal berjalan terpisah dan masing-masing pesan grup dihapus setelah 10 menit.\n\n"
-            f"Teks promo khusus saat ini:\n{html.escape(current_special)[:1200]}",
+            "🎁 <b>PENGELOLA PROMO BIOMETRIK DSE</b>\n\n"
+            "🟢 <b>PROMO DASAR — PERMANEN</b>\n"
+            "Berjalan setiap 2 jam: 08.00, 10.00, 12.00, 14.00, 16.00, 18.00, 20.00, 22.00 WIB.\n"
+            "Promo dasar tidak terpengaruh oleh pengaturan promo khusus.\n\n"
+            f"⚡ <b>PROMO KHUSUS — {state_label}</b>\n"
+            "Jadwal terpisah 20 menit setelah promo dasar.\n"
+            "Setiap pesan promo grup dihapus otomatis setelah 10 menit.\n\n"
+            f"<b>Teks promo khusus:</b>\n{html.escape(current_special)[:1200] if current_special else 'Belum ada teks promo khusus.'}",
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("✏️ EDIT TEKS PROMO KHUSUS", callback_data="admin:promo_edit")],
+                [InlineKeyboardButton(toggle_label, callback_data="admin:promo_toggle")],
+                [InlineKeyboardButton("🗑 HAPUS PROMO KHUSUS", callback_data="admin:promo_delete")],
                 [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
             ]),
         )
@@ -1190,8 +1406,17 @@ async def provider_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         logger.warning("Menu lama tidak dapat dihapus; lanjutkan menampilkan menu baru.")
     selected = context.user_data.setdefault("selected_providers", [])
 
+    if action == "unavailable":
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text="🚨 LAYANAN SEMENTARA TIDAK TERSEDIA.\n\nSemua order baru sedang dihentikan sementara. Silakan coba kembali nanti atau hubungi admin.",
+            reply_markup=member_main_keyboard(query.from_user.id),
+        )
+        return
+
     if action == "vip":
         context.user_data["vip_requested"] = True
+        context.user_data["selected_providers"] = []
         vip_kb = provider_keyboard(query.from_user.id, vip=True)
         if VIP_POSTER_PATH.is_file():
             with VIP_POSTER_PATH.open("rb") as poster:
@@ -1472,6 +1697,7 @@ async def receive_special_promo_text(update: Update, context: ContextTypes.DEFAU
         await message.reply_text("Teks promo tidak boleh kosong dan maksimal 900 karakter. Kirim ulang teks promo khusus.")
         return True
     set_setting("special_promo_text", raw)
+    set_setting("special_promo_enabled", "1")
     context.user_data.pop("awaiting_special_promo_text", None)
     await notify_members_new_promo(context)
     await message.reply_text(
@@ -1744,6 +1970,7 @@ async def list_review_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     if q.message.chat.type != "private" or q.from_user.id != q.message.chat_id:
         await q.answer("Gunakan chat pribadi.", show_alert=True); return
     await q.answer()
+    await clear_member_notification(context, q.from_user.id)
     action = q.data.split(":",1)[1]
     if action == "edit":
         context.user_data["awaiting_number_list"] = True
@@ -2504,6 +2731,8 @@ async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_user and update.effective_chat and update.effective_chat.type == "private" and update.effective_user.id not in ADMIN_IDS:
+        await clear_member_notification(context, update.effective_user.id)
     collecting_mid = context.user_data.get("stage8_collect_member")
     for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "awaiting_special_promo_text", "reject_order_member", "reject_prompt_message_id"):
         context.user_data.pop(key, None)
@@ -2602,7 +2831,13 @@ async def post_special_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Separate special promotion, scheduled 20 minutes after each base promotion."""
     if not PROMO_GROUP_ID:
         return
-    special_text = get_setting("special_promo_text", SPECIAL_PROMO_TEXT)
+    if get_setting("special_promo_enabled", "1") != "1":
+        logger.info("Promo khusus dinonaktifkan; jadwal promo dasar tetap berjalan.")
+        return
+    special_text = get_setting("special_promo_text", SPECIAL_PROMO_TEXT).strip()
+    if not special_text:
+        logger.info("Teks promo khusus dihapus; jadwal promo dasar tetap berjalan.")
+        return
     caption = html.escape(special_text) + "\n\nDetail promo tersedia melalui menu INFO &amp; PROMO di chat pribadi bot."
     try:
         if VIP_POSTER_PATH.is_file():
