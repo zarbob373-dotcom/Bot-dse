@@ -889,12 +889,13 @@ async def notify_members_new_promo(
     if not PROMO_GROUP_ID:
         logger.warning("Notifikasi animasi grup tidak dikirim: PROMO_GROUP_ID belum diatur.")
         return
+    bot = getattr(context, "bot", context)
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
         previous = conn.execute("SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1").fetchone()
     if previous:
         try:
-            await context.bot.delete_message(chat_id=int(previous[0]), message_id=int(previous[1]))
+            await bot.delete_message(chat_id=int(previous[0]), message_id=int(previous[1]))
         except Exception:
             logger.info("Notifikasi animasi grup sebelumnya sudah tidak tersedia.")
     animation = make_promo_animation(title, "BIOMETRIK DSE", "Lihat menu INFO & PROMO")
@@ -907,7 +908,7 @@ async def notify_members_new_promo(
     keyboard = InlineKeyboardMarkup([[
         InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")
     ]])
-    sent = await context.bot.send_animation(
+    sent = await bot.send_animation(
         chat_id=int(PROMO_GROUP_ID), animation=animation, caption=caption,
         parse_mode=ParseMode.HTML, reply_markup=keyboard,
     )
@@ -3044,6 +3045,11 @@ async def post_init(app: Application) -> None:
                 name=f"promo_special_group_{hour:02d}20",
             )
         logger.info("Promo dasar aktif 08.00–22.00 WIB tiap 2 jam; promo khusus terpisah pada :20. Pesan promo terjadwal dihapus setelah 10 menit; GIF notifikasi grup tetap sampai diganti.")
+        # Pasang GIF segera saat proses bot mulai, tidak perlu menunggu jadwal promo pertama.
+        try:
+            await notify_members_new_promo(app.bot, "NOTIFIKASI BOT AKTIF")
+        except Exception:
+            logger.exception("Gagal mengirim GIF awal ke grup; periksa PROMO_GROUP_ID dan izin kirim animasi.")
     elif not PROMO_GROUP_ID:
         logger.warning("ID grup promo belum diatur. Atur PROMO_GROUP_ID atau ID_GROUP_PROMO.")
     else:
