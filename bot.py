@@ -625,30 +625,35 @@ async def upsert_group_announcement(message, context: ContextTypes.DEFAULT_TYPE)
     previous_id = get_setting(key, "")
     if previous_id:
         try:
-            await context.bot.edit_message_text(
+            await context.bot.delete_message(chat_id=chat_id, message_id=int(previous_id))
+        except Exception:
+            logger.info("Pengumuman grup lama %s tidak dapat dihapus; melanjutkan pembaruan.", previous_id)
+
+    reply_to = getattr(message, "message_id", None)
+    try:
+        if not POSTER_PATH.is_file():
+            raise FileNotFoundError(f"Poster menu tidak ditemukan: {POSTER_PATH.name}")
+        with POSTER_PATH.open("rb") as poster:
+            sent = await context.bot.send_photo(
                 chat_id=chat_id,
-                message_id=int(previous_id),
-                text=text,
+                photo=poster,
+                caption=text,
                 parse_mode=ParseMode.HTML,
                 reply_markup=keyboard,
-                disable_web_page_preview=True,
+                reply_to_message_id=reply_to,
+                allow_sending_without_reply=True,
             )
-            return
-        except Exception as exc:
-            # Telegram raises this when the content is already identical.
-            if "message is not modified" in str(exc).lower():
-                return
-            logger.info("Pengumuman grup lama %s tidak dapat diedit; membuat pesan pengganti.", previous_id)
-
-    sent = await context.bot.send_message(
-        chat_id=chat_id,
-        text=text,
-        parse_mode=ParseMode.HTML,
-        reply_markup=keyboard,
-        disable_web_page_preview=True,
-        reply_to_message_id=getattr(message, "message_id", None),
-        allow_sending_without_reply=True,
-    )
+    except Exception:
+        logger.warning("Poster menu grup tidak tersedia; memakai panel teks.", exc_info=True)
+        sent = await context.bot.send_message(
+            chat_id=chat_id,
+            text=text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=keyboard,
+            disable_web_page_preview=True,
+            reply_to_message_id=reply_to,
+            allow_sending_without_reply=True,
+        )
     set_setting(key, str(sent.message_id))
 
 
