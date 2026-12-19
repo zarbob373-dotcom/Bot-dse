@@ -567,7 +567,7 @@ VIP_TEXT = (
 
 
 def group_order_keyboard() -> InlineKeyboardMarkup:
-    """Each group provider button opens the private bot with provider and order mode preselected."""
+    """Full-width provider buttons keep mode and price readable on narrow phone screens."""
     rows = []
     for key, (label, _normal_price) in PROVIDERS.items():
         if emergency_active() or provider_status(key) != "normal":
@@ -576,10 +576,8 @@ def group_order_keyboard() -> InlineKeyboardMarkup:
         vip_price = f"Rp{get_price(key, True):,}".replace(",", ".")
         normal_url = f"https://t.me/{BOT_USERNAME}?start=normal_{key}"
         vip_url = f"https://t.me/{BOT_USERNAME}?start=vip_{key}"
-        rows.append([
-            InlineKeyboardButton(f"{label} · NORMAL {normal_price}", url=normal_url),
-            InlineKeyboardButton(f"{label} · VIP {vip_price}", url=vip_url),
-        ])
+        rows.append([InlineKeyboardButton(f"{label} | NORMAL | {normal_price}", url=normal_url)])
+        rows.append([InlineKeyboardButton(f"{label} | VIP | {vip_price}", url=vip_url)])
     if not rows:
         rows.append([InlineKeyboardButton("🚨 SEMUA PROVIDER SEMENTARA TIDAK TERSEDIA", callback_data="provider:unavailable")])
     return InlineKeyboardMarkup(rows)
