@@ -681,8 +681,16 @@ async def group_order_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     await query.answer()
     await safe_reply_text(
         query.message,
-        "🛒 <b>PILIH PROVIDER ORDER</b>\\n"
-        "Pilih provider dan mode NORMAL/VIP. Chat pribadi bot akan terbuka dengan pilihan tersebut.",
+        "🛒 <b>PILIH PROVIDER ORDER</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "Silakan pilih <b>PROVIDER</b> dan <b>MODE NORMAL / VIP</b> melalui tombol di bawah.\n\n"
+        "📲 Chat pribadi bot akan terbuka otomatis sesuai pilihan kamu.\n\n"
+        "🔐 <b>PRIVASI &amp; KEAMANAN</b>\n"
+        "• Jangan kirim nomor telepon atau LIST di grup.\n"
+        "• Kirim seluruh data pesanan melalui chat pribadi bot.\n"
+        "• Jangan bagikan PIN, password, atau kode OTP.\n\n"
+        "💬 <b>BUTUH BANTUAN?</b>\n"
+        "Hubungi admin melalui tombol <b>BANTUAN ADMIN</b>.",
         parse_mode=ParseMode.HTML,
         reply_markup=group_order_keyboard(),
     )
@@ -701,7 +709,15 @@ async def group_order_command(update: Update, context: ContextTypes.DEFAULT_TYPE
     await safe_reply_text(
         message,
         "🛒 <b>PILIH PROVIDER ORDER</b>\n"
-        "Tekan tombol provider dan mode NORMAL/VIP yang diinginkan. Telegram akan membuka chat pribadi BIOMETRIK DSE dengan pilihan provider tersebut sudah dibawa.",
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "Silakan pilih <b>PROVIDER</b> dan <b>MODE NORMAL / VIP</b> melalui tombol di bawah.\n\n"
+        "📲 Chat pribadi bot akan terbuka otomatis sesuai pilihan kamu.\n\n"
+        "🔐 <b>PRIVASI &amp; KEAMANAN</b>\n"
+        "• Jangan kirim nomor telepon atau LIST di grup.\n"
+        "• Kirim seluruh data pesanan melalui chat pribadi bot.\n"
+        "• Jangan bagikan PIN, password, atau kode OTP.\n\n"
+        "💬 <b>BUTUH BANTUAN?</b>\n"
+        "Hubungi admin melalui tombol <b>BANTUAN ADMIN</b>.",
         parse_mode=ParseMode.HTML,
         reply_markup=group_order_keyboard(),
     )
