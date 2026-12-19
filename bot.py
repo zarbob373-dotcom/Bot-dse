@@ -588,20 +588,38 @@ async def upsert_group_announcement(message, context: ContextTypes.DEFAULT_TYPE)
     """Keep one reusable group announcement per chat instead of stacking replies."""
     chat_id = int(message.chat_id)
     key = f"group_announcement_message:{chat_id}"
-    private_url = f"https://t.me/{BOT_USERNAME}?start=menu"
+    def private_panel_url(action: str) -> str:
+        return f"https://t.me/{BOT_USERNAME}?start=panel_{action}"
+
     text = (
-        "🤖 <b>BIOMETRIK DSE</b>\n\n"
-        "🛒 <b>TUTORIAL ORDER</b>\n"
-        "Tekan tombol <b>ORDER</b> di bawah untuk memilih provider dan mode NORMAL/VIP. "
-        "Bot akan membuka chat pribadi dengan pilihan provider yang sudah dibawa.\n\n"
-        "🔒 <b>PRIVASI &amp; KEAMANAN</b>\n"
-        "Kirim daftar nomor dan bukti pembayaran hanya melalui chat pribadi bot. "
-        "Jangan pernah membagikan PIN, kata sandi, atau kode OTP."
+        "🤖 <b>BIOMETRIK DSE</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "👑 <b>PANEL LAYANAN MEMBER</b>\n\n"
+        "Pilih layanan melalui tombol di bawah pesan ini.\n\n"
+        "🛒 <b>ORDER:</b> pilih provider dan mode NORMAL/VIP melalui grup, "
+        "lalu lanjutkan pengiriman LIST di chat pribadi bot.\n\n"
+        "🔐 <b>PRIVASI &amp; KEAMANAN</b>\n"
+        "Dilarang mengirim nomor telepon atau LIST di grup. "
+        "Jangan pernah membagikan PIN, kata sandi, atau kode OTP.\n"
+        "━━━━━━━━━━━━━━━━━━"
     )
     keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton("🛒 ORDER", callback_data="group:order")],
-        [InlineKeyboardButton("💬 BUKA CHAT PRIBADI", url=private_url)],
-        [InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")],
+        [
+            InlineKeyboardButton("🛒 ORDER", callback_data="group:order"),
+            InlineKeyboardButton("🎁 PROMO", url=private_panel_url("promo")),
+        ],
+        [
+            InlineKeyboardButton("💰 SALDO", url=private_panel_url("balance")),
+            InlineKeyboardButton("💳 TOP UP", url=private_panel_url("topup")),
+        ],
+        [
+            InlineKeyboardButton("📋 RIWAYAT ORDER", url=private_panel_url("history")),
+            InlineKeyboardButton("🧾 RIWAYAT TOP UP", url=private_panel_url("topup_history")),
+        ],
+        [
+            InlineKeyboardButton("👤 PROFIL", url=private_panel_url("profile")),
+            InlineKeyboardButton("💬 BANTUAN ADMIN", url=private_panel_url("contact")),
+        ],
     ])
 
     previous_id = get_setting(key, "")
@@ -1134,25 +1152,13 @@ async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         )
         return
     caption = (
-        "👑 <b>BIOMETRIK DSE</b> 👑\n"
-        "✨ <b>PANEL MEMBER</b> ✨\n\n"
-        "Selamat datang! Silakan pilih layanan melalui panel di bawah.\n\n"
-        "🔐 Jaga kerahasiaan PIN, kata sandi, dan kode OTP."
+        "🤖 <b>BIOMETRIK DSE</b>\n\n"
+        "Panel layanan utama tersedia di grup resmi BIOMETRIK DSE.\n"
+        "Silakan gunakan tombol <b>ORDER</b> di grup untuk memilih provider.\n\n"
+        "Setelah memilih provider, kirim LIST dan lanjutkan transaksi melalui chat pribadi bot ini.\n\n"
+        "🔐 Jangan pernah membagikan PIN, kata sandi, atau kode OTP."
     )
-    try:
-        if not POSTER_PATH.is_file():
-            raise FileNotFoundError(f"Poster menu tidak ditemukan: {POSTER_PATH.name}")
-        with POSTER_PATH.open("rb") as poster:
-            await message.reply_photo(
-                photo=poster, caption=caption, parse_mode=ParseMode.HTML,
-                reply_markup=member_panel_inline_keyboard(user.id),
-            )
-    except Exception:
-        logger.warning("Poster resmi %s tidak tersedia; menu teks tetap ditampilkan.", POSTER_PATH.name, exc_info=True)
-        await message.reply_text(
-            caption, parse_mode=ParseMode.HTML,
-            reply_markup=member_panel_inline_keyboard(user.id),
-        )
+    await message.reply_text(caption, parse_mode=ParseMode.HTML)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1169,9 +1175,75 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await clear_member_tutorial_notification(context, update.effective_user.id)
         await clear_member_notification(context, update.effective_user.id)
 
-    # Deep-link provider dari tombol ORDERGRUP: /start normal_im3 atau vip_im3.
+    # Deep-link dari tombol panel grup: data member hanya ditampilkan di chat pribadi.
     if context.args:
         payload = context.args[0].lower()
+        if payload.startswith("panel_"):
+            action = payload.split("_", 1)[1]
+            uid = update.effective_user.id
+            if action == "balance":
+                await message.reply_text(
+                    f"💰 <b>SALDO MEMBER</b>\\nSaldo Anda: <b>Rp{get_balance(uid):,}</b>".replace(",", "."),
+                    parse_mode=ParseMode.HTML,
+                )
+            elif action == "topup":
+                context.user_data["awaiting_standalone_topup_amount"] = True
+                await message.reply_text(
+                    "💳 <b>TOP UP SALDO</b>\\nKirim nominal top up dalam angka rupiah (contoh: 50000).",
+                    parse_mode=ParseMode.HTML, reply_markup=cancel_keyboard(),
+                )
+            elif action == "history":
+                import sqlite3
+                with sqlite3.connect(DB_PATH) as conn:
+                    rows = conn.execute(
+                        "SELECT created_at,total_charge,success_count,failed_count,remaining_due FROM stage8_recap WHERE member_id=? ORDER BY id DESC LIMIT 10",
+                        (uid,),
+                    ).fetchall()
+                lines = ["📋 <b>RIWAYAT ORDER TERBARU</b>"]
+                if rows:
+                    for created, total, ok, bad, due in rows:
+                        lines.append(f"• {created} | {ok} sukses, {bad} gagal | Total Rp{int(total):,} | Sisa Rp{int(due):,}".replace(",", "."))
+                else:
+                    lines.append("Belum ada riwayat order.")
+                await message.reply_text("\\n".join(lines), parse_mode=ParseMode.HTML)
+            elif action == "topup_history":
+                import sqlite3
+                with sqlite3.connect(DB_PATH) as conn:
+                    rows = conn.execute(
+                        "SELECT created_at,amount,ref FROM finance_income WHERE member_id=? AND category='TOP UP MEMBER' ORDER BY id DESC LIMIT 10",
+                        (uid,),
+                    ).fetchall()
+                lines = ["🧾 <b>RIWAYAT TOP UP TERBARU</b>"]
+                lines += [f"• {created} | Rp{int(amount):,} | {ref[-18:]}".replace(",", ".") for created, amount, ref in rows] if rows else ["Belum ada riwayat top up."]
+                await message.reply_text("\\n".join(lines), parse_mode=ParseMode.HTML)
+            elif action == "profile":
+                balance = get_balance(uid)
+                username = f"@{update.effective_user.username}" if update.effective_user.username else "Tidak ada"
+                await message.reply_text(
+                    f"👤 <b>PROFIL MEMBER</b>\\nNama: {html.escape(update.effective_user.full_name)}\\nUsername: {html.escape(username)}\\nSaldo: <b>Rp{balance:,}</b>".replace(",", "."),
+                    parse_mode=ParseMode.HTML,
+                )
+            elif action == "contact":
+                await message.reply_text(
+                    "💬 <b>BANTUAN ADMIN</b>\\nTekan tombol di bawah untuk menghubungi admin.",
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")]]),
+                )
+            elif action == "promo":
+                special_raw = get_setting("special_promo_text", SPECIAL_PROMO_TEXT)
+                current_special = html.escape(special_raw if special_raw else "Promo khusus belum diatur.")
+                special_state = "AKTIF" if get_setting("special_promo_enabled", "1") == "1" else "NONAKTIF"
+                await message.reply_text(
+                    "🎁 <b>INFO &amp; PROMO BIOMETRIK DSE</b>\\n\\n"
+                    + current_special
+                    + f"\\n\\n⏰ Promo dasar: setiap 2 jam pada 08.00–22.00 WIB.\\n⚡ Promo khusus: {special_state}, 20 menit setelah promo dasar.",
+                    parse_mode=ParseMode.HTML,
+                )
+            else:
+                await send_main_menu(update, context)
+            return
+
+        # Deep-link provider dari tombol ORDERGRUP: /start normal_im3 atau vip_im3.
         if payload.startswith(("normal_", "vip_")):
             mode, key = payload.split("_", 1)
             if key in PROVIDERS:
