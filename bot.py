@@ -1265,12 +1265,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 provider_label = PROVIDERS[key][0]
                 order_mode = "VIP" if mode == "vip" else "NORMAL"
                 await message.reply_text(
-                    "✅ <b>PROVIDER BERHASIL DIPILIH</b>\\n"
-                    f"Provider: <b>{html.escape(provider_label)}</b>\\n"
-                    f"Mode: <b>{order_mode}</b>\\n\\n"
-                    "📥 <b>SILAKAN MASUKKAN LIST</b>\\n"
-                    "Kirim daftar sesuai format berikut, satu nomor per baris:\\n\\n"
-                    "<pre>6285712345678 1234\\n6289512345678 5678\\n081234567890 9012</pre>"
+                    "✅ <b>PROVIDER BERHASIL DIPILIH</b>\n"
+                    f"Provider: <b>{html.escape(provider_label)}</b>\n"
+                    f"Mode: <b>{order_mode}</b>\n\n"
+                    "📥 <b>SILAKAN MASUKKAN LIST</b>\n"
+                    "Kirim daftar sesuai format berikut, satu nomor per baris:\n\n"
+                    "<pre>6285712345678 1234\n6289512345678 5678\n081234567890 9012</pre>"
                     "Gunakan nomor HP dan 4 digit ICCID. Minimal 3 nomor. "
                     "Pastikan tidak ada nomor duplikat.",
                     parse_mode=ParseMode.HTML,
