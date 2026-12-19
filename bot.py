@@ -1,11 +1,7 @@
-"""BIOMETRIK DSE V4.3 - admin result-list intake and automatic recap workflow.
+"""BIOMETRIK DSE - Tahap 4: menu provider dan validasi awal daftar nomor.
 
-Aturan hasil: ICCID diterima/masuk = BELUM AKTIF; penolakan = alasan asli IOH;
-respons tidak jelas/tidak terverifikasi = UNKNOWN. Tidak melakukan biometrik atau registrasi.
-Admin dapat mengirim satu list hasil per order; BOT memvalidasi format, menyusun rekap dan pembayaran. Input admin dicatat terpisah dari respons API asli IOH.
+Pemeriksaan prefix hanya indikasi awal, bukan verifikasi operator resmi.
 """
-
-BOT_VERSION = "4.3"
 
 import asyncio
 import io
@@ -14,19 +10,17 @@ import os
 import re
 import json
 import uuid
-import shutil
-import sqlite3
 from pathlib import Path
 from datetime import time as dt_time
 from zoneinfo import ZoneInfo
 
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 try:
     import pytesseract
 except ImportError:
     pytesseract = None
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction, ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
@@ -40,15 +34,7 @@ BOT_USERNAME = os.getenv("BOT_USERNAME", "BioRegDSEBot").strip().lstrip("@")
 DANA_NUMBER = "089673476666"
 ADMIN_IDS = {int(x.strip()) for x in (os.getenv("ADMIN_IDS") or os.getenv("ID_ADMIN") or "").split(",") if x.strip().isdigit()}
 
-# Deliberately fail-closed: no unofficial URL or guessed API contract is accepted.
-IOH_API_ENABLED = (os.getenv("IOH_API_ENABLED", "0").strip() == "1")
-IOH_API_BASE_URL = (os.getenv("IOH_API_BASE_URL") or "").strip()
-IOH_API_TOKEN = (os.getenv("IOH_API_TOKEN") or "").strip()
-
-# Railway: set DATA_DIR to the mounted persistent-volume path (for example /data).
-DATA_DIR = Path(os.getenv("DATA_DIR", str(BASE_DIR))).expanduser()
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-DB_PATH = DATA_DIR / "biometrik_dse.sqlite3"
+DB_PATH = BASE_DIR / "biometrik_dse.sqlite3"
 PENDING_STAGE6 = {}
 PENDING_STAGE8_ORDERS = {}  # payment proof awaiting admin decision; keyed by member Telegram ID
 PENDING_STAGE8_COLLECTING = set()
@@ -63,16 +49,6 @@ def init_db() -> None:
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute("""CREATE TABLE IF NOT EXISTS member_balances (
             user_id INTEGER PRIMARY KEY, balance INTEGER NOT NULL DEFAULT 0)""")
-        conn.execute("""CREATE TABLE IF NOT EXISTS member_registry (
-            user_id INTEGER PRIMARY KEY, username TEXT NOT NULL DEFAULT '',
-            full_name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'ACTIVE',
-            is_vip INTEGER NOT NULL DEFAULT 0,
-            first_seen TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            last_seen TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
-        conn.execute("""CREATE TABLE IF NOT EXISTS member_phone_numbers (
-            member_id INTEGER NOT NULL, phone TEXT NOT NULL,
-            first_seen TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY(member_id,phone))""")
         conn.execute("""CREATE TABLE IF NOT EXISTS stage8_recap (
             id INTEGER PRIMARY KEY AUTOINCREMENT, member_id INTEGER NOT NULL,
             member_name TEXT, total_charge INTEGER NOT NULL, wallet_used INTEGER NOT NULL,
@@ -90,6 +66,11 @@ def init_db() -> None:
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS dse_settings (
             key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS member_registry (
+            user_id INTEGER PRIMARY KEY, first_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS member_notifications (
+            user_id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS pending_workflows (
             kind TEXT NOT NULL, user_id INTEGER NOT NULL, payload TEXT NOT NULL,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -111,11 +92,6 @@ def init_db() -> None:
             id INTEGER PRIMARY KEY AUTOINCREMENT, order_ref TEXT NOT NULL,
             member_id INTEGER NOT NULL, actor_id INTEGER, action TEXT NOT NULL,
             detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
-        conn.execute("""CREATE TABLE IF NOT EXISTS notification_outbox (
-            ref TEXT PRIMARY KEY, chat_id INTEGER NOT NULL, message_text TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'PENDING', attempts INTEGER NOT NULL DEFAULT 0,
-            last_error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            sent_at TEXT)""")
         recap_columns = {row[1] for row in conn.execute("PRAGMA table_info(stage8_recap)").fetchall()}
         if "order_ref" not in recap_columns:
             conn.execute("ALTER TABLE stage8_recap ADD COLUMN order_ref TEXT")
@@ -136,172 +112,7 @@ def init_db() -> None:
             conn.execute('INSERT OR IGNORE INTO provider_prices(provider_key,mode,price) VALUES(?,?,?)',(key,'vip',price))
         for key in normal:
             conn.execute("INSERT OR IGNORE INTO provider_status(provider_key,status) VALUES(?,'normal')",(key,))
-        # Operasional tambahan: status layanan, komplain, audit admin, backup, dan ICCID evidence.
-        conn.execute("""CREATE TABLE IF NOT EXISTS service_status (
-            id INTEGER PRIMARY KEY CHECK(id=1), status TEXT NOT NULL DEFAULT 'NORMAL',
-            note TEXT NOT NULL DEFAULT '', updated_by INTEGER, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
-        conn.execute("INSERT OR IGNORE INTO service_status(id,status,note) VALUES(1,'NORMAL','')")
-        conn.execute("""CREATE TABLE IF NOT EXISTS member_complaints (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, member_id INTEGER NOT NULL, order_ref TEXT NOT NULL DEFAULT '',
-            message TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'BARU', admin_reply TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
-        conn.execute("""CREATE TABLE IF NOT EXISTS admin_audit_log (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, admin_id INTEGER NOT NULL, action TEXT NOT NULL,
-            detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
-        conn.execute("""CREATE TABLE IF NOT EXISTS backup_log (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, status TEXT NOT NULL,
-            detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
-        conn.execute("""CREATE TABLE IF NOT EXISTS ioh_iccid_checks (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, order_ref TEXT NOT NULL, phone_masked TEXT NOT NULL,
-            iccid_last4 TEXT NOT NULL, attempt INTEGER NOT NULL CHECK(attempt IN (1,2)),
-            status TEXT NOT NULL CHECK(status IN ('BELUM AKTIF','DITOLAK','UNKNOWN')),
-            raw_response TEXT NOT NULL, checked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE(order_ref,phone_masked,attempt))""")
-        # Hasil yang dikirim admin disimpan terpisah; tidak pernah disamarkan sebagai respons API IOH.
-        conn.execute("""CREATE TABLE IF NOT EXISTS admin_result_submissions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, order_ref TEXT NOT NULL UNIQUE,
-            member_id INTEGER NOT NULL, admin_id INTEGER NOT NULL,
-            raw_list TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
 
-
-
-def register_member(user) -> None:
-    """Register/update a Telegram member without changing VIP/block status."""
-    if not user:
-        return
-    full_name = " ".join(x for x in [user.first_name, user.last_name] if x).strip()
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("""INSERT INTO member_registry(user_id,username,full_name)
-            VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET
-            username=excluded.username, full_name=excluded.full_name,
-            last_seen=CURRENT_TIMESTAMP""",
-            (int(user.id), user.username or "", full_name))
-
-
-def member_export_rows(filter_name: str) -> list[str]:
-    clauses = {
-        "all": "1=1", "active": "m.status='ACTIVE'",
-        "vip": "m.is_vip=1 AND m.status='ACTIVE'", "blocked": "m.status='BLOCKED'",
-    }
-    where = clauses.get(filter_name, clauses["all"])
-    with sqlite3.connect(DB_PATH) as conn:
-        rows = conn.execute(
-            f"SELECT DISTINCT p.phone FROM member_phone_numbers p "
-            f"JOIN member_registry m ON m.user_id=p.member_id WHERE {where} ORDER BY p.phone"
-        ).fetchall()
-    return [str(row[0]) for row in rows]
-
-
-def audit_admin(admin_id: int, action: str, detail: str = "") -> None:
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("INSERT INTO admin_audit_log(admin_id,action,detail) VALUES(?,?,?)",
-                     (int(admin_id), action, detail[:1000]))
-
-
-async def show_member_export_menu(message) -> None:
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("📋 SEMUA NOMOR MEMBER", callback_data="adminexport:all")],
-        [InlineKeyboardButton("🟢 MEMBER AKTIF", callback_data="adminexport:active")],
-        [InlineKeyboardButton("👑 MEMBER VIP", callback_data="adminexport:vip")],
-        [InlineKeyboardButton("⛔ MEMBER DIBLOKIR", callback_data="adminexport:blocked")],
-        [InlineKeyboardButton("❌ BATAL", callback_data="admin:home")],
-    ])
-    await message.reply_text("📤 SALIN LIST MEMBER\nPilih kategori ekspor. File hanya berisi nomor HP yang pernah dikirim melalui order, satu nomor per baris.", reply_markup=kb)
-
-
-async def admin_member_export_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    q = update.callback_query
-    if not q:
-        return
-    if q.from_user.id not in ADMIN_IDS or not q.message or q.message.chat.type != "private":
-        await q.answer("Akses khusus admin.", show_alert=True)
-        return
-    await q.answer()
-    category = q.data.split(":", 1)[1]
-    if category not in {"all", "active", "vip", "blocked"}:
-        return
-    rows = member_export_rows(category)
-    audit_admin(q.from_user.id, "EXPORT_MEMBER_LIST", f"filter={category}; count={len(rows)}")
-    if not rows:
-        await q.message.reply_text("Belum ada data pada kategori tersebut.")
-        return
-    # File content contains only phone numbers, no title, caption, emoji, or explanatory text.
-    payload = ("\n".join(rows) + "\n").encode("utf-8")
-    filename = f"member_{category}.txt"
-    await q.message.reply_document(document=io.BytesIO(payload), filename=filename)
-
-
-def set_service_status(status: str, note: str, admin_id: int) -> None:
-    if status not in {"NORMAL", "SIBUK", "PEMELIHARAAN"}:
-        raise ValueError("Status layanan tidak valid")
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("UPDATE service_status SET status=?,note=?,updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=1", (status,note,admin_id))
-        conn.execute("INSERT INTO admin_audit_log(admin_id,action,detail) VALUES(?,?,?)", (admin_id,"SERVICE_STATUS",f"{status}: {note}"))
-
-def get_service_status() -> tuple[str,str,str]:
-    with sqlite3.connect(DB_PATH) as conn:
-        row=conn.execute("SELECT status,note,updated_at FROM service_status WHERE id=1").fetchone()
-    return row or ("UNKNOWN","Status belum tersedia","")
-
-def create_database_backup() -> Path:
-    """Consistent SQLite backup; store on persistent DATA_DIR/backups."""
-    backup_dir=DATA_DIR / "backups"
-    backup_dir.mkdir(parents=True,exist_ok=True)
-    target=backup_dir / f"biometrik_dse_{__import__('datetime').datetime.now().strftime('%Y%m%d_%H%M%S')}.sqlite3"
-    src=sqlite3.connect(DB_PATH)
-    dst=sqlite3.connect(target)
-    try:
-        src.backup(dst)
-        dst.execute("PRAGMA integrity_check")
-        result=dst.execute("PRAGMA integrity_check").fetchone()[0]
-        if result != "ok":
-            raise RuntimeError(f"Backup integrity_check: {result}")
-    finally:
-        dst.close(); src.close()
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("INSERT INTO backup_log(path,status,detail) VALUES(?,?,?)", (str(target),"SUCCESS","SQLite backup + integrity_check ok"))
-    return target
-
-async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    status,note,updated=get_service_status()
-    await update.effective_message.reply_text(f"🚦 STATUS LAYANAN BIOMETRIK DSE\nStatus: {status}\nInfo: {note or '-'}\nPembaruan: {updated or '-'}\n\nPemeriksaan otomatis IOH: BELUM TERHUBUNG (akses resmi belum dikonfigurasi).")
-
-async def complaint_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    msg=" ".join(context.args).strip()
-    if not msg:
-        await update.effective_message.reply_text("Kirim komplain dengan format: /komplain [pesan komplain]\nContoh: /komplain Mohon cek order DSE-123")
-        return
-    uid=update.effective_user.id
-    with sqlite3.connect(DB_PATH) as conn:
-        cur=conn.execute("INSERT INTO member_complaints(member_id,message) VALUES(?,?)",(uid,msg))
-        complaint_id=cur.lastrowid
-    await update.effective_message.reply_text(f"✅ Komplain #{complaint_id} tercatat dengan status BARU. Admin akan meninjau.")
-    for admin in ADMIN_IDS:
-        try:
-            await context.bot.send_message(admin,f"📨 KOMPLAIN BARU #{complaint_id}\nMember: {uid}\nPesan: {msg}")
-        except Exception:
-            logger.exception("Gagal mengirim notifikasi komplain ke admin %s",admin)
-
-async def backup_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_user.id not in ADMIN_IDS:
-        await update.effective_message.reply_text("Akses khusus admin."); return
-    try:
-        target=create_database_backup()
-        with sqlite3.connect(DB_PATH) as conn:
-            conn.execute("INSERT INTO admin_audit_log(admin_id,action,detail) VALUES(?,?,?)",(update.effective_user.id,"MANUAL_BACKUP",str(target)))
-        await update.effective_message.reply_text(f"✅ Backup database berhasil.\nFile: {target.name}\nLokasi: DATA_DIR/backups")
-    except Exception as exc:
-        logger.exception("Backup database gagal")
-        await update.effective_message.reply_text(f"❌ Backup gagal: {exc}")
-
-async def setstatus_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_user.id not in ADMIN_IDS:
-        await update.effective_message.reply_text("Akses khusus admin."); return
-    if not context.args or context.args[0].upper() not in {"NORMAL","SIBUK","PEMELIHARAAN"}:
-        await update.effective_message.reply_text("Format: /setstatus NORMAL|SIBUK|PEMELIHARAAN [keterangan]"); return
-    status=context.args[0].upper(); note=" ".join(context.args[1:])
-    set_service_status(status,note,update.effective_user.id)
-    await update.effective_message.reply_text(f"✅ Status layanan diubah menjadi {status}.")
 
 
 def persist_pending(kind: str, user_id: int, record: dict | None) -> None:
@@ -386,8 +197,8 @@ def remove_stage8_draft(member_id: int) -> None:
     persist_pending("draft", int(member_id), None)
 
 
-def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple, outbox_text: str = "") -> tuple[int, bool]:
-    """Atomically debit wallet, store recap, and queue notification exactly once."""
+def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple) -> tuple[int, bool]:
+    """Atomically debit wallet and store the recap exactly once per order."""
     if wallet_amount < 0:
         raise ValueError("Debit tidak boleh negatif")
     import sqlite3
@@ -395,9 +206,6 @@ def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute("SELECT 1 FROM wallet_debit_ledger WHERE ref=?", (ref,)).fetchone()
         if existing:
-            if outbox_text:
-                conn.execute("INSERT OR IGNORE INTO notification_outbox(ref,chat_id,message_text) VALUES(?,?,?)",
-                             (f"order-recap:{ref}", int(user_id), outbox_text))
             row = conn.execute("SELECT balance FROM member_balances WHERE user_id=?", (user_id,)).fetchone()
             conn.commit()
             return (int(row[0]) if row else 0), False
@@ -412,38 +220,10 @@ def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple
         conn.execute("INSERT INTO wallet_debit_ledger(ref,user_id,amount) VALUES(?,?,?)", (ref,user_id,wallet_amount))
         conn.execute("INSERT OR IGNORE INTO wallet_transactions(ref,user_id,kind,amount,balance_before,balance_after,note) VALUES(?,?,?,?,?,?,?)", (f"debit:{ref}",user_id,"ORDER_DEBIT",int(wallet_amount),balance,after,"Biaya nomor sukses"))
         conn.execute("INSERT OR IGNORE INTO stage8_recap(order_ref,member_id,member_name,total_charge,wallet_used,remaining_due,success_count,failed_count,details,is_paid) VALUES(?,?,?,?,?,?,?,?,?,?)", (ref, *recap))
-        if outbox_text:
-            conn.execute("INSERT OR IGNORE INTO notification_outbox(ref,chat_id,message_text) VALUES(?,?,?)", (f"order-recap:{ref}", int(user_id), outbox_text))
         row = conn.execute("SELECT balance FROM member_balances WHERE user_id=?", (user_id,)).fetchone()
         conn.commit()
         return (int(row[0]) if row else 0), True
 
-
-
-def get_outbox_status(ref: str) -> str | None:
-    import sqlite3
-    with sqlite3.connect(DB_PATH, timeout=30) as conn:
-        row = conn.execute("SELECT status FROM notification_outbox WHERE ref=?", (ref,)).fetchone()
-    return str(row[0]) if row else None
-
-
-async def send_pending_outbox(bot, limit: int = 20) -> int:
-    """Retry durable notifications; Telegram delivery is at-least-once."""
-    import sqlite3
-    with sqlite3.connect(DB_PATH, timeout=30) as conn:
-        rows = conn.execute("SELECT ref,chat_id,message_text FROM notification_outbox WHERE status='PENDING' ORDER BY created_at LIMIT ?", (int(limit),)).fetchall()
-    sent_count = 0
-    for ref, chat_id, message_text in rows:
-        try:
-            await safe_send_message(bot, chat_id=int(chat_id), text=message_text)
-            with sqlite3.connect(DB_PATH, timeout=30) as conn:
-                conn.execute("UPDATE notification_outbox SET status='SENT',sent_at=CURRENT_TIMESTAMP,last_error='' WHERE ref=? AND status='PENDING'", (ref,))
-            sent_count += 1
-        except Exception as exc:
-            logger.exception("Outbox %s gagal dikirim; akan dicoba ulang.", ref)
-            with sqlite3.connect(DB_PATH, timeout=30) as conn:
-                conn.execute("UPDATE notification_outbox SET attempts=attempts+1,last_error=? WHERE ref=? AND status='PENDING'", (str(exc)[:500], ref))
-    return sent_count
 
 def debit_wallet_once(ref: str, user_id: int, amount: int) -> tuple[int, bool]:
     """Atomically debit wallet once; never permits a negative balance."""
@@ -773,23 +553,22 @@ VIP_TEXT = (
 
 WELCOME_TEXT = (
     "✨ <b>SELAMAT DATANG</b> ✨\n\n"
-    "<b>SILAHKAN PILIH PROVIDER ANDA</b>\n"
+    "<b>SILAKAN PILIH PROVIDER ANDA</b>\n"
     "Tekan salah satu tombol provider di bawah ini."
 )
 
 
 def group_order_keyboard() -> InlineKeyboardMarkup:
-    """Grup menampilkan tombol provider normal, Promo VIP, lalu Batal."""
-    rows = []
-    normal_prices = {"im3": "Rp4.500", "3id": "Rp4.500", "smartfren": "Rp4.500", "xl_axis": "Rp5.500"}
+    """Provider buttons in a group open the member's private bot chat."""
+    rows = [[InlineKeyboardButton("🔹 ORDER NORMAL", callback_data="group:normal")]]
+    for key, (label, price) in PROVIDERS.items():
+        url = f"https://t.me/{BOT_USERNAME}?start=normal_{key}"
+        rows.append([InlineKeyboardButton(f"{label} — {price}/PCS", url=url)])
+    rows.append([InlineKeyboardButton("👑 ORDER PROMO VIP (MIN. 50 PCS)", callback_data="group:vip")])
+    vip_prices = {"im3": "Rp4.000", "3id": "Rp4.000", "smartfren": "Rp4.000", "xl_axis": "Rp4.800"}
     for key, (label, _price) in PROVIDERS.items():
-        if emergency_active() or provider_status(key) != "normal":
-            continue
-        normal_url = f"https://t.me/{BOT_USERNAME}?start=normal_{key}"
-        rows.append([InlineKeyboardButton(f"{label} — {normal_prices[key]}", url=normal_url)])
-    # Promo VIP berada tepat di atas tombol BATAL.
-    rows.append([InlineKeyboardButton("👑 PROMO VIP", url=f"https://t.me/{BOT_USERNAME}?start=vip")])
-    rows.append([InlineKeyboardButton("❌ BATAL", callback_data="group:cancel")])
+        url = f"https://t.me/{BOT_USERNAME}?start=vip_{key}"
+        rows.append([InlineKeyboardButton(f"👑 {label} — {vip_prices[key]}/PCS", url=url)])
     return InlineKeyboardMarkup(rows)
 
 
@@ -798,8 +577,12 @@ async def group_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if message is None:
         return
     text = (
-        "✨ <b>𝗦𝗘𝗟𝗔𝗠𝗔𝗧 𝗗𝗔𝗧𝗔𝗡𝗚</b> ✨\n\n"
-        "<b>𝗦𝗜𝗟𝗔𝗞𝗔𝗡 𝗣𝗜𝗟𝗜𝗛 𝗣𝗥𝗢𝗩𝗜𝗗𝗘𝗥 𝗔𝗡𝗗𝗔</b>"
+        "🤖 <b>BIOMETRIK DSE</b>\n"
+        "Pilih tombol provider untuk order melalui chat pribadi bot.\n\n"
+        "🔹 NORMAL: IM3/3ID/SMARTFREN Rp4.500 • XL/AXIS Rp5.500.\n"
+        "👑 VIP: IM3/3ID/SMARTFREN Rp4.000 • XL/AXIS Rp4.800.\n"
+        "Syarat VIP: minimal 50 PCS dalam satu list; provider boleh digabung.\n\n"
+        "🔒 Kirim list dan bukti pembayaran hanya di chat pribadi bot."
     )
     await safe_reply_text(message, text, parse_mode=ParseMode.HTML, reply_markup=group_order_keyboard())
 
@@ -808,15 +591,18 @@ async def group_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     query = update.callback_query
     if not query:
         return
-    if query.data == "group:cancel":
-        await query.answer("Pilihan provider ditutup.", show_alert=False)
-        try:
-            await query.edit_message_reply_markup(reply_markup=None)
-        except Exception:
-            logger.debug("Keyboard katalog grup tidak dapat dibersihkan.", exc_info=True)
-        return
-    await query.answer("Silakan pilih tombol provider yang tersedia.", show_alert=False)
-
+    await query.answer()
+    if query.data == "group:normal":
+        await safe_reply_text(query.message, "🔹 <b>ORDER NORMAL</b>\nPilih provider untuk membuka chat pribadi bot.", parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton(f"{label} — Rp{get_price(key):,}/PCS".replace(",", "."), url=f"https://t.me/{BOT_USERNAME}?start=normal_{key}")]
+            for key, (label, price) in PROVIDERS.items() if not emergency_active() and provider_status(key) == "normal"
+        ]))
+    elif query.data == "group:vip":
+        vip_prices = {"im3": "Rp4.000", "3id": "Rp4.000", "smartfren": "Rp4.000", "xl_axis": "Rp4.800"}
+        await safe_reply_text(query.message, VIP_TEXT, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton(f"👑 {label} — Rp{get_price(key, True):,}/PCS".replace(",", "."), url=f"https://t.me/{BOT_USERNAME}?start=vip_{key}")]
+            for key, (label, _price) in PROVIDERS.items() if not emergency_active() and provider_status(key) == "normal"
+        ]))
 
 
 def member_main_keyboard(user_id: int) -> InlineKeyboardMarkup:
@@ -830,7 +616,6 @@ def member_main_keyboard(user_id: int) -> InlineKeyboardMarkup:
          InlineKeyboardButton("📢 INFO & PROMO", callback_data="menu:promo")],
         [InlineKeyboardButton("👤 PROFIL SAYA", callback_data="menu:profile"),
          InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")],
-        [InlineKeyboardButton("🏠 MENU UTAMA / START", callback_data="menu:home")],
     ])
 
 
@@ -848,103 +633,106 @@ def admin_main_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("🚦 STATUS PROVIDER", callback_data="admin:providers"),
          InlineKeyboardButton("🚨 MODE DARURAT", callback_data="admin:emergency")],
         [InlineKeyboardButton("🎁 PROMO VIP", callback_data="admin:promos")],
-        [InlineKeyboardButton("📤 SALIN LIST MEMBER", callback_data="admin:export_members")],
-        [InlineKeyboardButton("🏠 MENU UTAMA / START", callback_data="admin:home")],
     ])
 
 
-def member_reply_keyboard() -> ReplyKeyboardMarkup:
-    """Menu utama member yang menetap di bawah kolom chat Telegram."""
-    return ReplyKeyboardMarkup([
-        [KeyboardButton("🛒 MULAI ORDER")],
-        [KeyboardButton("💰 CEK SALDO"), KeyboardButton("💳 TOP UP")],
-        [KeyboardButton("📋 RIWAYAT ORDER"), KeyboardButton("🧾 RIWAYAT TOP UP")],
-        [KeyboardButton("👑 PROMO VIP"), KeyboardButton("📢 INFO & PROMO")],
-        [KeyboardButton("👤 PROFIL SAYA"), KeyboardButton("👨‍💻 HUBUNGI ADMIN")],
-        [KeyboardButton("🏠 MENU UTAMA / START")],
-    ], resize_keyboard=True, is_persistent=True, input_field_placeholder="Pilih menu BIOMETRIK DSE")
+def register_member(user_id: int) -> None:
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("INSERT OR IGNORE INTO member_registry(user_id) VALUES(?)", (int(user_id),))
 
 
-def admin_reply_keyboard() -> ReplyKeyboardMarkup:
-    """Keyboard admin saat berada di menu awal."""
-    return ReplyKeyboardMarkup([
-        [KeyboardButton("⚙️ BUKA PANEL ADMIN")],
-        [KeyboardButton("🏠 MENU UTAMA / START")],
-    ], resize_keyboard=True, is_persistent=True, input_field_placeholder="Pilih menu admin")
+def registered_member_ids() -> list[int]:
+    """Include members seen after deployment and IDs already present in legacy transactions."""
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute("""SELECT user_id FROM member_registry
+            UNION SELECT user_id FROM member_balances
+            UNION SELECT member_id FROM stage8_recap
+            UNION SELECT member_id FROM finance_income WHERE member_id IS NOT NULL
+            UNION SELECT user_id FROM pending_workflows""").fetchall()
+    return [int(row[0]) for row in rows if row[0] is not None and int(row[0]) not in ADMIN_IDS]
 
 
-def admin_panel_reply_keyboard() -> ReplyKeyboardMarkup:
-    """Saat panel terbuka, sembunyikan tombol buka-panel agar tidak membingungkan."""
-    return ReplyKeyboardMarkup([
-        [KeyboardButton("🏠 MENU UTAMA / START")],
-    ], resize_keyboard=True, is_persistent=True, input_field_placeholder="Panel admin aktif")
+async def clear_member_notification(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> None:
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute("SELECT chat_id,message_id FROM member_notifications WHERE user_id=?", (int(user_id),)).fetchone()
+        conn.execute("DELETE FROM member_notifications WHERE user_id=?", (int(user_id),))
+    if row:
+        try:
+            await context.bot.delete_message(chat_id=int(row[0]), message_id=int(row[1]))
+        except Exception:
+            logger.info("Notifikasi lama member %s sudah tidak dapat dihapus.", user_id)
 
 
-async def handle_main_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    """Route ReplyKeyboard menu labels without intercepting ordinary order-list text."""
-    msg, user = update.effective_message, update.effective_user
-    if not msg or not user or not msg.text:
-        return False
-    choice = msg.text.strip()
-    if choice in {"🏠 MENU UTAMA / START", "🏠 MENU UTAMA", "/start"}:
-        await start(update, context)
-        return True
-    if choice in {"❌ BATAL", "BATAL"}:
-        await cancel_command(update, context)
-        return True
+async def delete_member_notification(context: ContextTypes.DEFAULT_TYPE) -> None:
+    data = context.job.data or {}
+    user_id = int(data.get("user_id", 0))
+    message_id = int(data.get("message_id", 0))
+    chat_id = int(data.get("chat_id", user_id))
+    try:
+        await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
+    except Exception:
+        logger.info("Notifikasi promo member %s telah berakhir atau sudah dihapus.", user_id)
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("DELETE FROM member_notifications WHERE user_id=? AND message_id=?", (user_id, message_id))
 
-    if user.id in ADMIN_IDS:
-        if choice == "⚙️ BUKA PANEL ADMIN":
-            await msg.reply_text("Panel admin aktif. Gunakan tombol menu di bawah pesan.", reply_markup=admin_panel_reply_keyboard())
-            await msg.reply_text("⚙️ PANEL ADMIN — pilih tindakan:", reply_markup=admin_main_keyboard())
-            return True
-        return False
 
-    uid = user.id
-    if choice == "🛒 MULAI ORDER":
-        due = get_member_outstanding_due(uid)
-        if due > 0 or member_has_pending_order(uid):
-            due_text = f"Tagihan belum lunas: Rp{due:,}.".replace(",", ".") if due else "Masih ada order yang belum selesai."
-            await msg.reply_text("⚠️ ORDER BARU DIKUNCI\n\n" + due_text + " Selesaikan kewajiban sebelumnya terlebih dahulu.", reply_markup=member_reply_keyboard())
-        elif emergency_active():
-            await msg.reply_text("🚨 Layanan sementara dihentikan. Saldo Anda tetap aman.", reply_markup=member_reply_keyboard())
-        else:
-            await msg.reply_text("🛒 PILIH PROVIDER UNTUK ORDER:", reply_markup=provider_keyboard(uid))
-        return True
-    if choice == "💰 CEK SALDO":
-        await msg.reply_text(f"💰 SALDO ANDA: Rp{get_balance(uid):,}".replace(",", "."), reply_markup=member_reply_keyboard())
-        return True
-    if choice == "💳 TOP UP":
-        context.user_data["awaiting_standalone_topup_amount"] = True
-        await msg.reply_text("💳 TOP UP SALDO\nKirim nominal dalam angka rupiah. Saldo ditambahkan setelah admin memverifikasi pembayaran.", reply_markup=cancel_keyboard())
-        return True
-    if choice in {"📋 RIWAYAT ORDER", "🧾 RIWAYAT TOP UP"}:
-        import sqlite3
-        with sqlite3.connect(DB_PATH) as conn:
-            if choice == "📋 RIWAYAT ORDER":
-                rows = conn.execute("SELECT created_at,total_charge,success_count,failed_count,remaining_due FROM stage8_recap WHERE member_id=? ORDER BY id DESC LIMIT 10", (uid,)).fetchall()
-                lines = ["📋 RIWAYAT ORDER TERBARU"]
-                lines += [f"• {created} | {ok} sukses, {bad} gagal | Total Rp{int(total):,} | Sisa Rp{int(due):,}".replace(",", ".") for created,total,ok,bad,due in rows] if rows else ["Belum ada riwayat order."]
-            else:
-                rows = conn.execute("SELECT created_at,amount FROM finance_income WHERE member_id=? AND category='TOP UP MEMBER' ORDER BY id DESC LIMIT 10", (uid,)).fetchall()
-                lines = ["🧾 RIWAYAT TOP UP TERBARU"]
-                lines += [f"• {created} | Rp{int(amount):,}".replace(",", ".") for created,amount in rows] if rows else ["Belum ada riwayat top up."]
-        await msg.reply_text("\n".join(lines), reply_markup=member_reply_keyboard())
-        return True
-    if choice == "👑 PROMO VIP":
-        await msg.reply_text(VIP_TEXT, parse_mode=ParseMode.HTML, reply_markup=provider_keyboard(uid, vip=True))
-        return True
-    if choice == "📢 INFO & PROMO":
-        await msg.reply_text("📢 INFO & PROMO\nPromo VIP minimal 50 PCS dalam satu order. IM3/3ID/SMARTFREN Rp4.000 dan XL/AXIS Rp4.800 per PCS.", reply_markup=member_reply_keyboard())
-        return True
-    if choice == "👤 PROFIL SAYA":
-        username = f"@{user.username}" if user.username else "Tidak ada"
-        await msg.reply_text(f"👤 PROFIL MEMBER\nNama: {user.full_name}\nUsername: {username}\nTelegram ID: {uid}\nSaldo: Rp{get_balance(uid):,}".replace(",", "."), reply_markup=member_reply_keyboard())
-        return True
-    if choice == "👨‍💻 HUBUNGI ADMIN":
-        await msg.reply_text("Hubungi admin: https://t.me/botdsebio", reply_markup=member_reply_keyboard())
-        return True
-    return False
+def make_promo_animation() -> io.BytesIO:
+    """Create a short looping vertical-scroll GIF; the Telegram message is removed after 10 minutes."""
+    width, height, frames = 480, 260, 18
+    canvas_frames = []
+    try:
+        font = ImageFont.truetype("DejaVuSans-Bold.ttf", 30)
+        small = ImageFont.truetype("DejaVuSans.ttf", 21)
+    except OSError:
+        font, small = ImageFont.load_default(), ImageFont.load_default()
+    for index in range(frames):
+        image = Image.new("RGB", (width, height), (12, 25, 43))
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle((12, 12, width-12, height-12), radius=22, outline=(40, 190, 170), width=3)
+        y = height - (index * 19 % (height + 150))
+        draw.text((width//2, y), "📢 INFO PROMO BARU", font=font, fill=(255, 220, 120), anchor="mm")
+        draw.text((width//2, y+48), "BIOMETRIK DSE", font=small, fill=(245, 248, 252), anchor="mm")
+        draw.text((width//2, y+88), "Buka menu INFO & PROMO", font=small, fill=(100, 230, 210), anchor="mm")
+        canvas_frames.append(image)
+    output = io.BytesIO()
+    canvas_frames[0].save(output, format="GIF", save_all=True, append_images=canvas_frames[1:],
+                          duration=110, loop=0, optimize=True)
+    output.seek(0)
+    output.name = "promo_berjalan.gif"
+    return output
+
+
+async def notify_members_new_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Replace each member's active notice and keep it for 10 minutes."""
+    import sqlite3
+    recipients = registered_member_ids()
+    if not recipients:
+        logger.info("Belum ada member terdaftar untuk notifikasi promo pribadi.")
+        return
+    for user_id in recipients:
+        await clear_member_notification(context, user_id)
+        try:
+            animation = make_promo_animation()
+            keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")]])
+            sent = await context.bot.send_animation(
+                chat_id=user_id, animation=animation,
+                caption="📢 <b>INFO PROMO BARU BIOMETRIK DSE</b>\n\nBuka menu <b>INFO & PROMO</b> untuk melihat detail promo.",
+                parse_mode=ParseMode.HTML, reply_markup=keyboard,
+            )
+            with sqlite3.connect(DB_PATH) as conn:
+                conn.execute("INSERT INTO member_notifications(user_id,chat_id,message_id) VALUES(?,?,?) "
+                             "ON CONFLICT(user_id) DO UPDATE SET chat_id=excluded.chat_id,message_id=excluded.message_id,created_at=CURRENT_TIMESTAMP",
+                             (user_id, sent.chat_id, sent.message_id))
+            if context.job_queue:
+                context.job_queue.run_once(delete_member_notification, when=600,
+                    data={"user_id": user_id, "chat_id": sent.chat_id, "message_id": sent.message_id},
+                    name=f"delete_member_promo_{user_id}_{sent.message_id}")
+        except Exception:
+            logger.info("Notifikasi promo tidak terkirim ke member %s (mungkin belum membuka bot).", user_id, exc_info=True)
 
 
 async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -955,12 +743,12 @@ async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if user.id in ADMIN_IDS:
         await message.reply_text(
             "⚙️ BIOMETRIK DSE\nPANEL ADMIN\n\nPilih fungsi yang ingin dikelola.",
-            reply_markup=admin_reply_keyboard(),
+            reply_markup=admin_main_keyboard(),
         )
     else:
         await message.reply_text(
             "✨ BIOMETRIK DSE ✨\nSELAMAT DATANG, MEMBER!\n\nPilih layanan yang Anda butuhkan.",
-            reply_markup=member_reply_keyboard(),
+            reply_markup=member_main_keyboard(user.id),
         )
 
 
@@ -968,65 +756,33 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     if message is None:
         return
-    # Di grup, /start menampilkan katalog provider. Setiap tombol provider
-    # memakai deep-link Telegram ke chat pribadi dengan payload mode_provider.
-    # Pesan katalog dibuat tunggal per grup: perintah lama dihapus dan katalog
-    # sebelumnya diedit agar tidak menumpuk.
-    chat = update.effective_chat
-    if chat and chat.type != "private":
-        notice = (
-            "✨ <b>𝗦𝗘𝗟𝗔𝗠𝗔𝗧 𝗗𝗔𝗧𝗔𝗡𝗚</b> ✨\n\n"
-            "<b>𝗦𝗜𝗟𝗔𝗞𝗔𝗡 𝗣𝗜𝗟𝗜𝗛 𝗣𝗥𝗢𝗩𝗜𝗗𝗘𝗥 𝗔𝗡𝗗𝗔</b>"
+    # Semua proses order hanya boleh berlangsung di chat pribadi.
+    if update.effective_chat and update.effective_chat.type != "private":
+        url = f"https://t.me/{BOT_USERNAME}?start=menu"
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("💬 BUKA CHAT PRIBADI", url=url)]])
+        await message.reply_text(
+            "🔒 Untuk keamanan, menu member dan admin hanya tersedia di chat pribadi bot.",
+            reply_markup=kb,
         )
-        try:
-            await message.delete()
-        except Exception:
-            pass
-        notices = context.bot_data.setdefault("group_start_notices", {})
-        old_id = notices.get(chat.id)
-        if old_id:
-            try:
-                await context.bot.edit_message_text(
-                    chat_id=chat.id, message_id=old_id, text=notice,
-                    parse_mode=ParseMode.HTML, reply_markup=group_order_keyboard(),
-                    disable_web_page_preview=True,
-                )
-                return
-            except Exception:
-                notices.pop(chat.id, None)
-        try:
-            if POSTER_PATH.is_file():
-                with POSTER_PATH.open("rb") as poster_file:
-                    await context.bot.send_photo(chat_id=chat.id, photo=poster_file)
-            else:
-                logger.warning("Poster grup tidak ditemukan: %s", POSTER_PATH)
-            sent = await context.bot.send_message(
-                chat_id=chat.id, text=notice, parse_mode=ParseMode.HTML,
-                reply_markup=group_order_keyboard(), disable_web_page_preview=True,
-            )
-            notices[chat.id] = sent.message_id
-        except Exception:
-            logger.exception("Gagal menampilkan katalog provider di grup %s", chat.id)
         return
+
+    if update.effective_chat and update.effective_chat.type == "private" and update.effective_user:
+        register_member(update.effective_user.id)
+        await clear_member_notification(context, update.effective_user.id)
 
     # Deep-link provider dari grup: /start normal_im3 atau /start vip_im3.
     if context.args:
         payload = context.args[0].lower()
-        if payload == "vip":
-            context.user_data["vip_requested"] = True
-            await message.reply_text(VIP_TEXT, parse_mode=ParseMode.HTML,
-                reply_markup=provider_keyboard(update.effective_user.id, vip=True))
-            return
         if payload.startswith(("normal_", "vip_")):
             mode, key = payload.split("_", 1)
             if key in PROVIDERS:
                 due = get_member_outstanding_due(update.effective_user.id)
                 if due > 0 or member_has_pending_order(update.effective_user.id):
                     amount_text = f"Tagihan belum lunas: Rp{due:,}.".replace(",", ".") if due > 0 else "Anda masih memiliki order yang belum selesai."
-                    await message.reply_text("⚠️ ORDER BARU DIKUNCI\n\n" + amount_text + " Lunasi tagihan atau selesaikan order sebelumnya terlebih dahulu.", reply_markup=member_reply_keyboard())
+                    await message.reply_text("⚠️ ORDER BARU DIKUNCI\n\n" + amount_text + " Lunasi tagihan atau selesaikan order sebelumnya terlebih dahulu.", reply_markup=member_main_keyboard(update.effective_user.id))
                     return
                 if emergency_active() or provider_status(key) != "normal":
-                    await message.reply_text("⚠️ Provider sedang tidak menerima order. Silakan pilih provider lain atau coba kembali nanti.", reply_markup=member_reply_keyboard())
+                    await message.reply_text("⚠️ Provider sedang tidak menerima order. Silakan pilih provider lain atau coba kembali nanti.", reply_markup=member_main_keyboard(update.effective_user.id))
                     return
                 context.user_data["selected_providers"] = [key]
                 context.user_data["vip_requested"] = mode == "vip"
@@ -1053,8 +809,10 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await q.answer("Silakan gunakan chat pribadi bot.", show_alert=True)
         return
     await q.answer()
-    action = q.data.split(":", 1)[1]
     uid = q.from_user.id
+    await clear_member_notification(context, uid)
+    register_member(uid)
+    action = q.data.split(":", 1)[1]
     if action == "order":
         due = get_member_outstanding_due(uid)
         if due > 0:
@@ -1068,15 +826,6 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             await q.message.edit_text("🚨 LAYANAN SEMENTARA DIHENTIKAN. Order baru belum dapat diterima. Saldo member tetap aman.", reply_markup=member_main_keyboard(uid))
         else:
             await q.message.edit_text("🛒 PILIH PROVIDER UNTUK ORDER:", reply_markup=provider_keyboard(uid))
-    elif action == "export_members":
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("📋 SEMUA NOMOR MEMBER", callback_data="adminexport:all")],
-            [InlineKeyboardButton("🟢 MEMBER AKTIF", callback_data="adminexport:active")],
-            [InlineKeyboardButton("👑 MEMBER VIP", callback_data="adminexport:vip")],
-            [InlineKeyboardButton("⛔ MEMBER DIBLOKIR", callback_data="adminexport:blocked")],
-            [InlineKeyboardButton("🔙 KEMBALI KE PANEL", callback_data="admin:home")],
-        ])
-        await q.message.edit_text("📤 SALIN LIST MEMBER\nPilih kategori ekspor. File hanya berisi nomor HP, satu nomor per baris.", reply_markup=kb)
     elif action == "balance":
         balance = get_balance(uid)
         await q.message.edit_text(f"💰 SALDO ANDA: Rp{balance:,}".replace(",", "."),
@@ -1117,10 +866,7 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     elif action == "promo":
         await q.message.edit_text("📢 INFO & PROMO\nPromo terbaru akan ditampilkan di sini. Silakan periksa pengumuman grup BIOMETRIK DSE.")
     elif action == "home":
-        await q.message.reply_text(
-            "✨ MENU UTAMA BIOMETRIK DSE\nPilih layanan melalui keyboard di bawah pesan ini.",
-            reply_markup=member_reply_keyboard(),
-        )
+        await q.message.edit_text("✨ MENU UTAMA BIOMETRIK DSE", reply_markup=member_main_keyboard(uid))
 
 
 async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1248,75 +994,9 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         # agar admin dapat menyelesaikannya setelah memeriksa kondisi operasional.
         await q.message.edit_text("🚨 MODE DARURAT " + status_text + "\nOrder yang sudah masuk tetap tersimpan.", reply_markup=admin_main_keyboard())
     elif action == "home":
-        await q.message.edit_text("⚙️ PANEL ADMIN — pilih tindakan:", reply_markup=admin_main_keyboard())
+        await q.message.edit_text("⚙️ PANEL ADMIN", reply_markup=admin_main_keyboard())
     elif action == "promos":
-        await show_promo_admin_menu(q.message)
-
-
-def get_promo_config() -> dict:
-    try:
-        value = json.loads(get_setting("vip_promo_config", "{}"))
-        return value if isinstance(value, dict) else {}
-    except Exception:
-        return {}
-
-
-def save_promo_config(config: dict) -> None:
-    set_setting("vip_promo_config", json.dumps(config, ensure_ascii=False))
-
-
-async def show_promo_admin_menu(message) -> None:
-    config = get_promo_config()
-    status = "Foto + teks" if config.get("photo_file_id") else ("Teks khusus" if config.get("text") else "Promo bawaan bot")
-    schedule = "Aktif: setiap 2 jam (08.00–22.00 WIB), tayang 10 menit" if PROMO_GROUP_ID else "Belum aktif: PROMO_GROUP_ID belum diatur di Railway"
-    keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton("✏️ BUAT / UBAH PROMO", callback_data="adminpromo:edit")],
-        [InlineKeyboardButton("📢 IKLANKAN SEKARANG", callback_data="adminpromo:post")],
-        [InlineKeyboardButton("🗑 HAPUS PROMO KHUSUS", callback_data="adminpromo:delete")],
-        [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
-    ])
-    await message.edit_text(f"🎁 PENGELOLAAN PROMO VIP\n\nKonten: {status}\nJadwal: {schedule}\n\nBuat promo dengan mengirim teks biasa atau foto dengan caption. Promo tersimpan akan dipakai pada jadwal otomatis.", reply_markup=keyboard)
-
-
-async def admin_promo_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    q = update.callback_query
-    if not q or q.from_user.id not in ADMIN_IDS:
-        if q: await q.answer("Khusus admin.", show_alert=True)
-        return
-    await q.answer()
-    action = q.data.split(":", 1)[1]
-    if action == "edit":
-        context.user_data["awaiting_promo_content"] = True
-        await q.message.reply_text("✏️ KIRIM KONTEN PROMO BARU\n\nKirim teks promo, atau kirim FOTO dengan caption. Konten ini akan menggantikan promo khusus sebelumnya dan digunakan pada jadwal grup.\n\nKetik /batal untuk membatalkan.", reply_markup=cancel_keyboard())
-    elif action == "post":
-        if not PROMO_GROUP_ID:
-            await q.message.reply_text("⚠️ PROMO_GROUP_ID belum diatur pada Environment Variables Railway.", reply_markup=admin_main_keyboard())
-            return
-        await post_group_promo(context)
-        await q.message.reply_text("✅ Perintah iklan promo telah dikirim. Periksa grup promo dan log Railway jika tidak muncul.", reply_markup=admin_main_keyboard())
-    elif action == "delete":
-        save_promo_config({})
-        await q.message.reply_text("🗑 Promo khusus dihapus. Jadwal otomatis kembali memakai teks promo bawaan bot.", reply_markup=admin_main_keyboard())
-
-
-async def receive_promo_content(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    msg = update.effective_message
-    user = update.effective_user
-    if not msg or not user or user.id not in ADMIN_IDS or not context.user_data.get("awaiting_promo_content"):
-        return False
-    config = {}
-    if msg.photo:
-        config["photo_file_id"] = msg.photo[-1].file_id
-        config["text"] = (msg.caption or "").strip()
-    elif msg.text and msg.text.strip() and not msg.text.startswith("/"):
-        config["text"] = msg.text.strip()
-    else:
-        await msg.reply_text("Kirim teks promo atau foto dengan caption. Gunakan /batal untuk membatalkan.", reply_markup=cancel_keyboard())
-        return True
-    save_promo_config(config)
-    context.user_data.pop("awaiting_promo_content", None)
-    await msg.reply_text("✅ PROMO BERHASIL DISIMPAN. Konten ini akan dipakai pada jadwal otomatis (setiap 2 jam, tayang 10 menit) dan dapat diiklankan sekarang dari menu PROMO VIP.", reply_markup=admin_main_keyboard())
-    return True
+        await q.message.edit_text("🎁 PROMO VIP\nEditor promo foto/pesan terjadwal belum tersedia pada versi ini.", reply_markup=admin_main_keyboard())
 
 
 async def admin_price_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1401,6 +1081,10 @@ async def provider_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
 
     await query.answer()
+    # Pastikan notifikasi promo aktif ikut dibersihkan saat member menekan tombol provider.
+    if query.message.chat.type == "private":
+        await clear_member_notification(context, query.from_user.id)
+        register_member(query.from_user.id)
     action = query.data.split(":", 1)[1]
     chat_id = query.message.chat_id
     # Bersihkan menu/tombol lama sebelum menampilkan menu berikutnya.
@@ -1680,14 +1364,9 @@ async def delete_message_job(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    # Ketika admin sedang diminta mengirim hasil order, list diarahkan ke parser hasil.
-    if await receive_stage8_admin_text(update, context):
-        return
-    if await receive_promo_content(update, context):
-        return
-    if await handle_main_menu_text(update, context):
-        return
     if await receive_admin_rejection_text(update, context):
+        return
+    if await receive_stage8_admin_text(update, context):
         return
     if await receive_price_input(update, context):
         return
@@ -1810,14 +1489,6 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
         else:
             await message.reply_text(error_text[:4000], parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✏️ PERBAIKI LIST", callback_data="list:edit")],[InlineKeyboardButton("❌ BATAL", callback_data="list:cancel")]]))
         return
-
-    # Catat nomor HP yang dikirim member agar ekspor admin berisi nomor, bukan Telegram ID.
-    register_member(update.effective_user)
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.executemany(
-            "INSERT OR IGNORE INTO member_phone_numbers(member_id,phone) VALUES(?,?)",
-            [(int(update.effective_user.id), str(phone)) for phone, _iccid4 in parsed]
-        )
 
     # Hitung jumlah per provider dari prefix yang terdeteksi, lalu kalikan tarif.
     counts = {key: 0 for key in selected}
@@ -2093,31 +1764,42 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             await query.message.reply_text("⚠️ Order belum dapat diproses karena provider sedang gangguan: " + ", ".join(PROVIDERS[k][0] for k in blocked) + ". Order tetap tersimpan; admin dapat melanjutkan setelah provider normal.")
             return
         if member_id in PENDING_STAGE8_COLLECTING:
-            await query.answer("BOT sedang menunggu list hasil untuk order ini.", show_alert=True)
+            await query.answer("Hasil order sedang diinput. Lanjutkan pada pesan sebelumnya.", show_alert=True)
             return
-        order = PENDING_STAGE8_ORDERS[member_id]
-        admin_id = int(query.from_user.id)
-        PENDING_STAGE8_ADMIN_INPUT[admin_id] = member_id
+        # Notifikasi dipicu tepat saat admin menekan tombol PROSES.
+        if member_id not in STAGE5_PROCESS_NOTIFIED:
+            try:
+                await send_processing_status(context.bot, member_id)
+                STAGE5_PROCESS_NOTIFIED.add(member_id)
+                PENDING_STAGE8_ORDERS[member_id]["processing_notified"] = True
+                PENDING_STAGE8_ORDERS[member_id]["status"] = "PROCESSING"
+                persist_pending("order", member_id, PENDING_STAGE8_ORDERS[member_id])
+                await query.message.reply_text("✅ Notifikasi ORDERAN ANDA SEDANG DIPROSES berhasil dikirim ke member.")
+            except Exception as exc:
+                logger.exception("Gagal mengirim notifikasi PROSES ke member %s", member_id)
+                await query.message.reply_text(
+                    "⚠️ Notifikasi pribadi gagal dikirim ke member. "
+                    f"Telegram: {str(exc)[:250]}\nPastikan member sudah membuka chat pribadi bot dan menekan /start. "
+                    "Admin tetap dapat melanjutkan input hasil."
+                )
         PENDING_STAGE8_COLLECTING.add(member_id)
+        PENDING_STAGE8_ORDERS[member_id]["status"] = "PROCESSING"
+        persist_pending("order", member_id, PENDING_STAGE8_ORDERS[member_id])
         context.user_data["stage8_collect_member"] = member_id
-        order["status"] = "WAITING_ADMIN_RESULTS"
-        order["result_input_admin"] = admin_id
-        persist_pending("order", member_id, order)
+        context.user_data["stage8_success"] = []
+        context.user_data["stage8_failed"] = []
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("📝 INPUT HASIL PER NOMOR", callback_data=f"stage8:inputall:{member_id}")],
+            [InlineKeyboardButton("✅ SET SEMUA SUKSES", callback_data=f"stage8:allok:{member_id}")],
+            [InlineKeyboardButton("❌ SET SEMUA GAGAL", callback_data=f"stage8:allfail:{member_id}")],
+            [InlineKeyboardButton("❌ BATAL", callback_data=f"stage8:cancel:{member_id}")],
+        ])
         await query.message.reply_text(
-            "📥 INPUT HASIL ORDER\n\n"
-            "Kirim SELURUH hasil dalam SATU pesan, satu nomor per baris, sesuai list member.\n"
-            "✅ = diterima IOH / BELUM AKTIF\n"
-            "❌ = ditolak IOH, wajib tulis alasan asli setelah tanda |\n"
-            "❔ UNKNOWN = respons tidak jelas/tidak terverifikasi (tidak ditagihkan).\n\n"
-            "Contoh:\n"
-            "085712345678 1234 ✅\n"
-            "085812345678 5678 ❌ | [alasan asli IOH]\n"
-            "085834567890 9012 ❔ UNKNOWN\n\n"
-            "BOT akan memeriksa kelengkapan list, membuat rekap dan menghitung pembayaran. "
-            "Admin tetap bertanggung jawab memastikan hasil dan alasan sesuai sumber IOH.\n"
-            "Gunakan ❌ BATAL jika ingin menghentikan input."
+            "📋 HASIL ORDER MEMBER\nAdmin dapat menggabungkan semua nomor dalam SATU DAFTAR. "
+            "Tambahkan emoji ✅ pada setiap nomor sukses. Nomor tanpa emoji ✅ dianggap gagal; "
+            "keterangan kegagalan bebas ditulis admin.",
+            reply_markup=kb
         )
-        return
     elif action == "cancel":
         await context.bot.send_message(chat_id=member_id,
             text="❌ Pengajuan order dibatalkan admin. Saldo belum dipotong.")
@@ -2142,12 +1824,12 @@ def stage8_order_key(line: str) -> str | None:
 
 
 async def receive_stage8_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    """Read one complete admin-submitted result list; never label it as raw IOH API data."""
     message = update.effective_message
-    user = update.effective_user
-    if message is None or user is None or int(user.id) not in ADMIN_IDS:
+    if message is None or not update.effective_user:
         return False
-    admin_id = int(user.id)
+    admin_id = update.effective_user.id
+    if admin_id not in ADMIN_IDS:
+        return False
     member_id = context.user_data.get("stage8_collect_member")
     if member_id is None:
         member_id = PENDING_STAGE8_ADMIN_INPUT.get(admin_id)
@@ -2157,144 +1839,54 @@ async def receive_stage8_admin_text(update: Update, context: ContextTypes.DEFAUL
     order = PENDING_STAGE8_ORDERS.get(int(member_id))
     if not order:
         context.user_data.pop("stage8_collect_member", None)
-        PENDING_STAGE8_ADMIN_INPUT.pop(admin_id, None)
-        PENDING_STAGE8_COLLECTING.discard(int(member_id))
-        await message.reply_text("Data order tidak ditemukan. Buka kembali order dari panel admin.")
+        context.user_data.pop("stage8_input_section", None)
+        await message.reply_text("Data order tidak ditemukan. Minta admin membuka PROSES kembali.")
         return True
 
-    raw_text = (message.text or "").strip()
-    lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
+    lines = [line.strip() for line in (message.text or "").splitlines() if line.strip()]
     if not lines:
-        await message.reply_text("List hasil kosong. Kirim seluruh hasil dalam satu pesan, satu nomor per baris.")
+        await message.reply_text("Daftar hasil kosong. Kirim semua nomor, satu nomor per baris.")
         return True
 
-    expected = {f"{phone} {iccid}" for phone, iccid in order.get("number_list", [])}
+    expected = {f"{phone} {iccid}" for phone, iccid in order["number_list"]}
     parsed = [(line, stage8_order_key(line)) for line in lines]
     if any(key is None for _, key in parsed):
         await message.reply_text(
-            "Format salah atau nomor tidak terbaca. Format: nomor spasi 4 digit ICCID lalu tanda hasil.\n"
-            "Contoh: 085712345678 1234 ✅"
+            "Ada baris yang formatnya tidak terbaca. Format: nomor spasi 4 digit ICCID. "
+            "Tambahkan ✅ pada nomor sukses; tanpa ✅ dihitung gagal."
         )
         return True
+
     keys = [key for _, key in parsed]
     if len(keys) != len(set(keys)):
-        await message.reply_text("Ada nomor duplikat dalam list hasil. Hapus duplikat lalu kirim ulang.")
+        await message.reply_text("Ada nomor yang ditulis lebih dari sekali. Hapus duplikat lalu kirim ulang.")
         return True
+    unknown = set(keys) - expected
     missing = expected - set(keys)
-    extra = set(keys) - expected
-    if missing or extra:
+    if unknown or missing:
         await message.reply_text(
-            f"List belum cocok dengan order ini. Belum ada hasil untuk {len(missing)} nomor; "
-            f"nomor di luar order {len(extra)}. Kirim ulang seluruh list yang sesuai."
+            f"Daftar belum cocok dengan order. Nomor belum dimasukkan: {len(missing)}; "
+            f"nomor tidak dikenal: {len(unknown)}. Pastikan seluruh nomor dari order yang sama dimasukkan."
         )
         return True
 
-    success, failed, unknown_results = [], [], []
-    for line, _key in parsed:
-        has_accepted = "✅" in line
-        has_rejected = "❌" in line
-        has_unknown = "❔" in line or bool(re.search(r"\bUNKNOWN\b", line, re.I))
-        if sum((has_accepted, has_rejected, has_unknown)) != 1:
-            await message.reply_text(
-                "Setiap baris wajib memiliki tepat satu status: ✅, ❌, atau ❔ UNKNOWN. Kirim ulang list lengkap."
-            )
-            return True
-        if has_rejected:
-            reason = line.split("|", 1)[1].strip() if "|" in line else ""
-            if not reason:
-                await message.reply_text(
-                    "Setiap hasil ❌ wajib disertai alasan asli IOH setelah tanda |. "
-                    "Contoh: 085812345678 5678 ❌ | alasan penolakan dari IOH"
-                )
-                return True
-            failed.append(line)
-        elif has_accepted:
-            success.append(line)
-        else:
-            unknown_results.append(line)
-
-    draft = {
-        "member_id": int(member_id), "success": success, "failed": failed,
-        "unknown": unknown_results, "all_lines": lines,
-        "admin_id": admin_id, "input_source": "ADMIN_SUBMITTED_LIST",
-        "submitted_at": __import__("datetime").datetime.now().astimezone().isoformat(timespec="seconds"),
-    }
+    success = [line for line, _ in parsed if "✅" in line]
+    failed = [line for line, _ in parsed if "✅" not in line]
+    draft = {"member_id": int(member_id), "success": success, "failed": failed, "all_lines": lines}
     context.user_data["stage8_draft"] = draft
     save_stage8_draft(int(member_id), draft)
-    order["status"] = "WAITING_ADMIN_CONFIRM"
-    persist_pending("order", int(member_id), order)
-    PENDING_STAGE8_ADMIN_INPUT.pop(admin_id, None)
-    context.user_data.pop("stage8_collect_member", None)
-    PENDING_STAGE8_COLLECTING.discard(int(member_id))
-
-    import sqlite3
-    with sqlite3.connect(DB_PATH, timeout=30) as conn:
-        conn.execute(
-            "INSERT OR IGNORE INTO admin_result_submissions(order_ref,member_id,admin_id,raw_list) VALUES(?,?,?,?)",
-            (str(order.get("order_ref") or ""), int(member_id), admin_id, raw_text),
-        )
-        conn.execute(
-            "INSERT INTO admin_audit_log(admin_id,action,detail) VALUES(?,?,?)",
-            (admin_id, "INPUT_HASIL_ORDER", f"order_ref={order.get('order_ref')}; member_id={member_id}; sukses={len(success)}; ditolak={len(failed)}; unknown={len(unknown_results)}"),
-        )
-        conn.execute(
-            "INSERT INTO order_audit(order_ref,member_id,actor_id,action,detail) VALUES(?,?,?,?,?)",
-            (str(order.get("order_ref") or ""), int(member_id), admin_id, "ADMIN_SUBMITTED_RESULTS", f"sukses={len(success)}; ditolak={len(failed)}; unknown={len(unknown_results)}"),
-        )
-        conn.commit()
-
-    # Preview payment totals for the admin before the final send confirmation.
-    price_map = dict(order.get("prices") or {key: get_price(key, bool(order.get("vip"))) for key in order.get("providers", [])})
-    phone_provider = {
-        phone: next((key for key in order.get("providers", []) if phone.startswith(PROVIDER_PREFIXES.get(key, ()))), None)
-        for phone, _iccid in order.get("number_list", [])
-    }
-    preview_charge = 0
-    preview_counts = {}
-    for item in success:
-        key = stage8_order_key(item)
-        phone = key.split()[0] if key else ""
-        provider = phone_provider.get(phone)
-        unit_price = int(price_map.get(provider, 0)) if provider else 0
-        if not provider or unit_price <= 0:
-            await message.reply_text(
-                "❌ Harga provider untuk salah satu nomor sukses tidak ditemukan. "
-                "Rekap belum dapat dikonfirmasi; periksa pengaturan provider dan harga."
-            )
-            remove_stage8_draft(int(member_id))
-            context.user_data.pop("stage8_draft", None)
-            order["status"] = "WAITING_ADMIN_RESULTS"
-            persist_pending("order", int(member_id), order)
-            return True
-        preview_charge += unit_price
-        preview_counts[provider] = preview_counts.get(provider, 0) + 1
-    preview_wallet = min(get_balance(int(member_id)), preview_charge)
-    preview_due = preview_charge - preview_wallet
-    preview_lines = []
-    for provider, count in sorted(preview_counts.items()):
-        unit_price = int(price_map[provider])
-        label = PROVIDERS.get(provider, (provider.upper(),))[0]
-        preview_lines.append(f"• {label}: {count} PCS × Rp{unit_price:,} = Rp{count * unit_price:,}".replace(",", "."))
     kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("📨 KONFIRMASI & KIRIM REKAP", callback_data=f"stage8:send:{member_id}")],
+        [InlineKeyboardButton("📨 KIRIM REKAP KE MEMBER", callback_data=f"stage8:send:{member_id}")],
         [InlineKeyboardButton("❌ BATAL", callback_data=f"stage8:cancel:{member_id}")],
     ])
     await message.reply_text(
-        "📋 REKAP OTOMATIS SIAP DIPERIKSA\n\n"
-        f"Total PCS: {len(lines)}\n"
-        f"✅ BELUM AKTIF: {len(success)}\n"
-        f"❌ DITOLAK: {len(failed)}\n"
-        f"❔ UNKNOWN: {len(unknown_results)}\n\n"
-        "💳 RINCIAN PEMBAYARAN\n"
-        + (("\n".join(preview_lines) + "\n") if preview_lines else "Tidak ada hasil yang ditagihkan.\n")
-        + f"Total tagihan: Rp{preview_charge:,}\n".replace(",", ".")
-        + f"Saldo digunakan: Rp{preview_wallet:,}\n".replace(",", ".")
-        + f"Sisa pembayaran: Rp{preview_due:,}\n\n".replace(",", ".")
-        + ("✅ LUNAS" if preview_due == 0 else "⚠️ BELUM LUNAS") + "\n\n"
-        "BOT membaca tanda dan keterangan dari list admin. Periksa hasil dan pembayaran, lalu tekan KONFIRMASI & KIRIM REKAP.\n"
-        "Catatan: list ini dicatat sebagai input admin, bukan respons API mentah IOH.",
-        reply_markup=kb,
+        f"📋 HASIL SIAP DIKIRIM\\n✅ Sukses: {len(success)}\\n❌ Gagal: {len(failed)}\\n"
+        "Tekan tombol KIRIM REKAP KE MEMBER di bawah ini.",
+        reply_markup=kb
     )
+    context.user_data.pop("stage8_collect_member", None)
+    context.user_data.pop("stage8_input_section", None)
+    PENDING_STAGE8_COLLECTING.discard(int(member_id))
     return True
 
 
@@ -2303,42 +1895,59 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     if not q:
         return
     if q.from_user.id not in ADMIN_IDS:
-        await q.answer("Khusus admin.", show_alert=True)
-        return
+        await q.answer("Khusus admin.", show_alert=True); return
     await q.answer()
     _, action, raw_id = q.data.split(":")
     member_id = int(raw_id)
+    if action in ("allok", "allfail"):
+        order = PENDING_STAGE8_ORDERS.get(member_id)
+        if not order:
+            await q.message.reply_text("Data order tidak ditemukan."); return
+        all_lines = [f"{phone} {iccid}" for phone,iccid in order["number_list"]]
+        if action == "allok":
+            success = [line + " ✅" for line in all_lines]; failed=[]
+        else:
+            success=[]; failed=all_lines
+        draft={"member_id":member_id,"success":success,"failed":failed,"all_lines":all_lines}
+        context.user_data["stage8_draft"]=draft
+        save_stage8_draft(member_id, draft)
+        kb=InlineKeyboardMarkup([[InlineKeyboardButton("📨 KIRIM REKAP KE MEMBER",callback_data=f"stage8:send:{member_id}")],[InlineKeyboardButton("✏️ EDIT HASIL PER NOMOR",callback_data=f"stage8:inputall:{member_id}")],[InlineKeyboardButton("❌ BATAL",callback_data=f"stage8:cancel:{member_id}")]])
+        await q.message.reply_text(f"📋 HASIL SIAP DIKIRIM\nSukses: {len(success)}\nGagal: {len(failed)}\nPeriksa kembali sebelum mengirim.",reply_markup=kb)
+        return
+    if action == "inputall":
+        if member_id not in PENDING_STAGE8_ORDERS:
+            await q.message.reply_text("Data order tidak ditemukan.")
+            return
+        context.user_data["stage8_collect_member"] = member_id
+        context.user_data["stage8_input_section"] = "all"
+        prompt = (
+            "Kirim SELURUH HASIL dalam satu pesan, satu nomor per baris.\n"
+            "Beri emoji ✅ pada nomor yang sukses. Nomor tanpa emoji ✅ dihitung gagal.\n"
+            "Untuk nomor gagal, admin boleh menambahkan alasan setelah tanda |.\n\n"
+            "Contoh:\n"
+            "085712345678 1234✅\n"
+            "085812345678 5678 | Data tidak sesuai\n"
+            "085834567890 9012✅"
+        )
+        await q.message.reply_text(prompt)
+        return
     if action == "cancel":
         PENDING_STAGE8_COLLECTING.discard(member_id)
-        existing_draft = PENDING_STAGE8_DRAFTS.get(member_id) or context.user_data.get("stage8_draft") or {}
-        input_admin_id = int(existing_draft.get("admin_id", q.from_user.id) or q.from_user.id)
-        PENDING_STAGE8_ADMIN_INPUT.pop(input_admin_id, None)
-        PENDING_STAGE8_ADMIN_INPUT.pop(int(q.from_user.id), None)
-        release_order_claim(member_id)
+        release_order_claim(member_id, q.from_user.id)
         remove_stage8_draft(member_id)
         context.user_data.pop("stage8_collect_member", None)
         context.user_data.pop("stage8_input_section", None)
+        context.user_data.pop("stage8_success", None)
+        context.user_data.pop("stage8_failed", None)
         context.user_data.pop("stage8_draft", None)
-        order = PENDING_STAGE8_ORDERS.get(member_id)
-        if order:
-            order["status"] = "WAITING_ADMIN_RESULTS"
-            order.pop("result_input_admin", None)
-            persist_pending("order", member_id, order)
-        await q.message.reply_text("Input/konfirmasi hasil dibatalkan. Order tetap tersimpan; saldo belum dipotong.")
-        return
-    if action != "send":
-        await q.message.reply_text("Aksi tidak dikenal. Gunakan tombol pada panel hasil terbaru.")
+        await q.message.reply_text("Pengiriman rekap dibatalkan.")
         return
     draft = PENDING_STAGE8_DRAFTS.get(member_id) or context.user_data.get("stage8_draft")
     order = PENDING_STAGE8_ORDERS.get(member_id)
     if not draft or draft.get("member_id") != member_id or not order:
         await q.message.reply_text("Draf/order tidak tersedia. Tekan PROSES lagi.")
         return
-    if draft.get("input_source") != "ADMIN_SUBMITTED_LIST" or int(draft.get("admin_id", 0)) not in ADMIN_IDS:
-        await q.message.reply_text("Sumber hasil tidak valid. Kirim ulang list hasil melalui panel admin.")
-        return
     success, failed = draft["success"], draft["failed"]
-    unknown = draft.get("unknown", [])
     price_map = dict(order.get("prices") or {key: get_price(key, bool(order.get("vip"))) for key in order.get("providers", [])})
     phone_provider = {}
     for phone, iccid in order["number_list"]:
@@ -2347,87 +1956,79 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     bal = get_balance(member_id)
     wallet_used = min(bal, charge)
     due = charge - wallet_used
-    details = ("SUMBER INPUT: LIST HASIL ADMIN (BUKAN RAW API IOH)\n"
-               + "SUKSES\n" + "\n".join(success) + "\nGAGAL\n" + "\n".join(failed)
-               + "\nUNKNOWN\n" + "\n".join(unknown))
-    provider_counts = {}
-    for item in success:
-        key = stage8_order_key(item)
-        phone = key.split()[0] if key else ""
-        provider = phone_provider.get(phone, "lainnya")
-        provider_counts[provider] = provider_counts.get(provider, 0) + 1
-    payment_lines = []
-    for provider, count in sorted(provider_counts.items()):
-        unit_price = int(price_map.get(provider, 0))
-        label = PROVIDERS.get(provider, (provider.upper(),))[0]
-        payment_lines.append(f"• {label}: {count} PCS × Rp{unit_price:,} = Rp{count * unit_price:,}".replace(",", "."))
-    result_parts = []
-    if success:
-        result_parts.append("✅ ICCID DITERIMA IOH — status nomor: BELUM AKTIF.")
-    if failed:
-        result_parts.append("❌ ICCID DITOLAK IOH — alasan mengikuti respons asli IOH. Nomor ditolak tidak dipotong saldonya.")
-    if unknown:
-        result_parts.append("❔ Nomor UNKNOWN belum dapat dipastikan. Nomor ini tidak ditagihkan dan menunggu verifikasi admin.")
-    result_message = "\n\n".join(result_parts) or "Belum ada hasil yang dapat dikonfirmasi."
+    details = "SUKSES\n" + "\n".join(success) + "\nGAGAL\n" + "\n".join(failed)
+    if success and not failed:
+        result_message = (
+            "🎉 SELURUH NOMOR BERHASIL DIPROSES.\n"
+            "TERIMA KASIH TELAH MENGGUNAKAN LAYANAN BIOMETRIK DSE. 🙏"
+        )
+    elif failed and not success:
+        result_message = (
+            "❌ SELURUH NOMOR BELUM BERHASIL.\n"
+            "Silakan perbaiki data dan lakukan REGISTRASI ULANG DARI AWAL.\n"
+            "Saldo untuk seluruh nomor yang gagal TIDAK DIPOTONG.\n"
+            "Terima kasih telah menggunakan layanan BIOMETRIK DSE. 🙏"
+        )
+    else:
+        result_message = (
+            "✅ Nomor yang berhasil telah diproses. Terima kasih telah menggunakan layanan BIOMETRIK DSE. 🙏\n\n"
+            "❌ Untuk nomor yang gagal, silakan perbaiki data dan lakukan REGISTRASI ULANG DARI AWAL.\n"
+            "Saldo untuk nomor yang gagal TIDAK DIPOTONG. 🙏"
+        )
     payment_message = (
         "✅ PEMBAYARAN LUNAS."
         if due == 0
         else "⚠️ SEGERA LUNASI PEMBAYARAN ANDA."
     )
     text = (
-        f"📋 REKAP PEMERIKSAAN ICCID DSE\n"
-        f"Nomor Order: {order.get('order_ref', '-')}\n"
-        f"Total PCS: {len(order.get('number_list', []))}\n\n✅ ICCID DITERIMA / BELUM AKTIF ({len(success)}):\n" +
+        f"📋 REKAP ORDER BIOMETRIK DSE\n\n✅ SUKSES ({len(success)}):\n" +
         ("\n".join(success) or "Tidak ada") +
-        f"\n\n❌ ICCID DITOLAK IOH ({len(failed)}):\n" + ("\n".join(failed) or "Tidak ada") +
-        f"\n\n❔ UNKNOWN ({len(unknown)}):\n" + ("\n".join(unknown) or "Tidak ada") +
-        f"\nUNKNOWN belum ditagihkan dan menunggu verifikasi admin.\n" +
-        f"\nRINCIAN BIAYA:\n" + ("\n".join(payment_lines) if payment_lines else "Tidak ada hasil yang ditagihkan.") +
-        f"\n\nBiaya pemeriksaan hasil BELUM AKTIF: Rp{charge:,}\n".replace(",", ".") +
+        f"\n\n❌ GAGAL ({len(failed)}):\n" + ("\n".join(failed) or "Tidak ada") +
+        f"\n\nBiaya nomor sukses: Rp{charge:,}\n".replace(",", ".") +
         f"Saldo digunakan: Rp{wallet_used:,}\n".replace(",", ".") +
         f"Sisa pembayaran: Rp{due:,}\n\n".replace(",", ".") +
         result_message + "\n\n" + payment_message
     )
-    # Debit, rekap, dan notifikasi disimpan atomik sebelum pesan dikirim.
-    # Kegagalan Telegram tidak membatalkan transaksi; outbox akan mencoba ulang.
+    # Jangan potong saldo sebelum Telegram mengonfirmasi rekap terkirim.
     if member_id in STAGE8_SENDING:
-        await q.message.reply_text("⏳ Rekap sedang difinalisasi. Tunggu sebentar.")
+        await q.message.reply_text("⏳ Rekap untuk member ini sedang dikirim. Tunggu sebentar.")
         return
     STAGE8_SENDING.add(member_id)
+    try:
+        await safe_send_message(context.bot, chat_id=member_id, text=text)
+    except Exception as exc:
+        logger.exception("Gagal mengirim rekap ke member %s", member_id)
+        await q.message.reply_text(
+            "❌ REKAP BELUM TERKIRIM. Saldo belum dipotong dan draf tetap disimpan. "
+            f"Periksa chat pribadi member (/start) lalu coba lagi. Telegram: {str(exc)[:250]}"
+        )
+        return
+    finally:
+        STAGE8_SENDING.discard(member_id)
+
+    # Hanya setelah pengiriman sukses, saldo dipotong dan rekap disimpan.
     order_ref = str(order.get("order_ref") or f"order:{member_id}:{q.message.message_id}")
     try:
         _new_balance, finalized = finalize_order_once(
             f"debit:{order_ref}", member_id, wallet_used,
             (member_id, order["name"], charge, wallet_used, due, len(success), len(failed), details, int(due == 0)),
-            outbox_text=text,
         )
     except ValueError:
-        await q.message.reply_text("❌ Saldo berubah dan tidak mencukupi. Transaksi belum difinalisasi; periksa saldo dan hubungi admin.")
+        await q.message.reply_text("❌ Saldo berubah dan tidak mencukupi. Rekap tidak diselesaikan; periksa saldo dan hubungi admin.")
         return
-    except Exception:
-        logger.exception("Gagal memfinalisasi order %s", order_ref)
-        await q.message.reply_text("❌ Finalisasi database gagal. Order tetap tersimpan untuk pemeriksaan admin.")
-        return
-    finally:
-        STAGE8_SENDING.discard(member_id)
-
-    try:
-        delivered = await send_pending_outbox(context.bot)
-    except Exception:
-        logger.exception("Pemrosesan outbox gagal setelah finalisasi order %s", order_ref)
-        delivered = 0
-    if get_outbox_status(f"order-recap:debit:{order_ref}") != "SENT":
-        await q.message.reply_text("⚠️ Transaksi dan saldo sudah difinalisasi. Pesan rekap belum terkonfirmasi; sistem akan mencoba ulang otomatis.")
     if not finalized:
-        await q.message.reply_text("ℹ️ Order ini sudah pernah difinalisasi. Tidak ada pemotongan saldo ulang.")
+        PENDING_STAGE8_ORDERS.pop(member_id, None)
+        persist_pending("order", member_id, None)
+        remove_stage8_draft(member_id)
+        release_order_claim(member_id)
+        await q.message.reply_text("⚠️ Order ini sudah pernah diselesaikan. Tidak ada pemotongan saldo ulang.")
+        return
     admin_kb = InlineKeyboardMarkup([[InlineKeyboardButton("💰 SISA BAYAR", callback_data="stage8:dues:0")]])
     await q.message.reply_text(
-        f"REKAP MEMBER {member_id}\nStatus: {'LUNAS' if due == 0 else 'BELUM LUNAS'}\nSisa bayar: Rp{due:,}\nUNKNOWN menunggu: {len(unknown)} nomor".replace(",", "."),
+        f"REKAP MEMBER {member_id}\nStatus: {'LUNAS' if due == 0 else 'BELUM LUNAS'}\nSisa bayar: Rp{due:,}".replace(",", "."),
         reply_markup=admin_kb
     )
     context.user_data.pop("stage8_draft", None)
-    PENDING_STAGE8_ADMIN_INPUT.pop(int(draft.get("admin_id", q.from_user.id) or q.from_user.id), None)
-    PENDING_STAGE8_ADMIN_INPUT.pop(int(q.from_user.id), None)
     remove_stage8_draft(member_id)
     release_order_claim(member_id)
     PENDING_STAGE8_ORDERS.pop(member_id, None)
@@ -2782,23 +2383,13 @@ async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Cancel only the current draft; show one clean home keyboard, never repeat notices."""
     collecting_mid = context.user_data.get("stage8_collect_member")
-    for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "reject_order_member", "reject_prompt_message_id", "awaiting_promo_content"):
+    for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "reject_order_member", "reject_prompt_message_id"):
         context.user_data.pop(key, None)
     if collecting_mid is not None:
         PENDING_STAGE8_COLLECTING.discard(int(collecting_mid))
-        if user := update.effective_user:
-            PENDING_STAGE8_ADMIN_INPUT.pop(int(user.id), None)
-            release_order_claim(int(collecting_mid), int(user.id))
-    msg = update.effective_message
-    user = update.effective_user
-    if not msg or not user:
-        return
-    markup = admin_reply_keyboard() if user.id in ADMIN_IDS else member_reply_keyboard()
-    # No repeated "Proses dibatalkan" message; the home screen itself confirms reset.
-    text = "⚙️ BIOMETRIK DSE\nPANEL ADMIN\n\nPilih fungsi yang ingin dikelola." if user.id in ADMIN_IDS else "✨ MENU UTAMA BIOMETRIK DSE\nPilih layanan melalui keyboard di bawah."
-    await msg.reply_text(text, reply_markup=markup)
+    if update.effective_message:
+        await update.effective_message.reply_text("❌ Proses dibatalkan.")
 
 
 async def finance_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2868,47 +2459,25 @@ async def delete_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
 async def post_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
     if not PROMO_GROUP_ID:
         return
-    config = get_promo_config()
-    custom_text = bool(config.get("text"))
-    caption = (config.get("text") if custom_text else VIP_TEXT) + "\n\nKlik /start di chat pribadi bot untuk memesan."
-    parse_mode = None if custom_text else ParseMode.HTML
+    caption = VIP_TEXT + "\n\nKlik /start di chat pribadi bot untuk memesan."
     try:
-        photo_id = config.get("photo_file_id")
-        if photo_id:
-            sent = await context.bot.send_photo(chat_id=int(PROMO_GROUP_ID), photo=photo_id,
-                caption=caption[:1024], parse_mode=parse_mode)
-        elif VIP_POSTER_PATH.is_file():
+        if VIP_POSTER_PATH.is_file():
             with VIP_POSTER_PATH.open("rb") as poster:
                 sent = await context.bot.send_photo(chat_id=int(PROMO_GROUP_ID), photo=poster,
-                    caption=caption[:1024], parse_mode=parse_mode)
+                    caption=caption, parse_mode=ParseMode.HTML)
         else:
-            sent = await context.bot.send_message(chat_id=int(PROMO_GROUP_ID), text=caption[:4096], parse_mode=parse_mode)
+            sent = await context.bot.send_message(chat_id=int(PROMO_GROUP_ID), text=caption,
+                parse_mode=ParseMode.HTML)
         context.job_queue.run_once(delete_group_promo, when=600,
             data={"chat_id": sent.chat_id, "message_id": sent.message_id},
             name=f"delete_vip_{sent.message_id}")
         logger.info("Promo VIP diposting ke grup; penghapusan dijadwalkan 10 menit lagi.")
+        await notify_members_new_promo(context)
     except Exception:
         logger.exception("Gagal mengirim promo VIP ke grup; periksa PROMO_GROUP_ID dan izin bot.")
 
 
 async def post_init(app: Application) -> None:
-    if app.job_queue:
-        app.job_queue.run_repeating(lambda context: send_pending_outbox(context.bot), interval=60, first=10,
-                                    name="retry_notification_outbox")
-    if app.job_queue:
-        async def scheduled_backup(context):
-            try:
-                path=create_database_backup()
-                logger.info("Backup harian berhasil: %s", path)
-                for admin_id in ADMIN_IDS:
-                    try: await context.bot.send_message(admin_id, f"✅ Backup harian berhasil: {path.name}")
-                    except Exception: logger.exception("Notifikasi backup gagal")
-            except Exception:
-                logger.exception("Backup harian gagal")
-                for admin_id in ADMIN_IDS:
-                    try: await context.bot.send_message(admin_id, "🚨 BACKUP HARIAN GAGAL. Periksa log Railway dan volume DATA_DIR.")
-                    except Exception: logger.exception("Notifikasi backup gagal")
-        app.job_queue.run_daily(scheduled_backup, time=dt_time(hour=3, minute=0, tzinfo=ZoneInfo("Asia/Jakarta")), name="daily_database_backup")
     if app.job_queue and PROMO_GROUP_ID:
         jakarta = ZoneInfo("Asia/Jakarta")
         for hour in (8, 10, 12, 14, 16, 18, 20, 22):
@@ -2935,38 +2504,27 @@ def main() -> None:
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("keuangan", finance_command))
     app.add_handler(CommandHandler("catatmasuk", manual_income_command))
-    app.add_handler(CommandHandler("status", status_command))
-    app.add_handler(CommandHandler("komplain", complaint_command))
-    app.add_handler(CommandHandler("backup", backup_command))
-    app.add_handler(CommandHandler("setstatus", setstatus_command))
     app.add_handler(CommandHandler("menu", group_menu))
-    app.add_handler(CallbackQueryHandler(group_menu_callback, pattern=r"^group:(normal|vip|cancel)$"))
+    app.add_handler(CallbackQueryHandler(group_menu_callback, pattern=r"^group:(normal|vip)$"))
     app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:"))
     app.add_handler(CallbackQueryHandler(list_review_callback, pattern=r"^list:(edit|send|cancel)$"))
     app.add_handler(CallbackQueryHandler(admin_menu_callback, pattern=r"^admin:"))
-    app.add_handler(CallbackQueryHandler(admin_member_export_callback, pattern=r"^adminexport:(all|active|vip|blocked)$"))
-    app.add_handler(CallbackQueryHandler(admin_promo_callback, pattern=r"^adminpromo:(edit|post|delete)$"))
     app.add_handler(CallbackQueryHandler(admin_provider_callback, pattern=r"^adminprov:toggle:(im3|3id|smartfren|xl_axis)$"))
     app.add_handler(CallbackQueryHandler(admin_price_callback, pattern=r"^adminprice:set:(im3|3id|smartfren|xl_axis):(normal|vip)$"))
     app.add_handler(CommandHandler("batal", cancel_command))
     app.add_handler(CallbackQueryHandler(provider_selected, pattern=r"^provider:"))
     app.add_handler(CallbackQueryHandler(stage6_admin_callback, pattern=r"^stage6:(amount|approve|reject):\d+$"))
     app.add_handler(CallbackQueryHandler(stage5_admin_callback, pattern=r"^stage5:(copy|process|cancel|reject):\d+$"))
-    app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel):\d+$"))
+    app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:0$"))
     app.add_handler(CallbackQueryHandler(stage8_paid_callback, pattern=r"^stage8:paid:\d+$"))
-    async def photo_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if await receive_promo_content(update, context):
-            return
-        await receive_payment_proof(update, context)
-    app.add_handler(MessageHandler(filters.PHOTO, photo_router))
+    app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
     app.add_handler(MessageHandler(filters.Document.ALL, receive_number_list))
     # Handler teks umum menangani dua kondisi: input nominal admin dan list member.
     # receive_number_list memanggil receive_admin_amount terlebih dahulu.
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, receive_number_list))
 
-    logger.info("BIOMETRIK DSE berjalan. Mode pemeriksaan ICCID saja; tidak ada biometrik/registrasi.")
-    logger.info("V4.3 aktif: admin mengirim satu list hasil; BOT memvalidasi, membuat rekap dan menghitung tagihan. Input admin dicatat terpisah dari respons API IOH.")
+    logger.info("BIOMETRIK DSE berjalan. Tahap 6: verifikasi admin dan penambahan saldo.")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
