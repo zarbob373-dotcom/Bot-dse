@@ -901,10 +901,24 @@ async def notify_members_new_promo(
             logger.info("Notifikasi animasi grup sebelumnya sudah tidak tersedia.")
     animation = make_promo_animation(title, "BIOMETRIK DSE", "Lihat menu INFO & PROMO")
     caption = (
-        "📢 <b>PEMBERITAHUAN PROMO BIOMETRIK DSE</b>\n\n"
-        "Informasi promo terbaru tersedia melalui menu <b>INFO & PROMO</b> di bot.\n"
-        "Animasi ini tetap tampil sampai diganti pemberitahuan berikutnya.\n\n"
-        "🔒 Jangan pernah membagikan PIN, kata sandi, atau kode OTP."
+        "🤖 <b>BIOMETRIK DSE</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "🛒 <b>TUTORIAL PEMESANAN</b>\n\n"
+        "1. Buka chat pribadi BOT DSE.\n"
+        "2. Tekan tombol <b>ORDER</b>.\n"
+        "3. Pilih provider.\n"
+        "4. Masukkan LIST sesuai format yang diminta bot.\n"
+        "5. Periksa dan konfirmasi pesanan.\n"
+        "6. Tunggu proses admin.\n\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "🔐 <b>PRIVASI &amp; KEAMANAN</b>\n\n"
+        "• Dilarang mengirim nomor telepon atau LIST di grup.\n"
+        "• Semua data order wajib dikirim melalui chat pribadi bot.\n"
+        "• Jangan membagikan PIN, kata sandi, atau kode OTP.\n"
+        "• Pastikan data pesanan sudah benar.\n\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "💬 <b>BANTUAN ADMIN</b>\n\n"
+        "Jika mengalami kendala, silakan hubungi admin melalui tombol di bawah."
     )
     keyboard = InlineKeyboardMarkup([[
         InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")
