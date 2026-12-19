@@ -857,17 +857,7 @@ async def send_member_promo_notice(context: ContextTypes.DEFAULT_TYPE, user_id: 
             "message_id=excluded.message_id,created_at=CURRENT_TIMESTAMP",
             (int(user_id), int(sent.chat_id), int(sent.message_id)),
         )
-    job_data = {
-        "user_id": int(user_id), "chat_id": int(sent.chat_id),
-        "message_id": int(sent.message_id),
-    }
-    if context.job_queue:
-        context.job_queue.run_once(
-            delete_member_notification, when=600, data=job_data,
-            name=f"delete_member_promo_{user_id}_{sent.message_id}",
-        )
-    else:
-        asyncio.create_task(_delete_member_promo_later(context.bot, job_data, 600))
+    # Notifikasi promo pribadi tetap tampil sampai diganti notifikasi berikutnya.
 
 
 async def notify_members_new_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1040,15 +1030,7 @@ async def send_member_tutorial_notice(
             "message_id=excluded.message_id,created_at=CURRENT_TIMESTAMP",
             (int(user_id), int(sent.chat_id), int(sent.message_id)),
         )
-    job_data = {"user_id": int(user_id), "chat_id": int(sent.chat_id), "message_id": int(sent.message_id)}
-    if context.job_queue:
-        context.job_queue.run_once(
-            delete_member_tutorial_notification, when=600, data=job_data,
-            name=f"delete_tutorial_idle_{user_id}",
-        )
-    else:
-        task = asyncio.create_task(_delete_tutorial_after_idle(context.bot, job_data, 600))
-        context.application.bot_data.setdefault("tutorial_idle_tasks", {})[int(user_id)] = task
+    # Tutorial tetap tampil sampai member menekan tombol MENGERTI atau notifikasi baru menggantikannya.
 
 
 async def tutorial_done_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1090,7 +1072,9 @@ async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     caption = (
         "✨ <b>BIOMETRIK DSE</b> ✨\n"
         "Pusat layanan registrasi dan administrasi.\n\n"
-        "Gunakan tombol <b>ORDER</b> atau <b>PANEL MEMBER</b> pada keyboard bawah."
+        "🛒 Untuk melakukan order, gunakan tombol ORDER pada grup resmi. "
+        "Setelah itu, ikuti proses transaksi di chat pribadi bot ini.\n\n"
+        "🔒 Jangan pernah membagikan PIN, kata sandi, atau kode OTP."
     )
     try:
         if not POSTER_PATH.is_file():
@@ -1098,14 +1082,10 @@ async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         with POSTER_PATH.open("rb") as poster:
             await message.reply_photo(
                 photo=poster, caption=caption, parse_mode=ParseMode.HTML,
-                reply_markup=member_main_keyboard(user.id),
             )
     except Exception:
         logger.warning("Poster resmi %s tidak tersedia; menu teks tetap ditampilkan.", POSTER_PATH.name, exc_info=True)
-        await message.reply_text(
-            caption, parse_mode=ParseMode.HTML,
-            reply_markup=member_main_keyboard(user.id),
-        )
+        await message.reply_text(caption, parse_mode=ParseMode.HTML)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3048,7 +3028,6 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:0$"))
     app.add_handler(CallbackQueryHandler(stage8_paid_callback, pattern=r"^stage8:paid:\d+$"))
-    app.add_handler(MessageHandler(filters.Regex(r"^(🛒 ORDER|👤 PANEL MEMBER)$"), member_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
     app.add_handler(MessageHandler(filters.Document.ALL, receive_number_list))
     # Handler teks umum menangani dua kondisi: input nominal admin dan list member.
