@@ -1,7 +1,7 @@
 """BIOMETRIK DSE - build final bersih dengan notifikasi tutorial.
 
 Deep-link provider membuka chat pribadi dan menampilkan tutorial MASUKKAN LIST.
-Notifikasi tutorial dihapus saat tombol ditekan atau setelah sekitar 5 menit.
+Notifikasi tutorial dihapus saat tombol ditekan atau setelah sekitar 10 menit.
 Notifikasi promo tetap terpisah dan dihapus 10 menit sesuai jadwal promo.
 Pemeriksaan prefix hanya indikasi awal, bukan verifikasi operator resmi.
 """
@@ -957,8 +957,8 @@ async def clear_member_tutorial_notification(
             logger.info("Notifikasi tutorial member %s sudah tidak tersedia untuk dihapus.", user_id)
 
 
-async def _delete_tutorial_after_idle(bot, data: dict, delay: int = 300) -> None:
-    """Fallback timer 5 menit ketika JobQueue tidak tersedia."""
+async def _delete_tutorial_after_idle(bot, data: dict, delay: int = 600) -> None:
+    """Fallback timer 10 menit ketika JobQueue tidak tersedia."""
     await asyncio.sleep(delay)
     user_id = int(data["user_id"])
     message_id = int(data["message_id"])
@@ -975,11 +975,11 @@ async def _delete_tutorial_after_idle(bot, data: dict, delay: int = 300) -> None
     try:
         await bot.delete_message(chat_id=chat_id, message_id=message_id)
     except Exception:
-        logger.info("Tutorial member %s sudah tidak tersedia saat timer 5 menit.", user_id)
+        logger.info("Tutorial member %s sudah tidak tersedia saat timer 10 menit.", user_id)
 
 
 async def delete_member_tutorial_notification(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Hapus tutorial setelah sekitar 5 menit tidak ada tindakan pada pemberitahuan."""
+    """Hapus tutorial setelah sekitar 10 menit tidak ada tindakan pada pemberitahuan."""
     data = context.job.data or {}
     user_id = int(data.get("user_id", 0))
     message_id = int(data.get("message_id", 0))
@@ -996,13 +996,13 @@ async def delete_member_tutorial_notification(context: ContextTypes.DEFAULT_TYPE
     try:
         await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
     except Exception:
-        logger.info("Tutorial member %s sudah tidak tersedia setelah 5 menit.", user_id)
+        logger.info("Tutorial member %s sudah tidak tersedia setelah 10 menit.", user_id)
 
 
 async def send_member_tutorial_notice(
     context: ContextTypes.DEFAULT_TYPE, user_id: int, provider_key: str, vip: bool = False
 ) -> None:
-    """Kirim tutorial setelah provider dipilih; hapus saat tombol ditekan atau idle 5 menit."""
+    """Kirim tutorial setelah provider dipilih; hapus saat tombol ditekan atau idle 10 menit."""
     import sqlite3
     await clear_member_tutorial_notification(context, user_id)
     provider_label = PROVIDERS.get(provider_key, (provider_key.upper(), 0))[0]
@@ -1015,7 +1015,7 @@ async def send_member_tutorial_notice(
         "<pre>6285712345678 1234\n6289512345678 5678\n081234567890 9012</pre>"
         "Pemisah yang diterima: spasi, #, koma, atau /. Minimal 3 nomor.\n\n"
         "Tekan tombol di bawah untuk menutup tutorial dan mulai memasukkan LIST. "
-        "Tutorial ini terhapus otomatis setelah sekitar 5 menit tanpa tindakan."
+        "Tutorial ini terhapus otomatis setelah sekitar 10 menit tanpa tindakan."
     )
     keyboard = InlineKeyboardMarkup([[
         InlineKeyboardButton("✅ MENGERTI, MASUKKAN LIST", callback_data="tutorial:start")
@@ -1034,11 +1034,11 @@ async def send_member_tutorial_notice(
     job_data = {"user_id": int(user_id), "chat_id": int(sent.chat_id), "message_id": int(sent.message_id)}
     if context.job_queue:
         context.job_queue.run_once(
-            delete_member_tutorial_notification, when=300, data=job_data,
+            delete_member_tutorial_notification, when=600, data=job_data,
             name=f"delete_tutorial_idle_{user_id}",
         )
     else:
-        task = asyncio.create_task(_delete_tutorial_after_idle(context.bot, job_data, 300))
+        task = asyncio.create_task(_delete_tutorial_after_idle(context.bot, job_data, 600))
         context.application.bot_data.setdefault("tutorial_idle_tasks", {})[int(user_id)] = task
 
 
