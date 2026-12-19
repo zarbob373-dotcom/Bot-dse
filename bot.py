@@ -1134,11 +1134,10 @@ async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         )
         return
     caption = (
-        "✨ <b>BIOMETRIK DSE</b> ✨\n"
-        "Pusat layanan registrasi dan administrasi.\n\n"
-        "🛒 Untuk melakukan order, gunakan tombol ORDER pada grup resmi. "
-        "Setelah itu, ikuti proses transaksi di chat pribadi bot ini.\n\n"
-        "🔒 Jangan pernah membagikan PIN, kata sandi, atau kode OTP."
+        "👑 <b>BIOMETRIK DSE</b> 👑\n"
+        "✨ <b>PANEL MEMBER</b> ✨\n\n"
+        "Selamat datang! Silakan pilih layanan melalui panel di bawah.\n\n"
+        "🔐 Jaga kerahasiaan PIN, kata sandi, dan kode OTP."
     )
     try:
         if not POSTER_PATH.is_file():
@@ -1146,10 +1145,14 @@ async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         with POSTER_PATH.open("rb") as poster:
             await message.reply_photo(
                 photo=poster, caption=caption, parse_mode=ParseMode.HTML,
+                reply_markup=member_panel_inline_keyboard(user.id),
             )
     except Exception:
         logger.warning("Poster resmi %s tidak tersedia; menu teks tetap ditampilkan.", POSTER_PATH.name, exc_info=True)
-        await message.reply_text(caption, parse_mode=ParseMode.HTML)
+        await message.reply_text(
+            caption, parse_mode=ParseMode.HTML,
+            reply_markup=member_panel_inline_keyboard(user.id),
+        )
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
