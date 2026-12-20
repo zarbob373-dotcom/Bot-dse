@@ -542,16 +542,15 @@ def remove_stage8_draft(member_id: int) -> None:
 
 
 MEMBER_REWARD_TIERS = [
-    ("bronze", "🥉 BRONZE", 10),
-    ("silver", "🥈 SILVER", 25),
-    ("gold", "🥇 GOLD", 50),
-    ("platinum", "💎 PLATINUM", 100),
-    ("diamond", "👑 DIAMOND", 250),
+    ("bronze", "🥉 BONUS 1 PCS", 10, 1),
+    ("silver", "🥈 BONUS 3 PCS", 25, 3),
+    ("gold", "🥇 BONUS 5 PCS", 50, 5),
+    ("platinum", "💎 BONUS 10 PCS", 100, 10),
 ]
 
 
-def member_reward_progress(member_id: int) -> tuple[int, list[tuple[str, str, int]], list[str]]:
-    """Count only completed successful numbers and return earned tiers."""
+def member_reward_progress(member_id: int) -> tuple[int, list[tuple[str, str, int, int]], list[str]]:
+    """Count completed successful registrations and return earned free-PCS milestones."""
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
         row = conn.execute(
@@ -570,97 +569,100 @@ def member_reward_progress(member_id: int) -> tuple[int, list[tuple[str, str, in
 def member_reward_text(member_id: int) -> str:
     total, tiers, earned = member_reward_progress(member_id)
     next_tier = next((item for item in tiers if total < item[2]), None)
+    total_free = sum(item[3] for item in tiers if item[0] in earned)
     lines = [
-        "🎁 <b>DSE MEMBER REWARDS</b>",
+        "🎁 <b>HADIAH GRATIS REGISTRASI DSE</b>",
         "━━━━━━━━━━━━━━━━━━",
-        f"📊 Total nomor sukses: <b>{total}</b>",
+        f"📊 Total registrasi sukses: <b>{total} PCS</b>",
+        f"🎟️ Total bonus gratis tercatat: <b>{total_free} PCS</b>",
         "",
-        "🏆 <b>PENCAPAIAN MEMBER</b>",
+        "🎁 <b>HADIAH BERDASARKAN AKUMULASI PCS SUKSES</b>",
     ]
-    for key, label, target in tiers:
-        state = "✅ TERCAPAI" if key in earned or total >= target else "🔒 BELUM TERCAPAI"
-        lines.append(f"{label} — {target} order sukses · {state}")
+    for key, label, target, free_pcs in tiers:
+        state = "✅ DIDAPATKAN" if key in earned or total >= target else "🔒 BELUM"
+        lines.append(f"{label} — {target} PCS sukses · {state}")
     if next_tier:
-        lines.append(f"\n🎯 Berikutnya: <b>{next_tier[1]}</b> — kurang <b>{next_tier[2]-total}</b> nomor sukses.")
+        lines.append(f"\n🎯 Target berikutnya: <b>{next_tier[3]} PCS GRATIS</b> setelah {next_tier[2]} PCS sukses (kurang {next_tier[2]-total} PCS).")
     else:
-        lines.append("\n👑 Semua tingkatan pencapaian telah diraih!")
-    lines.append("\nLevel merupakan lencana pencapaian otomatis. Tidak ada bonus saldo/tunai yang dijanjikan dalam program ini.")
+        lines.append("\n🎉 Semua tingkatan hadiah telah dicapai!")
+    lines.append("\nℹ️ Hanya registrasi sukses yang dihitung. PCS gagal/tidak selesai tidak masuk hitungan. Bonus berupa gratis registrasi, bukan saldo atau uang tunai. Hubungi admin untuk menggunakan bonus.")
     return "\n".join(lines)
 
 
 async def process_member_reward_milestones(bot, member_id: int) -> None:
-    """Award each milestone once after an order recap has been finalized."""
+    """Record each free-registration reward once after a completed order recap."""
     import sqlite3
     total, tiers, _earned = member_reward_progress(member_id)
     newly_awarded = []
     with sqlite3.connect(DB_PATH, timeout=30) as conn:
-        for key, label, target in tiers:
+        for key, label, target, free_pcs in tiers:
             if total >= target:
                 cur = conn.execute(
                     "INSERT OR IGNORE INTO member_reward_awards(member_id,tier_key) VALUES(?,?)",
                     (int(member_id), key),
                 )
                 if cur.rowcount:
-                    newly_awarded.append((label, target))
+                    newly_awarded.append((label, target, free_pcs))
     if not newly_awarded:
         return
-    for label, target in newly_awarded:
+    for label, target, free_pcs in newly_awarded:
         try:
             await bot.send_message(
                 chat_id=int(member_id),
                 text=(
-                    f"🎉 <b>PENCAPAIAN BARU!</b>\n\nAnda mencapai level <b>{label}</b> "
-                    f"setelah mengumpulkan {total} nomor sukses.\n"
+                    f"🎉 <b>HADIAH GRATIS REGISTRASI DIDAPATKAN!</b>\n\n"
+                    f"Anda mencapai {target} PCS registrasi sukses dan memperoleh "
+                    f"<b>{free_pcs} PCS GRATIS REGISTRASI</b>.\n"
+                    "Bonus tercatat otomatis. Hubungi admin untuk menggunakan bonus ini.\n"
                     "Terima kasih telah menggunakan BIOMETRIK DSE!"
                 ),
                 parse_mode=ParseMode.HTML,
             )
         except Exception:
-            logger.info("Notifikasi reward pribadi belum terkirim ke member %s.", member_id)
+            logger.info("Notifikasi hadiah pribadi belum terkirim ke member %s.", member_id)
         if PROMO_GROUP_ID:
             try:
                 await bot.send_message(
                     chat_id=int(PROMO_GROUP_ID),
                     text=(
-                        "🏆 <b>PENCAPAIAN MEMBER BIOMETRIK DSE</b>\n"
+                        "🎁 <b>HADIAH MEMBER BIOMETRIK DSE!</b>\n"
                         "━━━━━━━━━━━━━━━━━━\n"
-                        f"Seorang member berhasil mencapai level <b>{label}</b>! 🎉\n"
-                        "Terus tingkatkan pencapaian melalui order yang berhasil diselesaikan.\n"
-                        "📋 Buka PANEL MENU untuk melihat program DSE Member Rewards."
+                        f"Seorang member mencapai {target} PCS sukses dan mendapat "
+                        f"<b>{free_pcs} PCS GRATIS REGISTRASI</b>! 🎉\n"
+                        "Kumpulkan registrasi sukses untuk mendapatkan hadiah gratis registrasi."
                     ),
                     parse_mode=ParseMode.HTML,
                 )
             except Exception:
-                logger.exception("Pengumuman reward grup gagal dikirim.")
+                logger.exception("Pengumuman hadiah grup gagal dikirim.")
 
 
 async def publish_member_rewards_campaign(bot) -> None:
-    """Publish the rewards-program promotion once and keep it in the group."""
+    """Publish the free-registration rewards campaign once in the group."""
     if not PROMO_GROUP_ID or get_setting("member_rewards_campaign_message_id", ""):
         return
     campaign = (
-        "🎁 <b>PROGRAM DSE MEMBER REWARDS RESMI DIBUKA!</b>\n"
+        "🎁 <b>PROGRAM GRATIS REGISTRASI PER PCS BIOMETRIK DSE!</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
-        "Setiap nomor yang berhasil diselesaikan akan menambah pencapaian member. "
-        "Kumpulkan order sukses dan raih tingkatan berikut:\n\n"
-        "🥉 BRONZE — 10 nomor sukses\n"
-        "🥈 SILVER — 25 nomor sukses\n"
-        "🥇 GOLD — 50 nomor sukses\n"
-        "💎 PLATINUM — 100 nomor sukses\n"
-        "👑 DIAMOND — 250 nomor sukses\n\n"
-        "🤖 Perhitungan dilakukan otomatis oleh bot setelah rekap order selesai. "
-        "Order gagal dan order yang belum selesai tidak dihitung.\n"
-        "🔐 Data saldo dan detail transaksi tetap pribadi.\n"
-        "📲 Tekan 🟦 PANEL MENU lalu pilih 🎁 HADIAH MEMBER untuk melihat progres."
+        "Kumpulkan registrasi yang berhasil diselesaikan dan dapatkan bonus gratis registrasi:\n\n"
+        "🥉 <b>10 PCS sukses</b> → GRATIS 1 PCS\n"
+        "🥈 <b>25 PCS sukses</b> → GRATIS 3 PCS\n"
+        "🥇 <b>50 PCS sukses</b> → GRATIS 5 PCS\n"
+        "💎 <b>100 PCS sukses</b> → GRATIS 10 PCS\n\n"
+        "🤖 Hitungan dan pencatatan hadiah dilakukan otomatis setelah rekap order selesai. "
+        "Registrasi gagal atau belum selesai tidak dihitung. Setiap tingkatan hanya diberikan satu kali.\n"
+        "🎟️ Hadiah berupa PCS gratis registrasi, bukan saldo atau uang tunai. "
+        "Hubungi admin untuk menggunakan bonus yang sudah didapat.\n"
+        "📲 Buka 🟦 PANEL MENU → 🎁 HADIAH MEMBER untuk melihat progres."
     )
     try:
         sent = await bot.send_message(
             chat_id=int(PROMO_GROUP_ID), text=campaign, parse_mode=ParseMode.HTML
         )
         set_setting("member_rewards_campaign_message_id", str(sent.message_id))
-        logger.info("Promosi DSE Member Rewards dipublikasikan di grup.")
+        logger.info("Promosi gratis registrasi per PCS dipublikasikan di grup.")
     except Exception:
-        logger.exception("Gagal mempublikasikan promosi DSE Member Rewards di grup.")
+        logger.exception("Gagal mempublikasikan promosi gratis registrasi per PCS di grup.")
 
 
 def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple) -> tuple[int, bool]:
