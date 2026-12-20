@@ -609,8 +609,8 @@ async def process_member_reward_milestones(bot, member_id: int) -> None:
             await bot.send_message(
                 chat_id=int(member_id),
                 text=(
-                    f"🎉 <b>PENCAPAIAN BARU!</b>\\n\\nAnda mencapai level <b>{label}</b> "
-                    f"setelah mengumpulkan {total} nomor sukses.\\n"
+                    f"🎉 <b>PENCAPAIAN BARU!</b>\n\nAnda mencapai level <b>{label}</b> "
+                    f"setelah mengumpulkan {total} nomor sukses.\n"
                     "Terima kasih telah menggunakan BIOMETRIK DSE!"
                 ),
                 parse_mode=ParseMode.HTML,
@@ -622,10 +622,10 @@ async def process_member_reward_milestones(bot, member_id: int) -> None:
                 await bot.send_message(
                     chat_id=int(PROMO_GROUP_ID),
                     text=(
-                        "🏆 <b>PENCAPAIAN MEMBER BIOMETRIK DSE</b>\\n"
-                        "━━━━━━━━━━━━━━━━━━\\n"
-                        f"Seorang member berhasil mencapai level <b>{label}</b>! 🎉\\n"
-                        "Terus tingkatkan pencapaian melalui order yang berhasil diselesaikan.\\n"
+                        "🏆 <b>PENCAPAIAN MEMBER BIOMETRIK DSE</b>\n"
+                        "━━━━━━━━━━━━━━━━━━\n"
+                        f"Seorang member berhasil mencapai level <b>{label}</b>! 🎉\n"
+                        "Terus tingkatkan pencapaian melalui order yang berhasil diselesaikan.\n"
                         "📋 Buka PANEL MENU untuk melihat program DSE Member Rewards."
                     ),
                     parse_mode=ParseMode.HTML,
@@ -639,18 +639,18 @@ async def publish_member_rewards_campaign(bot) -> None:
     if not PROMO_GROUP_ID or get_setting("member_rewards_campaign_message_id", ""):
         return
     campaign = (
-        "🎁 <b>PROGRAM DSE MEMBER REWARDS RESMI DIBUKA!</b>\\n"
-        "━━━━━━━━━━━━━━━━━━\\n"
+        "🎁 <b>PROGRAM DSE MEMBER REWARDS RESMI DIBUKA!</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
         "Setiap nomor yang berhasil diselesaikan akan menambah pencapaian member. "
-        "Kumpulkan order sukses dan raih tingkatan berikut:\\n\\n"
-        "🥉 BRONZE — 10 nomor sukses\\n"
-        "🥈 SILVER — 25 nomor sukses\\n"
-        "🥇 GOLD — 50 nomor sukses\\n"
-        "💎 PLATINUM — 100 nomor sukses\\n"
-        "👑 DIAMOND — 250 nomor sukses\\n\\n"
+        "Kumpulkan order sukses dan raih tingkatan berikut:\n\n"
+        "🥉 BRONZE — 10 nomor sukses\n"
+        "🥈 SILVER — 25 nomor sukses\n"
+        "🥇 GOLD — 50 nomor sukses\n"
+        "💎 PLATINUM — 100 nomor sukses\n"
+        "👑 DIAMOND — 250 nomor sukses\n\n"
         "🤖 Perhitungan dilakukan otomatis oleh bot setelah rekap order selesai. "
-        "Order gagal dan order yang belum selesai tidak dihitung.\\n"
-        "🔐 Data saldo dan detail transaksi tetap pribadi.\\n"
+        "Order gagal dan order yang belum selesai tidak dihitung.\n"
+        "🔐 Data saldo dan detail transaksi tetap pribadi.\n"
         "📲 Tekan 🟦 PANEL MENU lalu pilih 🎁 HADIAH MEMBER untuk melihat progres."
     )
     try:
