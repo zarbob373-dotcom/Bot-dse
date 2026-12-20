@@ -605,22 +605,24 @@ async def upsert_group_announcement(
         "Jangan pernah membagikan PIN, kata sandi, atau kode OTP.\n"
         "━━━━━━━━━━━━━━━━━━"
     )
+    # Telegram tidak menyediakan warna emas kustom untuk tombol inline.
+    # Biarkan gaya tombol mengikuti tema Telegram; identitas emas ada pada poster panel.
     keyboard = InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🛒 ORDER", callback_data="group:order", style="success"),
-            InlineKeyboardButton("🎁 PROMO", url=private_panel_url("promo"), style="primary"),
+            InlineKeyboardButton("🛒 ORDER", callback_data="group:order"),
+            InlineKeyboardButton("🎁 PROMO", url=private_panel_url("promo")),
         ],
         [
-            InlineKeyboardButton("💰 SALDO", url=private_panel_url("balance"), style="primary"),
-            InlineKeyboardButton("💳 TOP UP", url=private_panel_url("topup"), style="success"),
+            InlineKeyboardButton("💰 SALDO", url=private_panel_url("balance")),
+            InlineKeyboardButton("💳 TOP UP", url=private_panel_url("topup")),
         ],
         [
-            InlineKeyboardButton("📋 RIWAYAT ORDER", url=private_panel_url("history"), style="primary"),
-            InlineKeyboardButton("🧾 RIWAYAT TOP UP", url=private_panel_url("topup_history"), style="primary"),
+            InlineKeyboardButton("📋 RIWAYAT ORDER", url=private_panel_url("history")),
+            InlineKeyboardButton("🧾 RIWAYAT TOP UP", url=private_panel_url("topup_history")),
         ],
         [
-            InlineKeyboardButton("👤 PROFIL", url=private_panel_url("profile"), style="primary"),
-            InlineKeyboardButton("💬 BANTUAN ADMIN", url=private_panel_url("contact"), style="danger"),
+            InlineKeyboardButton("👤 PROFIL", url=private_panel_url("profile")),
+            InlineKeyboardButton("💬 BANTUAN ADMIN", url=private_panel_url("contact")),
         ],
     ])
 
