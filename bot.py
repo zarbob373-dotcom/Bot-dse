@@ -34,7 +34,7 @@ try:
     load_dotenv(BASE_DIR / ".env")
 except ImportError:
     pass
-POSTER_PATH = BASE_DIR / "biometrik_dse_menu.png"  # poster resmi menu/provider dari repository
+POSTER_PATH = BASE_DIR / "biometrik_dse_menu_gold.jpg"  # poster menu/provider tema hitam-emas
 VIP_POSTER_PATH = BASE_DIR / "promo_vip_dse.png"  # poster resmi promo VIP dari repository
 PROMO_GROUP_ID = (os.getenv("PROMO_GROUP_ID") or os.getenv("ID_GROUP_PROMO") or "").strip()
 QRIS_PATH = BASE_DIR / "qris_dse_store.jpg"
