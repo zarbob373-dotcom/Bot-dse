@@ -316,9 +316,9 @@ def member_queue_status_text(member_id: int) -> str:
 
     if not latest:
         return (
-            "🎫 <b>CEK ANTRIAN BIOMETRIK DSE</b>\\n"
-            "━━━━━━━━━━━━━━━━━━\\n"
-            "Belum ada pesanan yang tercatat dalam antrian Anda.\\n\\n"
+            "🎫 <b>CEK ANTRIAN BIOMETRIK DSE</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "Belum ada pesanan yang tercatat dalam antrian Anda.\n\n"
             "Waktu antrian akan mulai dihitung saat pesanan masuk ke antrian admin, "
             "dan berhenti ketika rekap berhasil dikirim."
         )
@@ -359,8 +359,8 @@ def member_queue_status_text(member_id: int) -> str:
         lines.append(f"Waktu pengerjaan: <b>{format_queue_duration(process_seconds)}</b>")
     lines.append(f"TOTAL DURASI: <b>{format_queue_duration(total_seconds)}</b>")
     if not recap_at and status in {"WAITING_ADMIN", "PROCESSING"}:
-        lines.append("\\n⏱ Waktu terus berjalan sampai rekap berhasil dikirim.")
-    return "\\n".join(lines)
+        lines.append("\n⏱ Waktu terus berjalan sampai rekap berhasil dikirim.")
+    return "\n".join(lines)
 
 
 def save_stage8_draft(member_id: int, draft: dict) -> None:
@@ -1575,13 +1575,13 @@ async def member_reply_keyboard_handler(update: Update, context: ContextTypes.DE
     register_member(user.id)
     if text == "🟦 PANEL MENU":
         await message.reply_text(
-            "🤖 <b>BIOMETRIK DSE — PANEL MENU</b>\\n\\nPilih layanan member:",
+            "🤖 <b>BIOMETRIK DSE — PANEL MENU</b>\n\nPilih layanan member:",
             parse_mode=ParseMode.HTML,
             reply_markup=member_panel_inline_keyboard(user.id),
         )
     else:
         await message.reply_text(
-            "🤖 <b>BIOMETRIK DSE — PANEL ORDER</b>\\n\\nPilih jenis layanan:",
+            "🤖 <b>BIOMETRIK DSE — PANEL ORDER</b>\n\nPilih jenis layanan:",
             parse_mode=ParseMode.HTML,
             reply_markup=member_order_panel_keyboard(user.id),
         )
@@ -1605,11 +1605,11 @@ async def order_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYP
             "Pilih VIP dari PANEL ORDER untuk menggunakan tarif promo VIP."
         )
         await q.message.reply_text(
-            "🎁 <b>INFO PROMO BIOMETRIK DSE</b>\\n\\n"
-            + vip_info + "\\n\\n"
-            + "⚡ <b>PROMO KHUSUS</b>\\n"
+            "🎁 <b>INFO PROMO BIOMETRIK DSE</b>\n\n"
+            + vip_info + "\n\n"
+            + "⚡ <b>PROMO KHUSUS</b>\n"
             + (special_text if special_enabled else "Promo khusus sedang nonaktif.")
-            + "\\n\\n⏰ Promo dasar: 08.00, 10.00, 12.00, 14.00, 16.00, 18.00, 20.00, dan 22.00 WIB. "
+            + "\n\n⏰ Promo dasar: 08.00, 10.00, 12.00, 14.00, 16.00, 18.00, 20.00, dan 22.00 WIB. "
             + "Promo khusus dijadwalkan 20 menit setelah promo dasar.",
             parse_mode=ParseMode.HTML,
             reply_markup=member_main_keyboard(uid),
