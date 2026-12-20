@@ -4188,38 +4188,76 @@ async def post_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def post_special_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Separate special promotion, scheduled 20 minutes after each base promotion."""
+    """Rotate the group notice GIF and currently active provider promos every minute."""
     if not PROMO_GROUP_ID:
         return
-    if get_setting("special_promo_enabled", "1") != "1":
-        logger.info("Promo khusus dinonaktifkan; jadwal promo dasar tetap berjalan.")
-        return
-    special_text = get_setting("special_promo_text", SPECIAL_PROMO_TEXT).strip()
-    if not special_text:
-        logger.info("Teks promo khusus dihapus; jadwal promo dasar tetap berjalan.")
-        return
-    caption = html.escape(special_text) + "\n\nDetail promo tersedia melalui menu INFO &amp; PROMO di chat pribadi bot."
+    chat_id = int(PROMO_GROUP_ID)
     try:
-        if VIP_POSTER_PATH.is_file():
-            with VIP_POSTER_PATH.open("rb") as poster:
-                sent = await context.bot.send_photo(
-                    chat_id=int(PROMO_GROUP_ID), photo=poster,
-                    caption=caption, parse_mode=ParseMode.HTML,
+        previous_id = get_setting("group_rotation_message_id", "")
+        if previous_id:
+            try:
+                await context.bot.delete_message(chat_id=chat_id, message_id=int(previous_id))
+            except Exception:
+                logger.info("Pesan rotasi grup sebelumnya sudah tidak tersedia.")
+
+        promos = get_current_provider_promos()
+        last_type = get_setting("group_rotation_last_type", "gif")
+        show_provider_promo = bool(promos) and last_type != "promo"
+
+        if show_provider_promo:
+            rows = []
+            details = []
+            for promo in promos:
+                key = str(promo["provider_key"])
+                label = PROVIDERS[key][0]
+                price = f"Rp{int(promo['price']):,}".replace(",", ".")
+                details.append(
+                    f"🔥 <b>{html.escape(label)}</b>\n"
+                    f"💰 Harga: <b>{price}/PCS</b>\n"
+                    f"📦 Minimal: <b>{int(promo['min_qty'])} PCS</b>\n"
+                    f"⏰ Sampai: <b>{provider_promo_time_label(promo['ends_at'])}</b>"
                 )
-        else:
-            sent = await context.bot.send_message(
-                chat_id=int(PROMO_GROUP_ID), text=caption,
-                parse_mode=ParseMode.HTML,
+                rows.append([InlineKeyboardButton(
+                    f"🎁 PILIH {label.upper()}",
+                    url=f"https://t.me/{BOT_USERNAME}?start=promo_{int(promo['id'])}"
+                )])
+            caption = (
+                "🎁 <b>PROMO KHUSUS BIOMETRIK DSE</b>\n"
+                "━━━━━━━━━━━━━━━━━━\n"
+                + "\n\n".join(details)
+                + "\n\nPilih provider promo melalui tombol di bawah."
             )
-        context.job_queue.run_once(
-            delete_group_promo, when=600,
-            data={"chat_id": sent.chat_id, "message_id": sent.message_id},
-            name=f"delete_special_promo_{sent.message_id}",
-        )
-        logger.info("Promo khusus diposting terpisah; penghapusan dijadwalkan 10 menit lagi.")
-        await notify_members_new_promo(context, "PROMO KHUSUS TERSEDIA")
+            if VIP_POSTER_PATH.is_file():
+                with VIP_POSTER_PATH.open("rb") as poster:
+                    sent = await context.bot.send_photo(
+                        chat_id=chat_id, photo=poster, caption=caption,
+                        parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows),
+                    )
+            else:
+                sent = await context.bot.send_message(
+                    chat_id=chat_id, text=caption, parse_mode=ParseMode.HTML,
+                    reply_markup=InlineKeyboardMarkup(rows),
+                )
+            set_setting("group_rotation_last_type", "promo")
+            logger.info("Notifikasi promo provider aktif ditampilkan pada rotasi 1 menit.")
+        else:
+            # Reuse the established group GIF notice, which also replaces its prior GIF.
+            await notify_members_new_promo(context, "NOTIFIKASI BIOMETRIK DSE")
+            import sqlite3
+            with sqlite3.connect(DB_PATH) as conn:
+                row = conn.execute(
+                    "SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1"
+                ).fetchone()
+            if not row:
+                return
+            set_setting("group_rotation_last_type", "gif")
+            set_setting("group_rotation_message_id", str(int(row[1])))
+            logger.info("GIF notifikasi grup ditampilkan pada rotasi 1 menit.")
+            return
+
+        set_setting("group_rotation_message_id", str(int(sent.message_id)))
     except Exception:
-        logger.exception("Gagal mengirim promo khusus ke grup.")
+        logger.exception("Gagal menjalankan rotasi GIF dan promo provider di grup.")
 
 
 async def post_init(app: Application) -> None:
@@ -4231,12 +4269,13 @@ async def post_init(app: Application) -> None:
                 time=dt_time(hour=hour, minute=0, tzinfo=jakarta),
                 name=f"promo_vip_group_{hour:02d}00",
             )
-            app.job_queue.run_daily(
-                post_special_group_promo,
-                time=dt_time(hour=hour, minute=20, tzinfo=jakarta),
-                name=f"promo_special_group_{hour:02d}20",
-            )
-        logger.info("Promo dasar aktif 08.00–22.00 WIB tiap 2 jam; promo khusus terpisah pada :20. Pesan promo terjadwal dihapus setelah 10 menit; GIF notifikasi grup tetap sampai diganti.")
+        app.job_queue.run_repeating(
+            post_special_group_promo,
+            interval=60,
+            first=5,
+            name="group_provider_promo_rotation_60s",
+        )
+        logger.info("Promo dasar tetap aktif tiap 2 jam; GIF notifikasi dan promo provider aktif bergantian setiap 1 menit mengikuti periode promo provider.")
         # Pastikan panel utama grup selalu tersedia setelah bot mulai.
         try:
             await upsert_group_announcement(
