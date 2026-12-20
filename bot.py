@@ -585,114 +585,14 @@ def group_order_keyboards() -> tuple[InlineKeyboardMarkup, InlineKeyboardMarkup]
     return InlineKeyboardMarkup(normal_rows), InlineKeyboardMarkup(vip_rows)
 
 def build_typewriter_notice_gif() -> io.BytesIO:
-    """Neon GIF harga NORMAL: satu provider per layar, harga langsung dari database."""
-    from PIL import Image, ImageDraw, ImageFont, ImageFilter
-    import math
-
-    width, height = 1024, 576
-    font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-
-    def font(size: int):
-        try:
-            return ImageFont.truetype(font_path, size)
-        except OSError:
-            return ImageFont.load_default()
-
-    title_font = font(76)
-    label_font = font(34)
-    provider_font = font(100)
-    price_font = font(112)
-    footer_font = font(30)
-
-    providers = [
-        ("IM3", "im3"),
-        ("3ID", "3id"),
-        ("SMARTFREN", "smartfren"),
-        ("XL / AXIS", "xl_axis"),
-    ]
-    entries = []
-    for label, key in providers:
-        price = f"{get_price(key, vip=False):,}".replace(",", ".")
-        name_font = provider_font
-        while name_font.getlength(label) > 470 and getattr(name_font, "size", 100) > 58:
-            name_font = font(name_font.size - 4)
-        amount_font = price_font
-        while amount_font.getlength(price) > 360 and getattr(amount_font, "size", 112) > 64:
-            amount_font = font(amount_font.size - 4)
-        entries.append((label, price, name_font, amount_font))
-
-    # Latar navy dengan cahaya lembut seperti GIF referensi.
-    base = Image.new("RGB", (width, height))
-    pix = base.load()
-    for y in range(height):
-        for x in range(width):
-            glow = max(0.0, 1.0 - math.sqrt(((x - 500) / 780) ** 2 + ((y - 290) / 500) ** 2))
-            pix[x, y] = (
-                int(3 + 4 * glow),
-                int(5 + 5 * glow),
-                int(24 + 25 * glow),
-            )
-
-    frames = []
-    frames_per_provider = 18
-    transition_frames = 6
-    total_frames = len(entries) * (frames_per_provider + transition_frames)
-
-    for frame_index in range(total_frames):
-        provider_index = (frame_index // (frames_per_provider + transition_frames)) % len(entries)
-        local_frame = frame_index % (frames_per_provider + transition_frames)
-        label, price, name_font, amount_font = entries[provider_index]
-
-        shift = 0
-        alpha = 255
-        if local_frame >= frames_per_provider:
-            progress = (local_frame - frames_per_provider + 1) / transition_frames
-            shift = int(90 * progress)
-            alpha = int(255 * (1 - progress * 0.35))
-
-        frame = base.copy().convert("RGBA")
-
-        # Garis cahaya neon cyan dan ungu di sekeliling kartu.
-        glow_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        gd = ImageDraw.Draw(glow_layer)
-        gd.rounded_rectangle((12, 220, width - 12, 438), radius=38,
-                             outline=(34, 164, 255, 220), width=10)
-        gd.line((45, 224, width - 45, 224), fill=(180, 66, 255, 210), width=5)
-        gd.line((45, 434, width - 45, 434), fill=(72, 120, 255, 220), width=5)
-        blurred = glow_layer.filter(ImageFilter.GaussianBlur(16))
-        frame = Image.alpha_composite(frame, blurred)
-        frame = Image.alpha_composite(frame, glow_layer)
-
-        draw = ImageDraw.Draw(frame)
-        draw.text((width // 2, 78), "BIOMETRIK DSE", font=title_font,
-                  fill=(247, 76, 255, 255), anchor="mm",
-                  stroke_width=3, stroke_fill=(108, 22, 190, 255))
-        draw.line((220, 132, 804, 132), fill=(137, 52, 255, 220), width=3)
-
-        draw.rounded_rectangle((14, 220, width - 14, 438), radius=38,
-                               outline=(75, 126, 255, 190), width=3)
-
-        # Provider putih dan harga kuning dalam satu baris, hanya NORMAL.
-        name_x = 82 + shift
-        price_x = 686 + shift
-        draw.text((name_x, 330), label, font=name_font,
-                  fill=(255, 255, 255, alpha), anchor="lm",
-                  stroke_width=1, stroke_fill=(180, 205, 255, alpha))
-        draw.text((price_x, 330), price, font=amount_font,
-                  fill=(255, 205, 28, alpha), anchor="mm",
-                  stroke_width=2, stroke_fill=(120, 75, 0, alpha))
-
-        draw.text((width // 2, 500), "HARGA NORMAL  •  BIOMETRIK DSE",
-                  font=footer_font, fill=(177, 190, 255, 255), anchor="mm")
-        frames.append(frame.convert("RGB"))
-
-    output = io.BytesIO()
-    frames[0].save(
-        output, format="GIF", save_all=True, append_images=frames[1:],
-        duration=110, loop=0, optimize=True, disposal=2,
-    )
+    """Kirim GIF harga NORMAL asli dari repository tanpa mengubah byte apa pun."""
+    gif_path = BASE_DIR / "HARGA GIF.gif"
+    if not gif_path.is_file():
+        raise FileNotFoundError(f"File GIF harga NORMAL tidak ditemukan: {gif_path.name}")
+    with gif_path.open("rb") as source:
+        output = io.BytesIO(source.read())
     output.seek(0)
-    output.name = "biometrik_dse_harga_normal_neon.gif"
+    output.name = "HARGA GIF.gif"
     return output
 
 
