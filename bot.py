@@ -1027,7 +1027,7 @@ def admin_main_keyboard() -> InlineKeyboardMarkup:
          InlineKeyboardButton("⚙️ HARGA PROVIDER", callback_data="admin:prices")],
         [InlineKeyboardButton("🚦 STATUS PROVIDER", callback_data="admin:providers"),
          InlineKeyboardButton("🚨 MODE DARURAT", callback_data="admin:emergency")],
-        [InlineKeyboardButton("🎁 PROMO VIP", callback_data="admin:promos")],
+        [InlineKeyboardButton("🎁 KELOLA PROMO", callback_data="admin:promos")],
     ])
 
 
@@ -1964,19 +1964,25 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             f"<b>Teks promo khusus:</b>\n{html.escape(current_special)[:1200] if current_special else 'Belum ada teks promo khusus.'}",
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("✏️ EDIT TEKS PROMO KHUSUS", callback_data="admin:promo_edit")],
+                [InlineKeyboardButton("➕ BUAT PROMO BARU", callback_data="admin:promo_create")],
+                [InlineKeyboardButton("✏️ EDIT PROMO AKTIF", callback_data="admin:promo_edit")],
                 [InlineKeyboardButton(toggle_label, callback_data="admin:promo_toggle")],
                 [InlineKeyboardButton("🗑 HAPUS PROMO KHUSUS", callback_data="admin:promo_delete")],
                 [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
             ]),
         )
-    elif action == "promo_edit":
+    elif action in ("promo_create", "promo_edit"):
         context.user_data["awaiting_special_promo_text"] = True
+        context.user_data["special_promo_input_mode"] = "create" if action == "promo_create" else "edit"
+        title = "BUAT PROMO BARU" if action == "promo_create" else "EDIT PROMO AKTIF"
         await q.message.reply_text(
-            "✏️ Kirim teks PROMO KHUSUS yang baru (maksimal 900 karakter). "
-            "Teks diperlakukan sebagai teks biasa, bukan HTML. Promo dasar tidak akan berubah. "
+            f"🎁 <b>{title}</b>\\n\\n"
+            "Kirim teks/caption promo yang ingin ditampilkan di grup. Maksimal 900 karakter.\\n"
+            "Promo akan diposting setelah disimpan, lalu otomatis dihapus dari grup setelah 10 menit.\\n"
+            "Jadwal promo dasar setiap 2 jam tetap berjalan dan tidak berubah.\\n\\n"
             "Ketik /batal untuk membatalkan.",
-            reply_markup=admin_main_keyboard(),
+            parse_mode=ParseMode.HTML,
+            reply_markup=cancel_keyboard(),
         )
 
 
@@ -2359,11 +2365,14 @@ async def receive_special_promo_text(update: Update, context: ContextTypes.DEFAU
         return True
     set_setting("special_promo_text", raw)
     set_setting("special_promo_enabled", "1")
+    input_mode = context.user_data.pop("special_promo_input_mode", "edit")
     context.user_data.pop("awaiting_special_promo_text", None)
-    await notify_members_new_promo(context)
+    await post_special_group_promo(context)
+    action_label = "dibuat dan dikirim ke grup" if input_mode == "create" else "diperbarui dan diposting ulang ke grup"
     await message.reply_text(
-        "✅ Teks PROMO KHUSUS berhasil disimpan. Jadwal promo dasar tidak berubah. "
-        "Perubahan digunakan pada jadwal promo khusus berikutnya.",
+        f"✅ Promo khusus berhasil {action_label}.\\n"
+        "Pesan promo grup dijadwalkan terhapus otomatis setelah 10 menit.\\n"
+        "Jadwal promo dasar setiap 2 jam tetap berjalan tanpa perubahan.",
         reply_markup=admin_main_keyboard(),
     )
     return True
@@ -3434,7 +3443,7 @@ async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if update.effective_user.id not in ADMIN_IDS:
             await clear_member_notification(context, update.effective_user.id)
     collecting_mid = context.user_data.get("stage8_collect_member")
-    for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "awaiting_special_promo_text", "reject_order_member", "reject_prompt_message_id"):
+    for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "awaiting_special_promo_text", "special_promo_input_mode", "reject_order_member", "reject_prompt_message_id"):
         context.user_data.pop(key, None)
     if collecting_mid is not None:
         PENDING_STAGE8_COLLECTING.discard(int(collecting_mid))
