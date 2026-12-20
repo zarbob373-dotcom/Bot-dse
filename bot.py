@@ -610,9 +610,9 @@ def build_typewriter_notice_gif() -> io.BytesIO:
     background = scaled.crop((left, top, left + width, top + height))
     font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
     try:
-        title_font = ImageFont.truetype(font_path, 48)
-        row_font = ImageFont.truetype(font_path, 39)
-        footer_font = ImageFont.truetype(font_path, 30)
+        title_font = ImageFont.truetype(font_path, 58)
+        row_font = ImageFont.truetype(font_path, 52)
+        footer_font = ImageFont.truetype(font_path, 36)
     except OSError:
         title_font = row_font = footer_font = ImageFont.load_default()
 
@@ -630,10 +630,10 @@ def build_typewriter_notice_gif() -> io.BytesIO:
     panel_left, panel_right = 24, width - 24
     panel_top, panel_bottom = int(height * 0.14), int(height * 0.88)
     panel_h = panel_bottom - panel_top
-    row_h = max(88, int(panel_h * 0.17))
+    row_h = max(96, int(panel_h * 0.18))
     title_y = panel_top + 34
-    first_row_y = panel_top + 112
-    gap = max(18, int(row_h * 0.16))
+    first_row_y = panel_top + 118
+    gap = max(12, int(row_h * 0.12))
     travel = panel_h + row_h
     frame_count = 56
     frames = []
@@ -656,11 +656,14 @@ def build_typewriter_notice_gif() -> io.BytesIO:
         for row_index, line in enumerate(price_lines):
             y = first_row_y + row_index * (row_h + gap) - offset
             if panel_top + 88 <= y <= panel_bottom - 24:
+                fitted_font = row_font
+                while fitted_font.size > 32 and draw.textbbox((0, 0), line, font=fitted_font)[2] > width - 110:
+                    fitted_font = ImageFont.truetype(font_path, fitted_font.size - 2)
                 draw.rounded_rectangle(
-                    (panel_left + 20, y - 30, panel_right - 20, y + 34),
-                    radius=14, fill=(28, 23, 10, 255), outline=(155, 119, 35, 255), width=2
+                    (panel_left + 20, y - 40, panel_right - 20, y + 42),
+                    radius=16, fill=(28, 23, 10, 255), outline=(155, 119, 35, 255), width=3
                 )
-                draw.text((width // 2, y + 2), line, font=row_font,
+                draw.text((width // 2, y + 2), line, font=fitted_font,
                           fill=(255, 239, 190, 255), anchor="mm")
 
         draw.text((width // 2, panel_bottom - 42),
