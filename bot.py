@@ -1640,19 +1640,17 @@ async def group_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         )
     elif action == "menu":
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("💰 SALDO", url=private_url("balance")),
-             InlineKeyboardButton("💳 TOP UP", url=private_url("topup"))],
-            [InlineKeyboardButton("📋 RIWAYAT ORDER", url=private_url("history")),
-             InlineKeyboardButton("🧾 RIWAYAT TOP UP", url=private_url("topup_history"))],
-            [InlineKeyboardButton("🎫 CEK ANTRIAN", url=private_url("queue")),
-             InlineKeyboardButton("👤 PROFIL", url=private_url("profile"))],
-            [InlineKeyboardButton("💎 MEMBER VIP", url=private_url("vip")),
-             InlineKeyboardButton("📊 STATISTIK", url=private_url("stats"))],
-            [InlineKeyboardButton("🎁 HADIAH MEMBER", url=private_url("rewards")),
-             InlineKeyboardButton("🏆 PERINGKAT", url=private_url("ranking"))],
+            [InlineKeyboardButton("💳 TOP UP", callback_data="gmenu:topup"),
+             InlineKeyboardButton("📋 RIWAYAT ORDER", callback_data="gmenu:history")],
+            [InlineKeyboardButton("🧾 RIWAYAT TOP UP", callback_data="gmenu:topup_history"),
+             InlineKeyboardButton("🎫 CEK ANTRIAN", callback_data="gmenu:queue")],
+            [InlineKeyboardButton("💎 MEMBER VIP", callback_data="gmenu:vip"),
+             InlineKeyboardButton("📊 STATISTIK", callback_data="gmenu:stats")],
+            [InlineKeyboardButton("🎁 HADIAH MEMBER", callback_data="gmenu:rewards"),
+             InlineKeyboardButton("🏆 PERINGKAT", callback_data="gmenu:ranking")],
             [InlineKeyboardButton("📢 INFO LAYANAN", callback_data="gmenu:service"),
              InlineKeyboardButton("🔔 NOTIFIKASI", callback_data="gmenu:notifications")],
-            [InlineKeyboardButton("💬 BANTUAN ADMIN", url=private_url("contact"))],
+            [InlineKeyboardButton("💬 BANTUAN ADMIN", callback_data="gmenu:contact")],
         ])
         await safe_reply_text(
             query.message,
@@ -2512,16 +2510,14 @@ async def member_reply_keyboard_handler(update: Update, context: ContextTypes.DE
         def private_url(action: str) -> str:
             return f"https://t.me/{BOT_USERNAME}?start=panel_{action}"
         keyboard = InlineKeyboardMarkup([
-            [InlineKeyboardButton("💰 SALDO", url=private_url("balance")),
-             InlineKeyboardButton("💳 TOP UP", callback_data="gmenu:topup")],
-            [InlineKeyboardButton("📋 RIWAYAT ORDER", callback_data="gmenu:history"),
-             InlineKeyboardButton("🧾 RIWAYAT TOP UP", callback_data="gmenu:topup_history")],
-            [InlineKeyboardButton("🎫 CEK ANTRIAN", callback_data="gmenu:queue"),
-             InlineKeyboardButton("👤 PROFIL", url=private_url("profile"))],
-            [InlineKeyboardButton("💎 MEMBER VIP", url=private_url("vip")),
-             InlineKeyboardButton("📊 STATISTIK", url=private_url("stats"))],
-            [InlineKeyboardButton("🎁 HADIAH MEMBER", url=private_url("rewards")),
-             InlineKeyboardButton("🏆 PERINGKAT", url=private_url("ranking"))],
+            [InlineKeyboardButton("💳 TOP UP", callback_data="gmenu:topup"),
+             InlineKeyboardButton("📋 RIWAYAT ORDER", callback_data="gmenu:history")],
+            [InlineKeyboardButton("🧾 RIWAYAT TOP UP", callback_data="gmenu:topup_history"),
+             InlineKeyboardButton("🎫 CEK ANTRIAN", callback_data="gmenu:queue")],
+            [InlineKeyboardButton("💎 MEMBER VIP", callback_data="gmenu:vip"),
+             InlineKeyboardButton("📊 STATISTIK", callback_data="gmenu:stats")],
+            [InlineKeyboardButton("🎁 HADIAH MEMBER", callback_data="gmenu:rewards"),
+             InlineKeyboardButton("🏆 PERINGKAT", callback_data="gmenu:ranking")],
             [InlineKeyboardButton("📢 INFO LAYANAN", callback_data="gmenu:service"),
              InlineKeyboardButton("🔔 NOTIFIKASI", callback_data="gmenu:notifications")],
             [InlineKeyboardButton("💬 BANTUAN ADMIN", callback_data="gmenu:contact")],
@@ -2639,6 +2635,30 @@ async def group_member_menu_callback(update: Update, context: ContextTypes.DEFAU
         await q.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
     elif action == "queue":
         await q.message.reply_text(member_queue_status_text(uid), parse_mode=ParseMode.HTML)
+    elif action == "stats":
+        import sqlite3
+        with sqlite3.connect(DB_PATH) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*),COALESCE(SUM(success_count),0),COALESCE(SUM(failed_count),0),COALESCE(SUM(total_charge),0) FROM stage8_recap WHERE member_id=?",
+                (uid,),
+            ).fetchone()
+        count, success, failed, total = (int(x or 0) for x in row)
+        await q.message.reply_text(
+            "📊 <b>STATISTIK AKTIVITAS MEMBER</b>\\n━━━━━━━━━━━━━━━━━━\\n"
+            f"📋 Total order selesai: <b>{count}</b>\\n✅ Nomor sukses: <b>{success}</b>\\n"
+            f"❌ Nomor gagal: <b>{failed}</b>\\n💰 Total tagihan tercatat: <b>Rp{total:,}</b>".replace(",", "."),
+            parse_mode=ParseMode.HTML,
+        )
+    elif action == "rewards":
+        await q.message.reply_text(member_reward_text(uid), parse_mode=ParseMode.HTML)
+    elif action == "ranking":
+        await q.message.reply_text(
+            "🏆 <b>PERINGKAT MEMBER</b>\\n\\nPapan peringkat publik belum diaktifkan untuk menjaga privasi. "
+            "Pencapaian pribadi Anda dapat dilihat melalui menu HADIAH MEMBER.",
+            parse_mode=ParseMode.HTML,
+        )
+    elif action == "vip":
+        await q.message.reply_text(VIP_TEXT, parse_mode=ParseMode.HTML)
     elif action == "service":
         lines = ["📢 <b>INFO LAYANAN BIOMETRIK DSE</b>", "━━━━━━━━━━━━━━━━━━"]
         labels = {"normal":"🟢 NORMAL", "maintenance":"🟡 PEMELIHARAAN", "outage":"🔴 GANGGUAN", "inactive":"⚫ NONAKTIF"}
