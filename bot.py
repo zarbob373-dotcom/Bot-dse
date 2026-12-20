@@ -866,7 +866,7 @@ async def group_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         ])
         await safe_reply_text(
             query.message,
-            "🟦 <b>PANEL MENU BIOMETRIK DSE</b>\\nPilih layanan member di bawah ini. Data pribadi dibuka melalui chat pribadi bot.",
+            "🟦 <b>PANEL MENU BIOMETRIK DSE</b>\nPilih layanan member di bawah ini. Data pribadi dibuka melalui chat pribadi bot.",
             parse_mode=ParseMode.HTML, reply_markup=keyboard,
         )
 
@@ -888,7 +888,7 @@ async def group_order_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     ])
     await safe_reply_text(
         query.message,
-        "🟨 <b>PANEL ORDER BIOMETRIK DSE</b>\\nPilih jenis pesanan:",
+        "🟨 <b>PANEL ORDER BIOMETRIK DSE</b>\nPilih jenis pesanan:",
         parse_mode=ParseMode.HTML, reply_markup=keyboard,
     )
 
@@ -907,7 +907,7 @@ async def group_order_mode_callback(update: Update, context: ContextTypes.DEFAUL
     title = "VIP" if mode == "vip" else "NORMAL"
     await safe_reply_text(
         query.message,
-        f"🛒 <b>PILIH PROVIDER {title}</b>\\nPilih provider. Bot akan membuka chat pribadi dan meminta LIST.",
+        f"🛒 <b>PILIH PROVIDER {title}</b>\nPilih provider. Bot akan membuka chat pribadi dan meminta LIST.",
         parse_mode=ParseMode.HTML, reply_markup=keyboard,
     )
 
@@ -1446,9 +1446,9 @@ async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         )
         return
     await message.reply_text(
-        "🤖 <b>BIOMETRIK DSE</b>\\n\\n"
-        "Untuk memesan, pilih provider melalui <b>PANEL ORDER</b> di grup BIOMETRIK DSE.\\n"
-        "Setelah memilih NORMAL/VIP dan provider, chat ini akan langsung meminta LIST Anda.\\n\\n"
+        "🤖 <b>BIOMETRIK DSE</b>\n\n"
+        "Untuk memesan, pilih provider melalui <b>PANEL ORDER</b> di grup BIOMETRIK DSE.\n"
+        "Setelah memilih NORMAL/VIP dan provider, chat ini akan langsung meminta LIST Anda.\n\n"
         "🔐 Jangan kirim nomor telepon atau LIST di grup. Jangan bagikan PIN, kata sandi, atau OTP.",
         parse_mode=ParseMode.HTML,
     )
