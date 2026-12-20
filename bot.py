@@ -585,17 +585,17 @@ def group_order_keyboards() -> tuple[InlineKeyboardMarkup, InlineKeyboardMarkup]
     return InlineKeyboardMarkup(normal_rows), InlineKeyboardMarkup(vip_rows)
 
 def build_typewriter_notice_gif() -> io.BytesIO:
-    """Buat GIF dari poster menu gold dengan teks marquee yang berjalan."""
+    """Buat GIF poster gold dengan pita pesan yang benar-benar melintasi layar."""
     from PIL import Image, ImageDraw, ImageFont
+    import math
 
-    # Poster asli tetap menjadi latar; animasi hanya berupa pita pesan berjalan.
     if POSTER_PATH.is_file():
         background = Image.open(POSTER_PATH).convert("RGB")
     else:
         background = Image.new("RGB", (720, 900), "#080808")
-        fallback_draw = ImageDraw.Draw(background)
-        fallback_draw.rounded_rectangle((12, 12, 708, 888), radius=28, outline="#C9A227", width=5)
-        fallback_draw.text((360, 300), "BIOMETRIK DSE", fill="#E5C45A", anchor="mm")
+        ImageDraw.Draw(background).rounded_rectangle(
+            (12, 12, 708, 888), radius=28, outline="#C9A227", width=5
+        )
 
     width = 720
     height = max(480, int(background.height * width / background.width))
@@ -609,35 +609,35 @@ def build_typewriter_notice_gif() -> io.BytesIO:
             font = ImageFont.load_default()
 
     message = (
-        "BIOMETRIK DSE   ✦   PILIH LAYANAN MELALUI TOMBOL   ✦   "
-        "ORDER: PILIH PROVIDER DAN MODE NORMAL/VIP   ✦   "
-        "KIRIM LIST HANYA MELALUI CHAT PRIBADI BOT   ✦   "
-        "JAGA PRIVASI: JANGAN BAGIKAN PIN, PASSWORD, ATAU OTP   ✦   "
-        "HUBUNGI ADMIN JIKA MEMERLUKAN BANTUAN   ✦   "
+        "BIOMETRIK DSE   |   PILIH LAYANAN   |   ORDER NORMAL/VIP   |   "
+        "KIRIM LIST HANYA DI CHAT PRIBADI BOT   |   JAGA PIN, PASSWORD & OTP   |   "
+        "HUBUNGI ADMIN   |   "
     )
     probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
     text_width = probe.textbbox((0, 0), message, font=font)[2]
     band_height = 76
     band_top = height - band_height - 24
+    speed = 32
+    # Pastikan teks bergerak dari luar kanan sampai seluruhnya keluar di kiri.
+    frame_count = max(48, math.ceil((width + text_width) / speed))
+
     frames = []
-    frame_count = 36
     for frame_index in range(frame_count):
         frame = background.copy().convert("RGBA")
         overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         draw = ImageDraw.Draw(overlay)
         draw.rounded_rectangle(
             (14, band_top, width - 14, height - 18),
-            radius=18, fill=(5, 5, 5, 220), outline=(201, 162, 39, 255), width=3
+            radius=18, fill=(5, 5, 5, 232), outline=(201, 162, 39, 255), width=3
         )
-        x = width - ((frame_index * 24) % (text_width + width))
-        draw.text((x, band_top + 20), message, font=font, fill=(245, 220, 130, 255))
-        frame = Image.alpha_composite(frame, overlay).convert("RGB")
-        frames.append(frame)
+        x = width - frame_index * speed
+        draw.text((x, band_top + 20), message, font=font, fill=(255, 224, 135, 255))
+        frames.append(Image.alpha_composite(frame, overlay).convert("RGB"))
 
     output = io.BytesIO()
     frames[0].save(
         output, format="GIF", save_all=True, append_images=frames[1:],
-        duration=70, loop=0, optimize=True, disposal=2,
+        duration=65, loop=0, optimize=True, disposal=2,
     )
     output.seek(0)
     output.name = "biometrik_dse_poster_gold_marquee.gif"
