@@ -608,10 +608,26 @@ def build_typewriter_notice_gif() -> io.BytesIO:
         except OSError:
             font = ImageFont.load_default()
 
+    # Ambil harga langsung dari tabel harga bot agar angka yang tampil selalu sesuai panel admin.
+    provider_labels = [
+        ("IM3", "im3"), ("3ID", "3id"),
+        ("SMARTFREN", "smartfren"), ("XL / AXIS", "xl_axis"),
+    ]
+    price_items = []
+    for label, key in provider_labels:
+        normal_price = get_price(key, vip=False)
+        vip_price = get_price(key, vip=True)
+        price_items.append(
+            f"{label} NORMAL Rp{normal_price:,}".replace(",", ".")
+            + f"  •  VIP Rp{vip_price:,}".replace(",", ".")
+        )
+    price_ticker = "     ✦     ".join(price_items)
     message = (
-        "BIOMETRIK DSE   |   PILIH LAYANAN   |   ORDER NORMAL/VIP   |   "
-        "KIRIM LIST HANYA DI CHAT PRIBADI BOT   |   JAGA PIN, PASSWORD & OTP   |   "
-        "HUBUNGI ADMIN   |   "
+        "✦ HARGA PROVIDER BIOMETRIK DSE   ✦   "
+        + price_ticker
+        + "     ✦     ORDER NORMAL/VIP   ✦   "
+        "KIRIM LIST HANYA DI CHAT PRIBADI BOT   ✦   "
+        "JAGA PIN, PASSWORD & OTP   ✦   HUBUNGI ADMIN   ✦   "
     )
     probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
     text_width = probe.textbbox((0, 0), message, font=font)[2]
