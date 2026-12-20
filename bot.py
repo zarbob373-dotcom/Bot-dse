@@ -542,10 +542,10 @@ def remove_stage8_draft(member_id: int) -> None:
 
 
 MEMBER_REWARD_TIERS = [
-    ("bronze", "🥉 BONUS 1 PCS", 10, 1),
-    ("silver", "🥈 BONUS 3 PCS", 25, 3),
-    ("gold", "🥇 BONUS 5 PCS", 50, 5),
-    ("platinum", "💎 BONUS 10 PCS", 100, 10),
+    ("free_bronze", "🥉 BONUS 1 PCS", 10, 1),
+    ("free_silver", "🥈 BONUS 3 PCS", 25, 3),
+    ("free_gold", "🥇 BONUS 5 PCS", 50, 5),
+    ("free_platinum", "💎 BONUS 10 PCS", 100, 10),
 ]
 
 
@@ -639,7 +639,7 @@ async def process_member_reward_milestones(bot, member_id: int) -> None:
 
 async def publish_member_rewards_campaign(bot) -> None:
     """Publish the free-registration rewards campaign once in the group."""
-    if not PROMO_GROUP_ID or get_setting("member_rewards_campaign_message_id", ""):
+    if not PROMO_GROUP_ID or get_setting("member_free_registration_campaign_message_id", ""):
         return
     campaign = (
         "🎁 <b>PROGRAM GRATIS REGISTRASI PER PCS BIOMETRIK DSE!</b>\n"
@@ -659,7 +659,7 @@ async def publish_member_rewards_campaign(bot) -> None:
         sent = await bot.send_message(
             chat_id=int(PROMO_GROUP_ID), text=campaign, parse_mode=ParseMode.HTML
         )
-        set_setting("member_rewards_campaign_message_id", str(sent.message_id))
+        set_setting("member_free_registration_campaign_message_id", str(sent.message_id))
         logger.info("Promosi gratis registrasi per PCS dipublikasikan di grup.")
     except Exception:
         logger.exception("Gagal mempublikasikan promosi gratis registrasi per PCS di grup.")
