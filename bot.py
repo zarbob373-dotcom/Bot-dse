@@ -594,6 +594,8 @@ async def upsert_group_announcement(
         return f"https://t.me/{BOT_USERNAME}?start=panel_{action}"
 
     text = (
+        "<i>" +
+
         "🤖 <b>BIOMETRIK DSE</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
         "👑 <b>PANEL LAYANAN MEMBER</b>\n\n"
@@ -603,7 +605,8 @@ async def upsert_group_announcement(
         "🔐 <b>PRIVASI &amp; KEAMANAN</b>\n"
         "Dilarang mengirim nomor telepon atau LIST di grup. "
         "Jangan pernah membagikan PIN, kata sandi, atau kode OTP.\n"
-        "━━━━━━━━━━━━━━━━━━"
+        "━━━━━━━━━━━━━━━━━━" +
+        "</i>"
     )
     # Telegram tidak menyediakan warna emas kustom untuk tombol inline.
     # Biarkan gaya tombol mengikuti tema Telegram; identitas emas ada pada poster panel.
