@@ -793,6 +793,8 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger("biometrik_dse")
+# Hindari log URL Bot API dari HTTPX karena URL memuat token bot.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def _plain_telegram_text(value: str) -> str:
@@ -4334,7 +4336,7 @@ def main() -> None:
 
     init_db()
     restore_pending_workflows()
-    app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
+    app = Application.builder().token(BOT_TOKEN).media_write_timeout(120).post_init(post_init).build()
     # Run first for every update so member messages and all inline-button
     # callbacks refresh the two-minute inactivity timer without blocking handlers.
     app.add_handler(TypeHandler(Update, track_member_panel_activity), group=-1)
