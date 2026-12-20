@@ -2734,7 +2734,7 @@ async def admin_provider_callback(update: Update, context: ContextTypes.DEFAULT_
         if reason_code == "other":
             context.user_data["provider_status_pending"] = {"key": key, "status": "outage", "step": "custom_note"}
             await q.message.edit_text(
-                f"✍️ <b>KETERANGAN GANGGUAN — {html.escape(label)}</b>\nKirim alasan singkat (3–200 karakter). Ketik /batal untuk membatalkan.",
+                f"✍️ <b>KETERANGAN GANGGUAN — {html.escape(label)}</b>\nKirim alasan singkat (3–200 karakter). Gunakan tombol BATAL untuk membatalkan.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ BATAL", callback_data=f"adminprov:cancel:{key}")]]),
             )
@@ -2828,7 +2828,7 @@ async def admin_provider_callback(update: Update, context: ContextTypes.DEFAULT_
     await q.answer("Perintah status provider tidak dikenali.", show_alert=True)
 
 
-async def show_provider_status_confirmation(message, key: str, status: str, note: str) -> None:
+async def show_provider_status_confirmation(message, key: str, status: str, note: str, edit: bool = True) -> None:
     label = PROVIDERS[key][0]
     status_label = "🔴 GANGGUAN" if status == "outage" else "🟢 NORMAL"
     text = (
@@ -2842,7 +2842,10 @@ async def show_provider_status_confirmation(message, key: str, status: str, note
         [InlineKeyboardButton("✅ YA, KONFIRMASI", callback_data=f"adminprov:confirm:{key}")],
         [InlineKeyboardButton("❌ BATAL", callback_data=f"adminprov:cancel:{key}")],
     ])
-    await message.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+    if edit:
+        await message.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+    else:
+        await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
 
 
 async def receive_provider_status_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -2864,7 +2867,7 @@ async def receive_provider_status_note(update: Update, context: ContextTypes.DEF
         return True
     pending.update({"note": note, "step": "confirm"})
     context.user_data["provider_status_pending"] = pending
-    await show_provider_status_confirmation(message, key, "outage", note)
+    await show_provider_status_confirmation(message, key, "outage", note, edit=False)
     return True
 
 
