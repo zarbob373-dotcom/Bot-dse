@@ -597,15 +597,22 @@ def build_typewriter_notice_gif() -> io.BytesIO:
             (12, 12, 708, 888), radius=28, outline="#C9A227", width=5
         )
 
-    # Pertahankan rasio poster asli; animasi memakai seluruh bidang gambar.
-    width = 720
-    height = max(640, int(background.height * width / background.width))
-    background = background.resize((width, height), Image.Resampling.LANCZOS)
+    # Kanvas landscape agar lebar GIF sejajar dengan dua kolom tombol ORDER/PROMO.
+    # Poster gold dijadikan latar penuh; rasio landscape membuat Telegram menampilkannya lebar.
+    width, height = 1280, 720
+    scale = max(width / background.width, height / background.height)
+    scaled = background.resize(
+        (int(background.width * scale), int(background.height * scale)),
+        Image.Resampling.LANCZOS,
+    )
+    left = (scaled.width - width) // 2
+    top = (scaled.height - height) // 2
+    background = scaled.crop((left, top, left + width, top + height))
     font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
     try:
-        title_font = ImageFont.truetype(font_path, 36)
-        row_font = ImageFont.truetype(font_path, 32)
-        footer_font = ImageFont.truetype(font_path, 23)
+        title_font = ImageFont.truetype(font_path, 48)
+        row_font = ImageFont.truetype(font_path, 39)
+        footer_font = ImageFont.truetype(font_path, 30)
     except OSError:
         title_font = row_font = footer_font = ImageFont.load_default()
 
@@ -628,7 +635,7 @@ def build_typewriter_notice_gif() -> io.BytesIO:
     first_row_y = panel_top + 112
     gap = max(18, int(row_h * 0.16))
     travel = panel_h + row_h
-    frame_count = 48
+    frame_count = 56
     frames = []
 
     for frame_index in range(frame_count):
@@ -645,7 +652,7 @@ def build_typewriter_notice_gif() -> io.BytesIO:
                   fill=(201, 162, 39, 255), width=3)
 
         # Empat baris harga bergerak naik melintasi bidang panel penuh.
-        offset = (frame_index * 9) % travel
+        offset = (frame_index * 11) % travel
         for row_index, line in enumerate(price_lines):
             y = first_row_y + row_index * (row_h + gap) - offset
             if panel_top + 88 <= y <= panel_bottom - 24:
