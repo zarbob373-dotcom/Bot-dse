@@ -905,9 +905,14 @@ async def group_order_mode_callback(update: Update, context: ContextTypes.DEFAUL
     normal_keyboard, vip_keyboard = group_order_keyboards()
     keyboard = vip_keyboard if mode == "vip" else normal_keyboard
     title = "VIP" if mode == "vip" else "NORMAL"
+    rows = list(keyboard.inline_keyboard)
+    rows.append([InlineKeyboardButton("⬅️ KEMBALI PILIH JENIS ORDER", callback_data="group:order")])
+    keyboard = InlineKeyboardMarkup(rows)
     await safe_reply_text(
         query.message,
-        f"🛒 <b>PILIH PROVIDER {title}</b>\nPilih provider. Bot akan membuka chat pribadi dan meminta LIST.",
+        f"🛒 <b>PILIH PROVIDER {title}</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "Pilih satu provider di bawah. Bot akan membuka chat pribadi dan meminta LIST.",
         parse_mode=ParseMode.HTML, reply_markup=keyboard,
     )
 
