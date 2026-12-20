@@ -2985,7 +2985,7 @@ async def receive_special_promo_photo(update: Update, context: ContextTypes.DEFA
     await message.reply_text(
         f"✅ Promo khusus berhasil {action_label}. Foto dan caption tersimpan sebagai satu konten dan sudah diproses untuk grup.\n"
         "Promo hanya ditampilkan selama promo provider masih aktif; rotasi dengan GIF setiap 1 menit. "
-        "Pesan promo otomatis dihapus setelah 10 menit.",
+        "Pesan promo khusus dihapus otomatis setelah 1 menit.",
         reply_markup=admin_main_keyboard(),
     )
     return True
@@ -4231,7 +4231,7 @@ async def post_special_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
             )
             if context.job_queue:
                 context.job_queue.run_once(
-                    delete_group_promo, when=600,
+                    delete_group_promo, when=60,
                     data={"chat_id": sent.chat_id, "message_id": sent.message_id},
                     name=f"delete_special_promo_{sent.message_id}",
                 )
