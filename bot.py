@@ -648,7 +648,7 @@ def build_typewriter_notice_gif() -> io.BytesIO:
         draw.line((panel_left + 55, panel_top + 145, panel_right - 55, panel_top + 145),
                   fill=(201, 162, 39, 255), width=5)
 
-        offset = (frame_index * 14) % travel
+        offset = (frame_index * 3) % travel
         for row_index, (label, normal_price, vip_price) in enumerate(price_rows):
             y = first_row_y + row_index * (row_h + gap) - offset
             if panel_top + 160 <= y <= panel_bottom - 55:
@@ -671,7 +671,7 @@ def build_typewriter_notice_gif() -> io.BytesIO:
     output = io.BytesIO()
     frames[0].save(
         output, format="GIF", save_all=True, append_images=frames[1:],
-        duration=75, loop=0, optimize=True, disposal=2,
+        duration=120, loop=0, optimize=True, disposal=2,
     )
     output.seek(0)
     output.name = "biometrik_dse_poster_gold_fullscreen_prices.gif"
