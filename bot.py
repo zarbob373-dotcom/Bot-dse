@@ -1584,7 +1584,7 @@ async def member_reply_keyboard_handler(update: Update, context: ContextTypes.DE
     message = update.effective_message
     user = update.effective_user
     chat = update.effective_chat
-    if not message or not user or not chat or chat.type not in {"group", "supergroup"} or user.id in ADMIN_IDS:
+    if not message or not user or not chat or chat.type not in {"group", "supergroup"}:
         return
     text = (message.text or "").strip()
     if text not in {"🟦 PANEL MENU", "🟨 PANEL ORDER"}:
