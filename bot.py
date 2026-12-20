@@ -105,6 +105,10 @@ def init_db() -> None:
         conn.execute("""CREATE TABLE IF NOT EXISTS group_animation_notice (
             slot INTEGER PRIMARY KEY CHECK(slot=1), chat_id INTEGER NOT NULL,
             message_id INTEGER NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS member_activity_messages (
+            user_id INTEGER NOT NULL, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(user_id,chat_id,message_id))""")
         conn.execute("""CREATE TABLE IF NOT EXISTS pending_workflows (
             kind TEXT NOT NULL, user_id INTEGER NOT NULL, payload TEXT NOT NULL,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1513,6 +1517,41 @@ async def safe_reply_text(message, text: str, **kwargs):
         return sent
 
 
+async def clear_member_activity_messages(bot, user_id: int, chat_id: int) -> int:
+    """Hapus hanya balasan sementara bot yang dibuat untuk member ini di chat grup yang sama."""
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute(
+            "SELECT message_id FROM member_activity_messages WHERE user_id=? AND chat_id=?",
+            (int(user_id), int(chat_id)),
+        ).fetchall()
+        conn.execute(
+            "DELETE FROM member_activity_messages WHERE user_id=? AND chat_id=?",
+            (int(user_id), int(chat_id)),
+        )
+    deleted = 0
+    for (message_id,) in rows:
+        try:
+            await bot.delete_message(chat_id=int(chat_id), message_id=int(message_id))
+            deleted += 1
+        except Exception:
+            logger.info("Balasan sementara %s milik member %s sudah tidak dapat dihapus.", message_id, user_id)
+    return deleted
+
+
+async def send_member_activity_reply(message, user_id: int, text: str, **kwargs):
+    """Kirim balasan panel sementara dan catat agar dapat dibersihkan saat member beraktivitas lagi."""
+    sent = await safe_reply_text(message, text, **kwargs)
+    if sent is not None:
+        import sqlite3
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO member_activity_messages(user_id,chat_id,message_id) VALUES(?,?,?)",
+                (int(user_id), int(sent.chat_id), int(sent.message_id)),
+            )
+    return sent
+
+
 async def safe_send_message(bot, *, chat_id: int, text: str, **kwargs):
     """Send a message and automatically split oversized text into Telegram-safe chunks."""
     try:
@@ -1695,6 +1734,8 @@ async def track_member_panel_activity(update: Update, context: ContextTypes.DEFA
     if user is None or user.is_bot or user.id in ADMIN_IDS or not PROMO_GROUP_ID:
         return
     chat = update.effective_chat
+    if chat is not None and chat.type in ("group", "supergroup"):
+        await clear_member_activity_messages(context.bot, user.id, chat.id)
     if chat is None or chat.type in ("group", "supergroup", "private"):
         await clear_group_animation_notice(context.bot)
         reset_group_panel_idle_timer(context, int(PROMO_GROUP_ID))
@@ -1752,6 +1793,7 @@ async def group_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYP
             await query.answer("Panel ini digunakan di grup resmi.", show_alert=True)
         return
     await query.answer()
+    await clear_member_activity_messages(context.bot, query.from_user.id, query.message.chat_id)
     reset_group_panel_idle_timer(context, query.message.chat_id)
     action = query.data.split(":", 1)[1]
     def private_url(name: str) -> str:
@@ -1784,8 +1826,8 @@ async def group_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYP
                 f"(minimal {int(promo['min_qty'])} PCS)\n".replace(",", ".") +
                 f"  Berlaku sampai {provider_promo_time_label(promo['ends_at'])}\n"
             )
-        await safe_reply_text(
-            query.message, promo_text, parse_mode=ParseMode.HTML,
+        await send_member_activity_reply(
+            query.message, query.from_user.id, promo_text, parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup(rows),
         )
     elif action == "menu":
@@ -1802,8 +1844,8 @@ async def group_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYP
              InlineKeyboardButton("🔔 NOTIFIKASI", callback_data="gmenu:notifications")],
             [InlineKeyboardButton("💬 BANTUAN ADMIN", callback_data="gmenu:contact")],
         ])
-        await safe_reply_text(
-            query.message,
+        await send_member_activity_reply(
+            query.message, query.from_user.id,
             "🟦 <b>PANEL MENU BIOMETRIK DSE</b>\nPilih layanan member di bawah ini. Data pribadi dibuka melalui chat pribadi bot.",
             parse_mode=ParseMode.HTML, reply_markup=keyboard,
         )
@@ -1824,8 +1866,8 @@ async def group_order_callback(update: Update, context: ContextTypes.DEFAULT_TYP
          InlineKeyboardButton("💎 VIP", callback_data="gpanel:vip")],
         [InlineKeyboardButton("🎁 PROMO", callback_data="gpanel:promo")],
     ])
-    await safe_reply_text(
-        query.message,
+    await send_member_activity_reply(
+        query.message, query.from_user.id,
         "🟨 <b>PANEL ORDER BIOMETRIK DSE</b>\nPilih jenis pesanan:",
         parse_mode=ParseMode.HTML, reply_markup=keyboard,
     )
@@ -1846,8 +1888,8 @@ async def group_order_mode_callback(update: Update, context: ContextTypes.DEFAUL
     rows = list(keyboard.inline_keyboard)
     rows.append([InlineKeyboardButton("⬅️ KEMBALI PILIH JENIS ORDER", callback_data="group:order")])
     keyboard = InlineKeyboardMarkup(rows)
-    await safe_reply_text(
-        query.message,
+    await send_member_activity_reply(
+        query.message, query.from_user.id,
         f"🛒 <b>PILIH PROVIDER {title}</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
         "Pilih satu provider di bawah. Bot akan membuka chat pribadi dan meminta LIST.",
