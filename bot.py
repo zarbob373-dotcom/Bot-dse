@@ -602,10 +602,10 @@ def build_typewriter_notice_gif() -> io.BytesIO:
         "━━━━━━━━━━━━━━━━━━",
     ]
     full_text = "\n".join(lines)
-    width, padding = 720, 34
+    width, padding = 720, 38
     try:
-        font = ImageFont.truetype("DejaVuSans.ttf", 27)
-        title_font = ImageFont.truetype("DejaVuSans-Bold.ttf", 30)
+        font = ImageFont.truetype("DejaVuSans.ttf", 35)
+        title_font = ImageFont.truetype("DejaVuSans-Bold.ttf", 39)
     except OSError:
         font = ImageFont.load_default()
         title_font = font
@@ -632,8 +632,8 @@ def build_typewriter_notice_gif() -> io.BytesIO:
             wrapped.append(current)
 
     full_text = "\n".join(wrapped)
-    line_height = 43
-    height = max(360, padding * 2 + len(wrapped) * line_height)
+    line_height = 54
+    height = max(420, padding * 2 + len(wrapped) * line_height)
     frames = []
     # Satu frame untuk setiap tambahan karakter: efek ketikan huruf/angka satu per satu.
     for index in range(1, len(full_text) + 1):
