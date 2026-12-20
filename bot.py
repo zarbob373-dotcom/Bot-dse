@@ -2221,12 +2221,11 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             reply_markup=provider_status_panel_keyboard(),
         )
     elif action == "emergency":
-        new_value = "0" if emergency_active() else "1"
-        set_setting("emergency_mode", new_value)
-        status_text = "DINONAKTIFKAN — order baru kembali mengikuti status tiap provider." if new_value == "0" else "DIAKTIFKAN — semua order baru dihentikan sementara."
-        # Mode darurat hanya menutup order BARU. Antrean yang sudah masuk tetap tersimpan
-        # agar admin dapat menyelesaikannya setelah memeriksa kondisi operasional.
-        await q.message.edit_text("🚨 MODE DARURAT " + status_text + "\nOrder yang sudah masuk tetap tersimpan.", reply_markup=admin_main_keyboard())
+        await q.message.edit_text(
+            emergency_panel_text(),
+            parse_mode=ParseMode.HTML,
+            reply_markup=emergency_panel_keyboard(),
+        )
     elif action == "home":
         await q.message.edit_text("⚙️ PANEL ADMIN", reply_markup=admin_main_keyboard())
     elif action == "promos":
@@ -2666,6 +2665,263 @@ def provider_status_panel_keyboard() -> InlineKeyboardMarkup:
         rows.append([InlineKeyboardButton(f"{label} — {shown}", callback_data=f"adminprov:select:{key}")])
     rows.append([InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")])
     return InlineKeyboardMarkup(rows)
+
+
+def emergency_panel_text() -> str:
+    active = emergency_active()
+    reason = get_setting("emergency_reason", "")
+    started_raw = get_setting("emergency_started_at", "")
+    ended_raw = get_setting("emergency_ended_at", "")
+    started = parse_jakarta_datetime(started_raw)
+    ended = parse_jakarta_datetime(ended_raw)
+    started_label = started.strftime("%d-%m-%Y %H:%M WIB") if started else "Belum tercatat"
+    ended_label = ended.strftime("%d-%m-%Y %H:%M WIB") if ended else "Belum pernah dinonaktifkan"
+    lines = [
+        "🚨 <b>PANEL MODE DARURAT BIOMETRIK DSE</b>",
+        "━━━━━━━━━━━━━━━━━━",
+        ("🔴 <b>STATUS: AKTIF</b>" if active else "🟢 <b>STATUS: NONAKTIF</b>"),
+    ]
+    if active:
+        lines.extend([
+            f"Alasan: {html.escape(reason or 'Tidak tercatat')}",
+            f"Mulai: {started_label}",
+            "",
+            "⛔ Semua order BARU dihentikan.",
+            "📥 Order yang sudah masuk tetap tersimpan.",
+            "⚙️ Order yang sedang dikerjakan tidak dibatalkan otomatis.",
+            "📡 Status setiap provider tidak diubah.",
+            "🎁 Pengaturan dan jadwal promo tetap tersimpan.",
+        ])
+    else:
+        if reason:
+            lines.extend([
+                f"Alasan terakhir: {html.escape(reason)}",
+                f"Terakhir diaktifkan: {started_label}",
+                f"Terakhir dinonaktifkan: {ended_label}",
+            ])
+        lines.extend([
+            "",
+            "Order baru mengikuti status masing-masing provider.",
+            "Mode darurat hanya digunakan saat layanan perlu dihentikan sementara.",
+        ])
+    return "\n".join(lines)
+
+
+def emergency_panel_keyboard() -> InlineKeyboardMarkup:
+    rows = []
+    if emergency_active():
+        rows.append([InlineKeyboardButton("✅ NONAKTIFKAN MODE DARURAT", callback_data="adminemergency:off")])
+    else:
+        rows.append([InlineKeyboardButton("🚨 AKTIFKAN MODE DARURAT", callback_data="adminemergency:on")])
+    rows.append([InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")])
+    return InlineKeyboardMarkup(rows)
+
+
+def emergency_confirmation_keyboard(action: str) -> InlineKeyboardMarkup:
+    label = "✅ YA, AKTIFKAN" if action == "confirm_on" else "✅ YA, NONAKTIFKAN"
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(label, callback_data=f"adminemergency:{action}")],
+        [InlineKeyboardButton("❌ BATAL", callback_data="adminemergency:cancel")],
+    ])
+
+
+async def show_emergency_confirmation(message, action: str, reason: str = "") -> None:
+    if action == "confirm_on":
+        body = (
+            "⚠️ <b>KONFIRMASI AKTIFKAN MODE DARURAT</b>\n\n"
+            f"Alasan: <b>{html.escape(reason)}</b>\n\n"
+            "Semua order BARU akan dihentikan. Order yang sudah masuk tetap tersimpan, "
+            "order yang sedang dikerjakan tidak dibatalkan otomatis, dan status provider serta jadwal promo tidak diubah. "
+            "Pemberitahuan akan dikirim ke grup.\n\nLanjutkan?"
+        )
+    else:
+        started = parse_jakarta_datetime(get_setting("emergency_started_at", ""))
+        started_label = started.strftime("%d-%m-%Y %H:%M WIB") if started else "Tidak tercatat"
+        old_reason = get_setting("emergency_reason", "") or "Tidak tercatat"
+        body = (
+            "⚠️ <b>KONFIRMASI NONAKTIFKAN MODE DARURAT</b>\n\n"
+            f"Alasan saat ini: <b>{html.escape(old_reason)}</b>\n"
+            f"Mulai dihentikan: {started_label}\n\n"
+            "Order baru akan kembali mengikuti status tiap provider. Provider yang masih GANGGUAN tetap tertutup. "
+            "Antrean lama tetap tersimpan.\n\nLanjutkan?"
+        )
+    await message.edit_text(
+        body,
+        parse_mode=ParseMode.HTML,
+        reply_markup=emergency_confirmation_keyboard(action),
+    )
+
+
+async def admin_emergency_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not q or not q.data:
+        return
+    if q.from_user.id not in ADMIN_IDS:
+        await q.answer("Khusus admin.", show_alert=True)
+        return
+    if not q.message or q.message.chat.type != "private":
+        await q.answer("Mode darurat hanya dapat diatur melalui chat pribadi admin.", show_alert=True)
+        return
+    await q.answer()
+    action = q.data.split(":", 1)[1]
+
+    if action == "on":
+        if emergency_active():
+            await q.message.edit_text(emergency_panel_text(), parse_mode=ParseMode.HTML, reply_markup=emergency_panel_keyboard())
+            return
+        rows = [
+            [InlineKeyboardButton("🖥 Gangguan sistem/bot", callback_data="adminemergency:reason:system")],
+            [InlineKeyboardButton("📡 Gangguan jaringan/provider menyeluruh", callback_data="adminemergency:reason:network")],
+            [InlineKeyboardButton("🔐 Pemeriksaan keamanan/transaksi", callback_data="adminemergency:reason:security")],
+            [InlineKeyboardButton("🛠 Pemeliharaan layanan", callback_data="adminemergency:reason:maintenance")],
+            [InlineKeyboardButton("✍️ Alasan lainnya", callback_data="adminemergency:reason:other")],
+            [InlineKeyboardButton("❌ BATAL", callback_data="adminemergency:cancel")],
+        ]
+        await q.message.edit_text(
+            "🚨 <b>AKTIFKAN MODE DARURAT</b>\nPilih alasan penghentian layanan. Alasan akan dicantumkan pada pengumuman grup.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup(rows),
+        )
+        return
+
+    if action == "reason":
+        code = q.data.split(":")[2] if len(q.data.split(":")) > 2 else ""
+        reason_map = {
+            "system": "Gangguan sistem/bot",
+            "network": "Gangguan jaringan/provider menyeluruh",
+            "security": "Pemeriksaan keamanan/transaksi",
+            "maintenance": "Pemeliharaan layanan",
+        }
+        if code == "other":
+            context.user_data["emergency_pending"] = {"action": "custom_reason", "step": "custom_reason"}
+            await q.message.edit_text(
+                "✍️ <b>ALASAN MODE DARURAT</b>\nKirim alasan singkat 3–200 karakter. Alasan ini akan ditampilkan pada pengumuman grup.",
+                parse_mode=ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ BATAL", callback_data="adminemergency:cancel")]]),
+            )
+            return
+        reason = reason_map.get(code)
+        if not reason:
+            await q.answer("Alasan tidak dikenali.", show_alert=True)
+            return
+        context.user_data["emergency_pending"] = {"action": "confirm_on", "reason": reason}
+        await show_emergency_confirmation(q.message, "confirm_on", reason)
+        return
+
+    if action == "off":
+        if not emergency_active():
+            await q.message.edit_text(emergency_panel_text(), parse_mode=ParseMode.HTML, reply_markup=emergency_panel_keyboard())
+            return
+        context.user_data["emergency_pending"] = {"action": "confirm_off"}
+        await show_emergency_confirmation(q.message, "confirm_off")
+        return
+
+    if action == "cancel":
+        context.user_data.pop("emergency_pending", None)
+        await q.message.edit_text(emergency_panel_text(), parse_mode=ParseMode.HTML, reply_markup=emergency_panel_keyboard())
+        return
+
+    if action in {"confirm_on", "confirm_off"}:
+        pending = context.user_data.get("emergency_pending") or {}
+        if pending.get("action") != action:
+            await q.answer("Konfirmasi sudah tidak berlaku. Buka ulang panel mode darurat.", show_alert=True)
+            return
+        now = now_jakarta_iso()
+        now_label = dt_datetime.now(JAKARTA_TZ).strftime("%d-%m-%Y %H:%M WIB")
+        if action == "confirm_on":
+            reason = str(pending.get("reason") or "").strip()
+            if not reason:
+                await q.answer("Alasan wajib diisi.", show_alert=True)
+                return
+            set_setting("emergency_mode", "1")
+            set_setting("emergency_reason", reason)
+            set_setting("emergency_started_at", now)
+            set_setting("emergency_started_by", str(q.from_user.id))
+            set_setting("emergency_ended_at", "")
+            set_setting("emergency_ended_by", "")
+            announce = (
+                "🚨 <b>PEMBERITAHUAN MODE DARURAT</b>\n"
+                "━━━━━━━━━━━━━━━━━━\n"
+                "🔴 <b>LAYANAN SEMENTARA DIHENTIKAN</b>\n"
+                f"Alasan: {html.escape(reason)}\n"
+                f"Mulai: {now_label}\n\n"
+                "Semua order baru sementara ditutup. Order yang sudah masuk tetap tersimpan. "
+                "Order yang sedang dikerjakan tidak dibatalkan otomatis. Status tiap provider dan jadwal promo tetap tersimpan."
+            )
+            admin_message = "✅ MODE DARURAT berhasil diaktifkan."
+        else:
+            if not emergency_active():
+                context.user_data.pop("emergency_pending", None)
+                await q.message.edit_text(emergency_panel_text(), parse_mode=ParseMode.HTML, reply_markup=emergency_panel_keyboard())
+                return
+            started = parse_jakarta_datetime(get_setting("emergency_started_at", ""))
+            old_reason = get_setting("emergency_reason", "") or "Tidak tercatat"
+            duration = format_queue_duration((dt_datetime.now(JAKARTA_TZ) - started).total_seconds()) if started else "Tidak diketahui"
+            set_setting("emergency_mode", "0")
+            set_setting("emergency_ended_at", now)
+            set_setting("emergency_ended_by", str(q.from_user.id))
+            announce = (
+                "✅ <b>LAYANAN BIOMETRIK DSE KEMBALI DIBUKA</b>\n"
+                "━━━━━━━━━━━━━━━━━━\n"
+                "🟢 <b>MODE DARURAT NONAKTIF</b>\n"
+                f"Alasan penghentian: {html.escape(old_reason)}\n"
+                f"Mulai: {started.strftime('%d-%m-%Y %H:%M WIB') if started else 'Tidak tercatat'}\n"
+                f"Berakhir: {now_label}\n"
+                f"Durasi: {duration}\n\n"
+                "Order baru kembali mengikuti status setiap provider. Provider yang masih GANGGUAN tetap tidak menerima order. Antrean lama tetap tersimpan."
+            )
+            admin_message = "✅ MODE DARURAT berhasil dinonaktifkan."
+        context.user_data.pop("emergency_pending", None)
+
+        group_notice = ""
+        if PROMO_GROUP_ID:
+            try:
+                await context.bot.send_message(
+                    chat_id=int(PROMO_GROUP_ID),
+                    text=announce,
+                    parse_mode=ParseMode.HTML,
+                )
+            except Exception:
+                logger.exception("Gagal mengirim pengumuman mode darurat ke grup")
+                group_notice = "\n⚠️ Pengumuman grup gagal dikirim. Periksa ID grup dan izin bot."
+        else:
+            group_notice = "\n⚠️ ID grup belum tersedia; pengumuman tidak dikirim."
+        await q.message.edit_text(
+            f"{admin_message}{group_notice}\n\n{emergency_panel_text()}",
+            parse_mode=ParseMode.HTML,
+            reply_markup=emergency_panel_keyboard(),
+        )
+        return
+
+    await q.answer("Aksi mode darurat tidak dikenali.", show_alert=True)
+
+
+async def receive_emergency_reason(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    pending = context.user_data.get("emergency_pending") or {}
+    message = update.effective_message
+    user = update.effective_user
+    if pending.get("step") != "custom_reason":
+        return False
+    if not message or not user or user.id not in ADMIN_IDS or not message.chat or message.chat.type != "private":
+        return False
+    reason = (message.text or "").strip()
+    if not 3 <= len(reason) <= 200:
+        await message.reply_text("Alasan harus 3–200 karakter. Kirim ulang atau tekan BATAL pada panel.")
+        return True
+    context.user_data["emergency_pending"] = {"action": "confirm_on", "reason": reason}
+    prompt = (
+        "⚠️ <b>KONFIRMASI AKTIFKAN MODE DARURAT</b>\n\n"
+        f"Alasan: <b>{html.escape(reason)}</b>\n\n"
+        "Semua order BARU akan dihentikan. Order yang sudah masuk tetap tersimpan, "
+        "order yang sedang dikerjakan tidak dibatalkan otomatis. Status provider dan jadwal promo tidak diubah. "
+        "Pemberitahuan akan dikirim ke grup.\n\nLanjutkan?"
+    )
+    await message.reply_text(
+        prompt,
+        parse_mode=ParseMode.HTML,
+        reply_markup=emergency_confirmation_keyboard("confirm_on"),
+    )
+    return True
 
 
 async def admin_provider_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3196,6 +3452,8 @@ async def receive_special_promo_photo(update: Update, context: ContextTypes.DEFA
 
 
 async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if await receive_emergency_reason(update, context):
+        return
     if await receive_provider_status_note(update, context):
         return
     if await receive_provider_promo_input(update, context):
@@ -4319,7 +4577,7 @@ async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if update.effective_user.id not in ADMIN_IDS:
             await clear_member_notification(context, update.effective_user.id)
     collecting_mid = context.user_data.get("stage8_collect_member")
-    for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "awaiting_special_promo_text", "awaiting_special_promo_photo", "special_promo_input_mode", "provider_promo_draft", "active_provider_promo_id", "active_provider_promo_price", "active_provider_promo_min_qty", "reject_order_member", "reject_prompt_message_id"):
+    for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "awaiting_special_promo_text", "awaiting_special_promo_photo", "special_promo_input_mode", "provider_promo_draft", "active_provider_promo_id", "active_provider_promo_price", "active_provider_promo_min_qty", "reject_order_member", "reject_prompt_message_id", "emergency_pending", "provider_status_pending"):
         context.user_data.pop(key, None)
     if collecting_mid is not None:
         PENDING_STAGE8_COLLECTING.discard(int(collecting_mid))
@@ -4560,6 +4818,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(admin_provider_promo_callback, pattern=r"^adminpromo:"))
     app.add_handler(CallbackQueryHandler(admin_menu_callback, pattern=r"^admin:"))
     app.add_handler(CallbackQueryHandler(admin_provider_callback, pattern=r"^adminprov:(list|select|outage|reason|restore|confirm|cancel)(?::(im3|3id|smartfren|xl_axis))?(?::(network|registration|maintenance|other))?$"))
+    app.add_handler(CallbackQueryHandler(admin_emergency_callback, pattern=r"^adminemergency:"))
     app.add_handler(CallbackQueryHandler(admin_price_callback, pattern=r"^adminprice:set:(im3|3id|smartfren|xl_axis):(normal|vip)$"))
     app.add_handler(CommandHandler("batal", cancel_command))
     app.add_handler(CallbackQueryHandler(provider_selected, pattern=r"^provider:"))
