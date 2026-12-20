@@ -585,7 +585,7 @@ def group_order_keyboards() -> tuple[InlineKeyboardMarkup, InlineKeyboardMarkup]
     return InlineKeyboardMarkup(normal_rows), InlineKeyboardMarkup(vip_rows)
 
 def build_typewriter_notice_gif() -> io.BytesIO:
-    """GIF poster gold lebar dengan judul, harga provider, dan footer berukuran besar."""
+    """GIF poster gold lebar dengan teks provider dan harga yang sangat besar."""
     from PIL import Image, ImageDraw, ImageFont
 
     if POSTER_PATH.is_file():
@@ -596,7 +596,7 @@ def build_typewriter_notice_gif() -> io.BytesIO:
             (12, 12, 708, 888), radius=28, outline="#C9A227", width=5
         )
 
-    # Kanvas 16:9 yang lebar agar harga 80 px tetap terbaca dan tidak diperkecil.
+    # Kanvas 16:9 beresolusi tinggi untuk tampilan penuh di layar ponsel.
     width, height = 1920, 1080
     scale = max(width / background.width, height / background.height)
     scaled = background.resize(
@@ -609,11 +609,13 @@ def build_typewriter_notice_gif() -> io.BytesIO:
 
     font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
     try:
-        title_font = ImageFont.truetype(font_path, 100)
-        row_font = ImageFont.truetype(font_path, 80)
-        footer_font = ImageFont.truetype(font_path, 75)
+        title_font = ImageFont.truetype(font_path, 130)
+        provider_font = ImageFont.truetype(font_path, 100)
+        price_font = ImageFont.truetype(font_path, 100)
+        column_font = ImageFont.truetype(font_path, 66)
+        footer_font = ImageFont.truetype(font_path, 86)
     except OSError:
-        title_font = row_font = footer_font = ImageFont.load_default()
+        title_font = provider_font = price_font = column_font = footer_font = ImageFont.load_default()
 
     providers = [
         ("IM3", "im3"), ("3ID", "3id"),
@@ -626,11 +628,11 @@ def build_typewriter_notice_gif() -> io.BytesIO:
         price_rows.append((label, normal_price, vip_price))
 
     panel_left, panel_right = 32, width - 32
-    panel_top, panel_bottom = 120, 960
+    panel_top, panel_bottom = 50, 1060
     panel_h = panel_bottom - panel_top
-    row_h = 145
-    gap = 22
-    first_row_y = panel_top + 220
+    row_h = 130
+    gap = 10
+    first_row_y = panel_top + 425
     travel = panel_h + row_h
     frame_count = 64
     frames = []
@@ -643,28 +645,41 @@ def build_typewriter_notice_gif() -> io.BytesIO:
             (panel_left, panel_top, panel_right, panel_bottom),
             radius=36, fill=(3, 3, 3, 242), outline=(201, 162, 39, 255), width=7
         )
-        draw.text((width // 2, panel_top + 72), "HARGA PROVIDER BIOMETRIK DSE",
+
+        # Judul dibagi dua baris supaya huruf 130 px tetap lebar dan jelas.
+        draw.text((width // 2, panel_top + 78), "HARGA PROVIDER",
                   font=title_font, fill=(255, 218, 112, 255), anchor="mm")
-        draw.line((panel_left + 55, panel_top + 145, panel_right - 55, panel_top + 145),
+        draw.text((width // 2, panel_top + 210), "BIOMETRIK DSE",
+                  font=title_font, fill=(255, 218, 112, 255), anchor="mm")
+        draw.line((panel_left + 55, panel_top + 290, panel_right - 55, panel_top + 290),
                   fill=(201, 162, 39, 255), width=5)
+
+        # Label kolom tetap, sehingga harga bisa tampil lebih besar tanpa bertumpuk.
+        draw.text((panel_left + 70, panel_top + 345), "PROVIDER",
+                  font=column_font, fill=(255, 218, 112, 255), anchor="lm")
+        draw.text((1040, panel_top + 345), "NORMAL",
+                  font=column_font, fill=(255, 239, 190, 255), anchor="mm")
+        draw.text((1620, panel_top + 345), "VIP",
+                  font=column_font, fill=(255, 239, 190, 255), anchor="mm")
 
         offset = (frame_index * 3) % travel
         for row_index, (label, normal_price, vip_price) in enumerate(price_rows):
             y = first_row_y + row_index * (row_h + gap) - offset
-            if panel_top + 160 <= y <= panel_bottom - 55:
+            if panel_top + 395 <= y <= panel_bottom - 110:
                 draw.rounded_rectangle(
-                    (panel_left + 32, y - 64, panel_right - 32, y + 68),
+                    (panel_left + 32, y - 58, panel_right - 32, y + 60),
                     radius=22, fill=(28, 23, 10, 255), outline=(155, 119, 35, 255), width=4
                 )
-                draw.text((panel_left + 70, y + 2), label, font=row_font,
+                draw.text((panel_left + 70, y + 2), label, font=provider_font,
                           fill=(255, 218, 112, 255), anchor="lm")
-                draw.text((930, y + 2), f"NORMAL {normal_price}", font=row_font,
+                draw.text((1040, y + 2), normal_price, font=price_font,
                           fill=(255, 239, 190, 255), anchor="mm")
-                draw.text((1510, y + 2), f"VIP {vip_price}", font=row_font,
+                draw.text((1620, y + 2), vip_price, font=price_font,
                           fill=(255, 239, 190, 255), anchor="mm")
 
-        draw.text((width // 2, panel_bottom - 62),
-                  "ORDER  •  NORMAL / VIP  •  HUBUNGI ADMIN",
+        draw.text((width // 2, panel_bottom - 88), "ORDER  •  NORMAL / VIP",
+                  font=footer_font, fill=(255, 211, 91, 255), anchor="mm")
+        draw.text((width // 2, panel_bottom - 28), "HUBUNGI ADMIN",
                   font=footer_font, fill=(255, 211, 91, 255), anchor="mm")
         frames.append(Image.alpha_composite(frame, overlay).convert("RGB"))
 
