@@ -969,24 +969,33 @@ async def send_member_promo_notice(context: ContextTypes.DEFAULT_TYPE, user_id: 
 
 
 async def notify_members_new_promo(
-    context: ContextTypes.DEFAULT_TYPE, title: str = "PROMO BARU TELAH TERSEDIA"
+    context: ContextTypes.DEFAULT_TYPE, title: str = "NOTIFIKASI BIOMETRIK DSE"
 ) -> None:
-    """Kirim GIF looping ke grup dan ganti notifikasi animasi sebelumnya."""
+    """Kirim ATURAN.gif asli dari repository tanpa mengubah gambar, looping di grup."""
     if not PROMO_GROUP_ID:
         logger.warning("Notifikasi animasi grup tidak dikirim: PROMO_GROUP_ID belum diatur.")
         return
-    # Terima ContextTypes.DEFAULT_TYPE maupun ExtBot secara langsung.
     bot = context if hasattr(context, "send_animation") else context.bot
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
         previous = conn.execute("SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1").fetchone()
-    animation = make_promo_animation(title, "BIOMETRIK DSE", "Lihat menu INFO & PROMO")
+
+    gif_path = BASE_DIR / "ATURAN.gif"
+    if not gif_path.is_file():
+        logger.error("File ATURAN.gif tidak ditemukan di repository.")
+        return
+    # Kirim byte asli; tidak mengedit, mengubah ukuran, atau membuat GIF baru.
+    with gif_path.open("rb") as source:
+        animation = io.BytesIO(source.read())
+    animation.name = "ATURAN.gif"
+    animation.seek(0)
+
     caption = (
         "🤖 <b>BIOMETRIK DSE</b>\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
         "🛒 <b>TUTORIAL PEMESANAN</b>\n\n"
         "1. Buka chat pribadi BOT DSE.\n"
-        "2. Tekan tombol <b>ORDER</b>.\n"
+        "2. Tekan tombol ORDER.\n"
         "3. Pilih provider.\n"
         "4. Masukkan LIST sesuai format yang diminta bot.\n"
         "5. Periksa dan konfirmasi pesanan.\n"
@@ -1008,16 +1017,12 @@ async def notify_members_new_promo(
         chat_id=int(PROMO_GROUP_ID), animation=animation, caption=caption,
         parse_mode=ParseMode.HTML, reply_markup=keyboard,
     )
-    # Hapus notifikasi animasi lama setelah notifikasi baru berhasil dikirim.
     if previous and (int(previous[0]), int(previous[1])) != (int(sent.chat_id), int(sent.message_id)):
         try:
             await bot.delete_message(chat_id=int(previous[0]), message_id=int(previous[1]))
         except Exception:
-            logger.warning(
-                "Notifikasi animasi lama %s di grup %s tidak dapat dihapus; "
-                "pastikan bot memiliki izin menghapus pesan.",
-                previous[1], previous[0], exc_info=True,
-            )
+            logger.warning("Notifikasi animasi lama %s di grup %s tidak dapat dihapus; periksa izin bot.",
+                           previous[1], previous[0], exc_info=True)
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute(
             "INSERT INTO group_animation_notice(slot,chat_id,message_id) VALUES(1,?,?) "
@@ -1025,7 +1030,7 @@ async def notify_members_new_promo(
             "message_id=excluded.message_id,updated_at=CURRENT_TIMESTAMP",
             (int(sent.chat_id), int(sent.message_id)),
         )
-    logger.info("GIF notifikasi berhasil dikirim ke grup tujuan: title=%r chat_id=%s message_id=%s; GIF tetap tampil sampai diganti promo berikutnya.", getattr(sent.chat, "title", None), sent.chat_id, sent.message_id)
+    logger.info("ATURAN.gif asli berhasil dikirim ke grup; gambar tidak diubah dan looping aktif.")
 
 
 
