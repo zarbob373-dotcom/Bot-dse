@@ -44,7 +44,12 @@ DANA_NUMBER = "089673476666"
 SPECIAL_PROMO_TEXT = (os.getenv("SPECIAL_PROMO_TEXT") or "⚡ PROMO KHUSUS BIOMETRIK DSE\n\nCek menu INFO & PROMO di chat pribadi bot untuk melihat informasi promo terbaru.").strip()
 ADMIN_IDS = {int(x.strip()) for x in (os.getenv("ADMIN_IDS") or os.getenv("ID_ADMIN") or "").split(",") if x.strip().isdigit()}
 
-DB_PATH = BASE_DIR / "biometrik_dse.sqlite3"
+# Railway persistent volume is mounted at /data. Local development falls back to the project folder.
+DB_DIR = Path(os.getenv("DSE_DATA_DIR", "/data"))
+if not DB_DIR.exists():
+    DB_DIR = BASE_DIR
+DB_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH = DB_DIR / "biometrik_dse.sqlite3"
 PENDING_STAGE6 = {}
 PENDING_STAGE8_ORDERS = {}  # payment proof awaiting admin decision; keyed by member Telegram ID
 PENDING_STAGE8_COLLECTING = set()
