@@ -1607,14 +1607,20 @@ async def member_reply_keyboard_handler(update: Update, context: ContextTypes.DE
             parse_mode=ParseMode.HTML, reply_markup=keyboard,
         )
     else:
-        normal_keyboard, vip_keyboard = group_order_keyboards()
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("⭐ ORDER NORMAL", callback_data="gpanel:normal")],
+            [InlineKeyboardButton("💎 ORDER VIP", callback_data="gpanel:vip")],
+            [InlineKeyboardButton("🎁 LIHAT PROMO", url=f"https://t.me/{BOT_USERNAME}?start=panel_promo")],
+        ])
         await message.reply_text(
-            "🛒 <b>PANEL ORDER — NORMAL</b>\nPilih provider untuk melanjutkan ke chat pribadi:",
-            parse_mode=ParseMode.HTML, reply_markup=normal_keyboard,
-        )
-        await message.reply_text(
-            "💎 <b>PANEL ORDER — VIP</b>\nPilih provider VIP untuk melanjutkan ke chat pribadi:",
-            parse_mode=ParseMode.HTML, reply_markup=vip_keyboard,
+            "🛒 <b>PANEL ORDER BIOMETRIK DSE</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "Silakan pilih jenis layanan terlebih dahulu.\n\n"
+            "⭐ <b>NORMAL</b> — harga reguler\n"
+            "💎 <b>VIP</b> — harga khusus VIP\n"
+            "🎁 <b>PROMO</b> — lihat penawaran aktif\n\n"
+            "Setelah memilih NORMAL atau VIP, daftar provider akan muncul.",
+            parse_mode=ParseMode.HTML, reply_markup=keyboard,
         )
 
 
