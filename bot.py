@@ -659,17 +659,26 @@ async def publish_member_rewards_campaign(bot) -> None:
     if not PROMO_GROUP_ID:
         return
     campaign = (
-        "🎁 <b>HADIAH MEMBER BIOMETRIK DSE — GRATIS REGISTRASI!</b>\\n"
-        "━━━━━━━━━━━━━━━━━━\\n"
-        "Makin banyak registrasi sukses, makin banyak PCS gratis yang bisa kamu dapatkan!\\n\\n"
-        "🥉 <b>10 PCS sukses</b> → GRATIS 1 PCS\\n"
-        "🥈 <b>25 PCS sukses</b> → GRATIS 3 PCS\\n"
-        "🥇 <b>50 PCS sukses</b> → GRATIS 5 PCS\\n"
-        "💎 <b>100 PCS sukses</b> → GRATIS 10 PCS\\n\\n"
-        "✅ Hanya registrasi sukses yang dihitung.\\n"
-        "🤖 Hadiah dicatat otomatis setelah rekap order selesai. Setiap tingkatan diberikan satu kali.\\n"
-        "🎟️ Hadiah berupa PCS gratis registrasi, bukan uang atau saldo. Bonus otomatis mengurangi tagihan order berikutnya.\\n\\n"
-        "📲 Cek progres hadiah melalui 🟦 PANEL MENU → 🎁 HADIAH MEMBER."
+        "🎁 <b>HADIAH MEMBER BIOMETRIK DSE</b>\\n"
+        "✨ <b>GRATIS REGISTRASI PCS!</b>\\n"
+        "━━━━━━━━━━━━━━━━━━\\n\\n"
+        "Semakin banyak registrasi sukses, semakin besar hadiah PCS gratis yang bisa kamu dapatkan!\\n\\n"
+        "🏅 <b>DAFTAR HADIAH MEMBER</b>\\n"
+        "🥉 10 PCS sukses → <b>GRATIS 1 PCS</b>\\n"
+        "🥈 25 PCS sukses → <b>GRATIS 3 PCS</b>\\n"
+        "🥇 50 PCS sukses → <b>GRATIS 5 PCS</b>\\n"
+        "💎 100 PCS sukses → <b>GRATIS 10 PCS</b>\\n"
+        "━━━━━━━━━━━━━━━━━━\\n\\n"
+        "📌 <b>KETENTUAN HADIAH</b>\\n"
+        "✅ Hanya registrasi yang berhasil dihitung.\\n"
+        "🤖 Hadiah dicatat otomatis setelah rekap order selesai.\\n"
+        "🎯 Setiap tingkatan hadiah diberikan satu kali.\\n"
+        "🎁 Hadiah berupa PCS gratis registrasi, bukan uang atau saldo.\\n"
+        "💰 Bonus otomatis mengurangi tagihan order berikutnya.\\n"
+        "━━━━━━━━━━━━━━━━━━\\n\\n"
+        "📲 <b>CEK PROGRES HADIAH</b>\\n"
+        "Buka <b>PANEL MENU</b> → 🎁 <b>HADIAH MEMBER</b>\\n"
+        "🔥 Terus tingkatkan registrasi suksesmu dan kumpulkan PCS gratis!"
     )
     message_id = get_setting("member_free_registration_campaign_message_id", "")
     try:
