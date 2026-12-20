@@ -1426,9 +1426,10 @@ async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
     caption = (
         "🤖 <b>BIOMETRIK DSE</b>\n\n"
-        "Panel layanan utama tersedia di grup resmi BIOMETRIK DSE.\n"
-        "Silakan gunakan tombol <b>ORDER</b> di grup untuk memilih provider.\n\n"
-        "Setelah memilih provider, kirim LIST dan lanjutkan transaksi melalui chat pribadi bot ini.\n\n"
+        "Gunakan dua tombol panel permanen di bawah kolom pesan:\n"
+        "🟦 <b>PANEL MENU</b> untuk saldo, top up, riwayat, antrian, profil, dan bantuan.\n"
+        "🟨 <b>PANEL ORDER</b> untuk memilih NORMAL, VIP, atau PROMO.\n\n"
+        "Seluruh data pesanan dikirim melalui chat pribadi bot.\n"
         "🔐 Jangan pernah membagikan PIN, kata sandi, atau kode OTP."
     )
     await message.reply_text(
@@ -1596,6 +1597,9 @@ async def order_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     await q.answer()
     uid = q.from_user.id
     choice = q.data.split(":", 1)[1]
+    if choice not in {"normal", "vip", "promo"}:
+        await q.answer("Pilihan panel tidak dikenal.", show_alert=True)
+        return
     if choice == "promo":
         special_raw = get_setting("special_promo_text", SPECIAL_PROMO_TEXT).strip()
         special_enabled = get_setting("special_promo_enabled", "1") == "1"
@@ -1738,7 +1742,7 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
     elif action == "home":
         await q.message.edit_text(
-            "👤 <b>PANEL MEMBER BIOMETRIK DSE</b>\n\nPilih layanan yang ingin Anda buka.",
+            "🤖 <b>PANEL MENU BIOMETRIK DSE</b>\n\nPilih layanan yang ingin Anda buka.",
             parse_mode=ParseMode.HTML,
             reply_markup=member_panel_inline_keyboard(uid),
         )
