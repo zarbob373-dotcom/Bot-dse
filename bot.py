@@ -2161,10 +2161,29 @@ async def clear_group_animation_notice(bot) -> None:
             logger.info("Notifikasi lama tidak dapat dihapus saat aktivitas member.", exc_info=True)
 
 
+async def delete_group_animation_notice(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Hapus GIF notifikasi grup setelah 1 menit dan bersihkan referensi database."""
+    data = context.job.data or {}
+    chat_id = int(data.get("chat_id", 0))
+    message_id = int(data.get("message_id", 0))
+    try:
+        await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
+    except Exception:
+        logger.info("GIF notifikasi grup sudah terhapus atau tidak tersedia.")
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "DELETE FROM group_animation_notice WHERE slot=1 AND chat_id=? AND message_id=?",
+            (chat_id, message_id),
+        )
+    if get_setting("group_rotation_message_id", "") == str(message_id):
+        set_setting("group_rotation_message_id", "")
+
+
 async def notify_members_new_promo(
     context: ContextTypes.DEFAULT_TYPE, title: str = "NOTIFIKASI BIOMETRIK DSE"
 ) -> None:
-    """Kirim GIF aturan bergerak perlahan dari bawah ke atas saat grup tidak aktif."""
+    """Kirim GIF aturan di grup; otomatis dihapus setelah 1 menit agar grup tetap bersih."""
     if not PROMO_GROUP_ID:
         logger.warning("Notifikasi animasi grup tidak dikirim: PROMO_GROUP_ID belum diatur.")
         return
@@ -2200,6 +2219,18 @@ async def notify_members_new_promo(
         chat_id=int(PROMO_GROUP_ID), animation=animation, caption=caption,
         parse_mode=ParseMode.HTML, reply_markup=keyboard,
     )
+    if hasattr(bot, "job_queue") and bot.job_queue:
+        bot.job_queue.run_once(
+            delete_group_animation_notice, when=60,
+            data={"chat_id": int(sent.chat_id), "message_id": int(sent.message_id)},
+            name=f"delete_group_animation_{sent.message_id}",
+        )
+    elif hasattr(bot, "application") and bot.application and bot.application.job_queue:
+        bot.application.job_queue.run_once(
+            delete_group_animation_notice, when=60,
+            data={"chat_id": int(sent.chat_id), "message_id": int(sent.message_id)},
+            name=f"delete_group_animation_{sent.message_id}",
+        )
     if previous and (int(previous[0]), int(previous[1])) != (int(sent.chat_id), int(sent.message_id)):
         try:
             await bot.delete_message(chat_id=int(previous[0]), message_id=int(previous[1]))
@@ -4974,11 +5005,13 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
     context.user_data["stage5_order"] = order_record
 
     review_text = (
-        f"📋 <b>LIST SIAP DIKIRIM</b>\n\nProvider: {summary}\n"
-        f"Total data: <b>{qty_total} PCS</b>\n"
-        f"Total biaya: <b>Rp{total:,}</b>\n".replace(",", ".") +
-        f"Saldo saat ini: <b>Rp{member_balance:,}</b>\n\n".replace(",", ".") +
-        "Periksa kembali daftar Anda. Tekan PERBAIKI LIST untuk mengganti daftar, atau KIRIM LIST untuk melanjutkan."
+        f"📋 <b>HASIL PEMERIKSAAN LIST</b>\n\nProvider: {summary}\n"
+        f"✅ Nomor valid: <b>{qty_total} PCS</b>\n"
+        "✅ Format nomor dan 4 digit ICCID: valid\n"
+        "✅ Nomor duplikat: tidak ditemukan\n"
+        f"💰 Total biaya: <b>Rp{total:,}</b>\n".replace(",", ".") +
+        f"💳 Saldo saat ini: <b>Rp{member_balance:,}</b>\n\n".replace(",", ".") +
+        "Periksa kembali ringkasan. Pilih PERBAIKI LIST untuk mengubah data atau KIRIM LIST untuk melanjutkan."
     )
     if progress:
         await progress.edit_text(review_text, parse_mode=ParseMode.HTML, reply_markup=list_review_keyboard())
@@ -5066,11 +5099,17 @@ async def send_processing_status(bot, member_id: int, remaining: int | None = No
     if not PROMO_GROUP_ID:
         logger.warning("Status proses tidak diumumkan: PROMO_GROUP_ID belum diatur.")
         return
-    await bot.send_message(
+    sent = await bot.send_message(
         chat_id=int(PROMO_GROUP_ID),
         text="⏳ <b>PEMBARUAN ANTREAN BIOMETRIK DSE</b>\n\nAdmin sedang memproses pesanan member. Silakan cek antrean melalui PANEL MENU.",
         parse_mode=ParseMode.HTML,
     )
+    if context.job_queue:
+        context.job_queue.run_once(
+            delete_group_promo, when=60,
+            data={"chat_id": int(sent.chat_id), "message_id": int(sent.message_id)},
+            name=f"delete_queue_notice_{sent.message_id}",
+        )
 
 async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: int, total: int, remaining: int) -> bool:
     """Kirim rekap dan seluruh list ke admin; saldo belum dipotong di tahap ini."""
