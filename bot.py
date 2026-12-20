@@ -2332,20 +2332,35 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
                 persist_pending("order", int(mid), rec)
             await q.message.reply_text("Navigasi panel admin:", reply_markup=admin_main_keyboard())
     elif action == "payments":
-        if not PENDING_STAGE6:
-            await q.message.edit_text("💳 VERIFIKASI DP\nBelum ada pembayaran yang menunggu verifikasi.", reply_markup=admin_main_keyboard())
+        pending_items = list(PENDING_STAGE6.items())[:30]
+        if not pending_items:
+            await q.message.edit_text("💳 VERIFIKASI PEMBAYARAN\n━━━━━━━━━━━━━━━━━━\n✅ Tidak ada pembayaran yang menunggu verifikasi.", reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📜 RIWAYAT VERIFIKASI", callback_data="stage6:history")],
+                [InlineKeyboardButton("🔄 MUAT ULANG", callback_data="admin:payments")],
+                [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+            ]))
         else:
             try:
                 await q.message.delete()
             except Exception:
                 pass
-            for mid, rec in list(PENDING_STAGE6.items())[:30]:
-                kb = InlineKeyboardMarkup([
-                    [InlineKeyboardButton("💰 INPUT NOMINAL", callback_data=f"stage6:amount:{mid}"), InlineKeyboardButton("❌ TOLAK", callback_data=f"stage6:reject:{mid}")],
-                    [InlineKeyboardButton("🔄 MUAT ULANG", callback_data="admin:payments")],
-                ])
-                await q.message.reply_text(f"💳 PEMBAYARAN MEMBER {mid}\nJenis: {rec.get('kind','order_dp')}\nNominal pengajuan: Rp{int(rec.get('requested_amount',rec.get('minimum_due',0))):,}".replace(",", "."), reply_markup=kb)
-            await q.message.reply_text("Navigasi panel admin:", reply_markup=admin_main_keyboard())
+            await q.message.reply_text(f"💳 VERIFIKASI PEMBAYARAN\nMenunggu pemeriksaan: {len(PENDING_STAGE6)} transaksi")
+            for mid, rec in pending_items:
+                await q.message.reply_text(
+                    f"🧾 {'TOP UP SALDO' if rec.get('kind') == 'standalone_topup' else 'DP ORDER'}\n"
+                    f"Member: {rec.get('name','Member')}\nID: {mid}\nOrder: {str(rec.get('order_ref') or '-')[:24]}\n"
+                    f"Total order: {rupiah(int(rec.get('total') or 0))}\nNominal pengajuan: {rupiah(int(rec.get('requested_amount') or rec.get('minimum_due') or 0))}\n"
+                    f"Minimum DP: {rupiah(int(rec.get('minimum_due') or 0))}\nJumlah nomor: {int(rec.get('quantity') or 0)}\n"
+                    "Status: MENUNGGU VERIFIKASI\nPeriksa foto bukti yang diteruskan bot sebelum menyetujui.",
+                    reply_markup=InlineKeyboardMarkup([
+                        [InlineKeyboardButton("💰 INPUT NOMINAL HASIL CEK", callback_data=f"stage6:amount:{mid}")],
+                        [InlineKeyboardButton("❌ TOLAK DENGAN ALASAN", callback_data=f"stage6:reject:{mid}")],
+                    ]))
+            await q.message.reply_text("Navigasi:", reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📜 RIWAYAT VERIFIKASI", callback_data="stage6:history")],
+                [InlineKeyboardButton("🔄 MUAT ULANG", callback_data="admin:payments")],
+                [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+            ]))
     elif action == "members":
         import sqlite3
         with sqlite3.connect(DB_PATH) as conn:
@@ -4938,6 +4953,31 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
         )
 
 
+async def stage6_history_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not q or not q.message:
+        return
+    if q.from_user.id not in ADMIN_IDS or q.message.chat.type != "private":
+        await q.answer("Khusus admin melalui chat pribadi.", show_alert=True)
+        return
+    await q.answer()
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute(
+            "SELECT member_id,order_ref,action,amount,admin_id,reason,created_at FROM payment_verification_audit ORDER BY id DESC LIMIT 30"
+        ).fetchall()
+    lines = ["📜 RIWAYAT VERIFIKASI PEMBAYARAN", "━━━━━━━━━━━━━━━━━━"]
+    if not rows:
+        lines.append("Belum ada riwayat verifikasi.")
+    for member_id, order_ref, action, amount, admin_id, reason, created_at in rows:
+        icon = "✅" if action == "APPROVED" else "❌"
+        lines.append(f"\n{icon} {action} · Member {member_id}\nOrder: {order_ref or '-'}\nNominal: {rupiah(int(amount))}\nAdmin: {admin_id}\nWaktu: {created_at}\nAlasan: {reason or '-'}")
+    await q.message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([
+        [InlineKeyboardButton("⬅️ KEMBALI KE VERIFIKASI", callback_data="admin:payments")],
+        [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+    ]))
+
+
 async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if query is None or not query.data:
@@ -5344,7 +5384,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(admin_price_callback, pattern=r"^adminprice:(provider:(im3|3id|smartfren|xl_axis)|mode:(im3|3id|smartfren|xl_axis):(normal|vip)|list|history|confirm|cancel)$"))
     app.add_handler(CommandHandler("batal", cancel_command))
     app.add_handler(CallbackQueryHandler(provider_selected, pattern=r"^provider:"))
-    app.add_handler(CallbackQueryHandler(stage6_admin_callback, pattern=r"^stage6:(amount|approve|reject):\d+$"))
+    app.add_handler(CallbackQueryHandler(stage6_admin_callback, pattern=r"^stage6:(amount|approve|reject):\d+$"))\n    app.add_handler(CallbackQueryHandler(stage6_history_callback, pattern=r"^stage6:history$"))
     app.add_handler(CallbackQueryHandler(stage5_admin_callback, pattern=r"^stage5:(copy|process|cancel|reject):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:(0|[1-9][0-9]*|history)$"))
