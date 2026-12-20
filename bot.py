@@ -36,7 +36,7 @@ except ImportError:
     pass
 POSTER_PATH = BASE_DIR / "biometrik_dse_menu_gold.jpg"  # poster menu/provider tema hitam-emas
 VIP_POSTER_PATH = BASE_DIR / "promo_vip_dse.png"  # poster resmi promo VIP dari repository
-PROMO_GROUP_ID = (os.getenv("PROMO_GROUP_ID") or os.getenv("ID_GROUP_PROMO") or "").strip()
+PROMO_GROUP_ID = (os.getenv("PROMO_GROUP_ID") or os.getenv("ID_PROMO_GROUP") or os.getenv("ID_GROUP_PROMO") or "").strip()
 QRIS_PATH = BASE_DIR / "qris_dse_store.jpg"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 BOT_USERNAME = os.getenv("BOT_USERNAME", "BioRegDSEBot").strip().lstrip("@")
@@ -126,7 +126,10 @@ def init_db() -> None:
             conn.execute("ALTER TABLE stage8_recap ADD COLUMN order_ref TEXT")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_stage8_recap_order_ref ON stage8_recap(order_ref) WHERE order_ref IS NOT NULL")
         conn.execute("""CREATE TABLE IF NOT EXISTS provider_status (
-            provider_key TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'normal', note TEXT NOT NULL DEFAULT '')""")
+            provider_key TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'normal', note TEXT NOT NULL DEFAULT '', changed_at TEXT)""")
+        provider_status_columns = {row[1] for row in conn.execute("PRAGMA table_info(provider_status)").fetchall()}
+        if "changed_at" not in provider_status_columns:
+            conn.execute("ALTER TABLE provider_status ADD COLUMN changed_at TEXT")
         conn.execute("""CREATE TABLE IF NOT EXISTS provider_prices (
             provider_key TEXT NOT NULL, mode TEXT NOT NULL, price INTEGER NOT NULL CHECK(price > 0),
             PRIMARY KEY(provider_key, mode))""")
@@ -465,12 +468,27 @@ def provider_status(key: str) -> str:
     return str(row[0]) if row else "normal"
 
 
+def provider_status_info(key: str) -> dict:
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute(
+            "SELECT status,note,changed_at FROM provider_status WHERE provider_key=?", (key,)
+        ).fetchone()
+    if not row:
+        return {"status": "normal", "note": "", "changed_at": ""}
+    return {"status": str(row[0]), "note": str(row[1] or ""), "changed_at": str(row[2] or "")}
+
+
 def set_provider_status(key: str, status: str, note: str = "") -> None:
     if key not in PROVIDERS or status not in {"normal", "maintenance", "outage", "inactive"}:
         raise ValueError("Status/provider tidak valid")
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("INSERT INTO provider_status(provider_key,status,note) VALUES(?,?,?) ON CONFLICT(provider_key) DO UPDATE SET status=excluded.status,note=excluded.note", (key,status,note[:250]))
+        conn.execute(
+            "INSERT INTO provider_status(provider_key,status,note,changed_at) VALUES(?,?,?,?) "
+            "ON CONFLICT(provider_key) DO UPDATE SET status=excluded.status,note=excluded.note,changed_at=excluded.changed_at",
+            (key, status, note[:250], now_jakarta_iso()),
+        )
 
 
 def get_price(key: str, vip: bool = False) -> int:
@@ -2197,13 +2215,11 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         rows.append([InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")])
         await q.message.edit_text("⚙️ HARGA PROVIDER\nPilih harga NORMAL atau VIP yang ingin diubah. Harga baru hanya berlaku untuk order berikutnya.", reply_markup=InlineKeyboardMarkup(rows))
     elif action == "providers":
-        rows = []
-        for key, (label, _price) in PROVIDERS.items():
-            st = provider_status(key)
-            label_status = {"normal":"🟢 NORMAL","maintenance":"🟡 MAINTENANCE","outage":"🔴 GANGGUAN","inactive":"⚫ NONAKTIF"}.get(st, st)
-            rows.append([InlineKeyboardButton(f"{label} — {label_status}", callback_data=f"adminprov:toggle:{key}")])
-        rows.append([InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")])
-        await q.message.edit_text("🚦 STATUS PROVIDER\nTekan provider untuk mengganti status NORMAL/GANGGUAN. Gangguan menutup order baru untuk provider tersebut.", reply_markup=InlineKeyboardMarkup(rows))
+        await q.message.edit_text(
+            provider_status_panel_text(),
+            parse_mode=ParseMode.HTML,
+            reply_markup=provider_status_panel_keyboard(),
+        )
     elif action == "emergency":
         new_value = "0" if emergency_active() else "1"
         set_setting("emergency_mode", new_value)
@@ -2622,51 +2638,235 @@ async def receive_price_input(update: Update, context: ContextTypes.DEFAULT_TYPE
     return True
 
 
+def provider_status_panel_text() -> str:
+    lines = [
+        "🚦 <b>STATUS PROVIDER</b>",
+        "Pilih provider untuk melihat detail dan mengubah status.",
+        "━━━━━━━━━━━━━━━━━━",
+    ]
+    for key, (label, _price) in PROVIDERS.items():
+        info = provider_status_info(key)
+        status = info["status"]
+        shown = {"normal": "🟢 NORMAL", "maintenance": "🟡 PEMELIHARAAN", "outage": "🔴 GANGGUAN", "inactive": "⚫ NONAKTIF"}.get(status, status.upper())
+        lines.append(f"\n<b>{html.escape(label)}</b> — {shown}")
+        changed = parse_jakarta_datetime(info.get("changed_at"))
+        if changed:
+            lines.append(f"🕒 Terakhir diubah: {changed.strftime('%d-%m-%Y %H:%M WIB')}")
+        if info.get("note"):
+            lines.append(f"ℹ️ Keterangan: {html.escape(info['note'])}")
+    lines.append("\nOrder baru provider berstatus GANGGUAN ditutup. Provider lain tetap berjalan.")
+    return "\n".join(lines)
+
+
+def provider_status_panel_keyboard() -> InlineKeyboardMarkup:
+    rows = []
+    for key, (label, _price) in PROVIDERS.items():
+        info = provider_status_info(key)
+        shown = {"normal": "🟢 NORMAL", "maintenance": "🟡 PEMELIHARAAN", "outage": "🔴 GANGGUAN", "inactive": "⚫ NONAKTIF"}.get(info["status"], info["status"].upper())
+        rows.append([InlineKeyboardButton(f"{label} — {shown}", callback_data=f"adminprov:select:{key}")])
+    rows.append([InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")])
+    return InlineKeyboardMarkup(rows)
+
+
 async def admin_provider_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
-    if not q or q.from_user.id not in ADMIN_IDS:
-        if q: await q.answer("Khusus admin.", show_alert=True)
+    if not q or not q.data:
+        return
+    if q.from_user.id not in ADMIN_IDS:
+        await q.answer("Khusus admin.", show_alert=True)
+        return
+    if not q.message or q.message.chat.type != "private":
+        await q.answer("Pengaturan status provider hanya tersedia di chat pribadi admin.", show_alert=True)
         return
     await q.answer()
-    _, _, key = q.data.split(":", 2)
+    parts = q.data.split(":")
+    action = parts[1]
+    key = parts[2] if len(parts) > 2 else ""
     if key not in PROVIDERS:
-        await q.message.edit_text("Provider tidak dikenal."); return
-    current = provider_status(key)
-    new_status = "normal" if current != "normal" else "outage"
-    set_provider_status(key, new_status, "Diubah oleh admin")
+        await q.message.edit_text("Provider tidak dikenal.", reply_markup=provider_status_panel_keyboard())
+        return
     label = PROVIDERS[key][0]
-    if PROMO_GROUP_ID:
-        try:
-            group_text = (
-                f"🚨 GANGGUAN PROVIDER\n\n{label} sedang mengalami gangguan. Untuk sementara order provider ini dinonaktifkan. Silakan pilih provider lain."
-                if new_status != "normal" else
-                f"✅ PROVIDER KEMBALI NORMAL\n\n{label} sudah dapat menerima order kembali."
+    info = provider_status_info(key)
+    current = info["status"]
+
+    if action == "select":
+        changed = parse_jakarta_datetime(info.get("changed_at"))
+        detail = (
+            "🚦 <b>DETAIL STATUS PROVIDER</b>\n\n"
+            f"Provider: <b>{html.escape(label)}</b>\n"
+            f"Status: {'🟢 NORMAL' if current == 'normal' else '🔴 GANGGUAN' if current == 'outage' else '🟡 ' + html.escape(current.upper())}\n"
+            f"Keterangan: {html.escape(info.get('note') or 'Belum ada keterangan.')}\n"
+            f"Waktu perubahan: {changed.strftime('%d-%m-%Y %H:%M WIB') if changed else 'Belum tercatat'}"
+        )
+        rows = []
+        if current == "normal":
+            rows.append([InlineKeyboardButton("🚨 TANDAI GANGGUAN", callback_data=f"adminprov:outage:{key}")])
+        else:
+            rows.append([InlineKeyboardButton("✅ KEMBALI NORMAL", callback_data=f"adminprov:restore:{key}")])
+        rows.append([InlineKeyboardButton("⬅️ DAFTAR PROVIDER", callback_data="adminprov:list")])
+        await q.message.edit_text(detail, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
+        return
+
+    if action == "list":
+        await q.message.edit_text(provider_status_panel_text(), parse_mode=ParseMode.HTML, reply_markup=provider_status_panel_keyboard())
+        return
+
+    if action == "outage":
+        rows = [
+            [InlineKeyboardButton("📡 Gangguan jaringan/provider", callback_data=f"adminprov:reason:{key}:network")],
+            [InlineKeyboardButton("📝 Registrasi sementara ditutup", callback_data=f"adminprov:reason:{key}:registration")],
+            [InlineKeyboardButton("🛠 Pemeliharaan sistem", callback_data=f"adminprov:reason:{key}:maintenance")],
+            [InlineKeyboardButton("✍️ Alasan lainnya", callback_data=f"adminprov:reason:{key}:other")],
+            [InlineKeyboardButton("⬅️ KEMBALI", callback_data=f"adminprov:select:{key}")],
+        ]
+        await q.message.edit_text(
+            f"🚨 <b>ALASAN GANGGUAN — {html.escape(label)}</b>\nPilih keterangan yang akan ditampilkan kepada member di grup.",
+            parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows),
+        )
+        return
+
+    if action == "reason":
+        reason_code = parts[3] if len(parts) > 3 else ""
+        reasons = {
+            "network": "Gangguan jaringan/provider",
+            "registration": "Registrasi sementara ditutup oleh provider",
+            "maintenance": "Pemeliharaan sistem (maintenance)",
+        }
+        if reason_code == "other":
+            context.user_data["provider_status_pending"] = {"key": key, "status": "outage", "step": "custom_note"}
+            await q.message.edit_text(
+                f"✍️ <b>KETERANGAN GANGGUAN — {html.escape(label)}</b>\nKirim alasan singkat (3–200 karakter). Ketik /batal untuk membatalkan.",
+                parse_mode=ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ BATAL", callback_data=f"adminprov:cancel:{key}")]]),
             )
-            await context.bot.send_message(chat_id=int(PROMO_GROUP_ID), text=group_text)
-        except Exception:
-            logger.exception("Gagal mengumumkan perubahan status provider ke grup")
-    if new_status == "outage":
-        # Pending order belum didebit sampai rekap sukses dikirim; menghapus dari antrean
-        # membuat saldo member tetap utuh dan mencegah order dilanjutkan saat gangguan.
-        cancelled = []
-        for mid, rec in list(PENDING_STAGE8_ORDERS.items()):
-            # Batalkan hanya order yang belum mulai dikerjakan. Order PROCESSING tidak disentuh.
-            if key in rec.get("providers", []) and rec.get("status", "WAITING_ADMIN") == "WAITING_ADMIN" and not rec.get("processing_notified"):
-                try:
-                    await context.bot.send_message(chat_id=mid, text=f"⚠️ ORDER DITUNDA / DIBATALKAN\nProvider {label} mengalami gangguan sebelum proses dimulai. Saldo belum dipotong. Hubungi admin untuk penjadwalan ulang atau pembatalan.")
-                    cancelled.append(mid)
-                except Exception:
-                    logger.exception("Gagal memberi tahu member %s tentang gangguan provider", mid)
-        for mid in cancelled:
-            PENDING_STAGE8_ORDERS.pop(mid, None)
-            persist_pending("order", mid, None)
-    rows=[]
-    for provider_key, (provider_label, _price) in PROVIDERS.items():
-        st=provider_status(provider_key)
-        shown={"normal":"🟢 NORMAL","maintenance":"🟡 MAINTENANCE","outage":"🔴 GANGGUAN","inactive":"⚫ NONAKTIF"}.get(st,st)
-        rows.append([InlineKeyboardButton(f"{provider_label} — {shown}", callback_data=f"adminprov:toggle:{provider_key}")])
-    rows.append([InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")])
-    await q.message.edit_text(f"Status {label} sekarang: {'NORMAL' if new_status=='normal' else 'GANGGUAN'}.", reply_markup=InlineKeyboardMarkup(rows))
+            return
+        note = reasons.get(reason_code)
+        if not note:
+            await q.answer("Alasan tidak dikenali.", show_alert=True)
+            return
+        context.user_data["provider_status_pending"] = {"key": key, "status": "outage", "note": note, "step": "confirm"}
+        await show_provider_status_confirmation(q.message, key, "outage", note)
+        return
+
+    if action == "restore":
+        context.user_data["provider_status_pending"] = {"key": key, "status": "normal", "note": "", "step": "confirm"}
+        await show_provider_status_confirmation(q.message, key, "normal", "")
+        return
+
+    if action == "cancel":
+        context.user_data.pop("provider_status_pending", None)
+        await q.message.edit_text(provider_status_panel_text(), parse_mode=ParseMode.HTML, reply_markup=provider_status_panel_keyboard())
+        return
+
+    if action == "confirm":
+        pending = context.user_data.get("provider_status_pending") or {}
+        if pending.get("key") != key or pending.get("status") not in {"normal", "outage"} or pending.get("step") != "confirm":
+            await q.answer("Konfirmasi sudah tidak berlaku. Buka ulang detail provider.", show_alert=True)
+            return
+        new_status = pending["status"]
+        note = str(pending.get("note") or "")
+        set_provider_status(key, new_status, note)
+        context.user_data.pop("provider_status_pending", None)
+        changed_at = dt_datetime.now(ZoneInfo("Asia/Jakarta")).strftime("%d-%m-%Y %H:%M WIB")
+
+        if PROMO_GROUP_ID:
+            try:
+                if new_status == "outage":
+                    group_text = (
+                        "🚨 <b>INFORMASI GANGGUAN PROVIDER</b>\n"
+                        "━━━━━━━━━━━━━━━━━━\n"
+                        f"Provider: <b>{html.escape(label)}</b>\n"
+                        "Status: 🔴 <b>GANGGUAN</b>\n"
+                        f"Alasan: {html.escape(note)}\n"
+                        f"Mulai: {changed_at}\n\n"
+                        "Order baru untuk provider ini sementara ditutup. Provider lain tetap dapat menerima pesanan."
+                    )
+                else:
+                    group_text = (
+                        "✅ <b>PROVIDER KEMBALI NORMAL</b>\n"
+                        "━━━━━━━━━━━━━━━━━━\n"
+                        f"Provider: <b>{html.escape(label)}</b>\n"
+                        "Status: 🟢 <b>NORMAL</b>\n"
+                        f"Waktu pemulihan: {changed_at}\n\n"
+                        "Order baru untuk provider ini sudah dapat dilakukan kembali."
+                    )
+                await context.bot.send_message(chat_id=int(PROMO_GROUP_ID), text=group_text, parse_mode=ParseMode.HTML)
+            except Exception:
+                logger.exception("Gagal mengumumkan perubahan status provider ke grup")
+                await q.message.reply_text("⚠️ Status berhasil diubah, tetapi pemberitahuan grup gagal dikirim. Periksa ID grup dan izin bot.")
+        else:
+            await q.message.reply_text("⚠️ Status berhasil diubah, tetapi ID_PROMO_GROUP belum tersedia sehingga pemberitahuan grup tidak dikirim.")
+
+        if new_status == "outage":
+            # Order yang belum mulai diproses mengikuti perilaku lama; order yang sedang diproses tidak disentuh.
+            cancelled = []
+            for mid, rec in list(PENDING_STAGE8_ORDERS.items()):
+                if key in rec.get("providers", []) and rec.get("status", "WAITING_ADMIN") == "WAITING_ADMIN" and not rec.get("processing_notified"):
+                    try:
+                        await context.bot.send_message(
+                            chat_id=mid,
+                            text=(f"⚠️ ORDER DITUNDA / DIBATALKAN\nProvider {label} mengalami gangguan: {note}. "
+                                  "Order belum mulai dikerjakan dan saldo belum dipotong. Hubungi admin untuk penjadwalan ulang atau pembatalan."),
+                        )
+                        cancelled.append(mid)
+                    except Exception:
+                        logger.exception("Gagal memberi tahu member %s tentang gangguan provider", mid)
+            for mid in cancelled:
+                PENDING_STAGE8_ORDERS.pop(mid, None)
+                persist_pending("order", mid, None)
+
+        await q.message.edit_text(
+            f"✅ Status <b>{html.escape(label)}</b> berhasil diubah menjadi "
+            f"{'🟢 NORMAL' if new_status == 'normal' else '🔴 GANGGUAN'}\n"
+            + (f"Keterangan: {html.escape(note)}\n" if note else "")
+            + f"Waktu: {changed_at}\n\n"
+            + provider_status_panel_text(),
+            parse_mode=ParseMode.HTML,
+            reply_markup=provider_status_panel_keyboard(),
+        )
+        return
+
+    await q.answer("Perintah status provider tidak dikenali.", show_alert=True)
+
+
+async def show_provider_status_confirmation(message, key: str, status: str, note: str) -> None:
+    label = PROVIDERS[key][0]
+    status_label = "🔴 GANGGUAN" if status == "outage" else "🟢 NORMAL"
+    text = (
+        "⚠️ <b>KONFIRMASI PERUBAHAN STATUS</b>\n\n"
+        f"Provider: <b>{html.escape(label)}</b>\n"
+        f"Status baru: {status_label}\n"
+        + (f"Alasan: {html.escape(note)}\n" if note else "")
+        + "\nPerubahan akan memengaruhi penerimaan order baru dan mengirim pemberitahuan ke grup. Lanjutkan?"
+    )
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ YA, KONFIRMASI", callback_data=f"adminprov:confirm:{key}")],
+        [InlineKeyboardButton("❌ BATAL", callback_data=f"adminprov:cancel:{key}")],
+    ])
+    await message.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+
+
+async def receive_provider_status_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    pending = context.user_data.get("provider_status_pending") or {}
+    message = update.effective_message
+    user = update.effective_user
+    if not pending or pending.get("step") != "custom_note":
+        return False
+    if not message or not user or user.id not in ADMIN_IDS or not message.chat or message.chat.type != "private":
+        return False
+    note = (message.text or "").strip()
+    if not 3 <= len(note) <= 200:
+        await message.reply_text("Keterangan harus 3–200 karakter. Kirim ulang atau tekan Batal pada panel.")
+        return True
+    key = pending.get("key")
+    if key not in PROVIDERS:
+        context.user_data.pop("provider_status_pending", None)
+        await message.reply_text("Provider tidak ditemukan. Buka ulang panel status provider.")
+        return True
+    pending.update({"note": note, "step": "confirm"})
+    context.user_data["provider_status_pending"] = pending
+    await show_provider_status_confirmation(message, key, "outage", note)
+    return True
 
 
 async def provider_selected(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2994,6 +3194,8 @@ async def receive_special_promo_photo(update: Update, context: ContextTypes.DEFA
 
 
 async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if await receive_provider_status_note(update, context):
+        return
     if await receive_provider_promo_input(update, context):
         return
     if await receive_special_promo_text(update, context):
@@ -4355,7 +4557,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(list_review_callback, pattern=r"^list:(edit|send|cancel)$"))
     app.add_handler(CallbackQueryHandler(admin_provider_promo_callback, pattern=r"^adminpromo:"))
     app.add_handler(CallbackQueryHandler(admin_menu_callback, pattern=r"^admin:"))
-    app.add_handler(CallbackQueryHandler(admin_provider_callback, pattern=r"^adminprov:toggle:(im3|3id|smartfren|xl_axis)$"))
+    app.add_handler(CallbackQueryHandler(admin_provider_callback, pattern=r"^adminprov:(select|outage|reason|restore|confirm|cancel|list):(im3|3id|smartfren|xl_axis)(?::(network|registration|maintenance|other))?$"))
     app.add_handler(CallbackQueryHandler(admin_price_callback, pattern=r"^adminprice:set:(im3|3id|smartfren|xl_axis):(normal|vip)$"))
     app.add_handler(CommandHandler("batal", cancel_command))
     app.add_handler(CallbackQueryHandler(provider_selected, pattern=r"^provider:"))
