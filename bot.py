@@ -2660,9 +2660,9 @@ async def group_member_menu_callback(update: Update, context: ContextTypes.DEFAU
             ).fetchone()
         count, success, failed, total = (int(x or 0) for x in row)
         await q.message.reply_text(
-            "📊 <b>STATISTIK AKTIVITAS MEMBER</b>\\n━━━━━━━━━━━━━━━━━━\\n"
-            f"📋 Total order selesai: <b>{count}</b>\\n✅ Nomor sukses: <b>{success}</b>\\n"
-            f"❌ Nomor gagal: <b>{failed}</b>\\n💰 Total tagihan tercatat: <b>Rp{total:,}</b>".replace(",", "."),
+            "📊 <b>STATISTIK AKTIVITAS MEMBER</b>\n━━━━━━━━━━━━━━━━━━\n"
+            f"📋 Total order selesai: <b>{count}</b>\n✅ Nomor sukses: <b>{success}</b>\n"
+            f"❌ Nomor gagal: <b>{failed}</b>\n💰 Total tagihan tercatat: <b>Rp{total:,}</b>".replace(",", "."),
             parse_mode=ParseMode.HTML,
         )
     elif action == "rewards":
