@@ -584,9 +584,11 @@ def group_order_keyboards() -> tuple[InlineKeyboardMarkup, InlineKeyboardMarkup]
         return InlineKeyboardMarkup(unavailable), InlineKeyboardMarkup(unavailable)
     return InlineKeyboardMarkup(normal_rows), InlineKeyboardMarkup(vip_rows)
 
-async def upsert_group_announcement(message, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def upsert_group_announcement(
+    message, context: ContextTypes.DEFAULT_TYPE, chat_id_override: int | None = None
+) -> None:
     """Keep one reusable group announcement per chat instead of stacking replies."""
-    chat_id = int(message.chat_id)
+    chat_id = int(chat_id_override if chat_id_override is not None else message.chat_id)
     key = f"group_announcement_message:{chat_id}"
     def private_panel_url(action: str) -> str:
         return f"https://t.me/{BOT_USERNAME}?start=panel_{action}"
@@ -629,7 +631,7 @@ async def upsert_group_announcement(message, context: ContextTypes.DEFAULT_TYPE)
         except Exception:
             logger.info("Pengumuman grup lama %s tidak dapat dihapus; melanjutkan pembaruan.", previous_id)
 
-    reply_to = getattr(message, "message_id", None)
+    reply_to = getattr(message, "message_id", None) if message is not None else None
     try:
         if not POSTER_PATH.is_file():
             raise FileNotFoundError(f"Poster menu tidak ditemukan: {POSTER_PATH.name}")
@@ -3207,7 +3209,15 @@ async def post_init(app: Application) -> None:
                 name=f"promo_special_group_{hour:02d}20",
             )
         logger.info("Promo dasar aktif 08.00–22.00 WIB tiap 2 jam; promo khusus terpisah pada :20. Pesan promo terjadwal dihapus setelah 10 menit; GIF notifikasi grup tetap sampai diganti.")
-        # Pasang GIF segera saat proses bot mulai, tidak perlu menunggu jadwal promo pertama.
+        # Pastikan panel utama grup selalu tersedia setelah bot mulai.
+        try:
+            await upsert_group_announcement(
+                None, app, chat_id_override=int(PROMO_GROUP_ID)
+            )
+            logger.info("Panel utama grup berhasil dipasang/diperbarui saat bot mulai.")
+        except Exception:
+            logger.exception("Gagal memasang panel utama grup saat bot mulai.")
+        # Pasang GIF notifikasi segera tanpa menunggu jadwal promo pertama.
         try:
             await notify_members_new_promo(app.bot, "NOTIFIKASI BOT AKTIF")
         except Exception:
