@@ -775,27 +775,34 @@ async def group_order_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 def member_main_keyboard(user_id: int) -> ReplyKeyboardMarkup:
-    """Two persistent controls shown only on the member's bottom Telegram keyboard."""
+    """Dua panel dasar permanen di bawah kolom pesan."""
     return ReplyKeyboardMarkup(
-        [[KeyboardButton("🛒 ORDER"), KeyboardButton("👤 PANEL MEMBER")]],
+        [[KeyboardButton("🟦 PANEL MENU"), KeyboardButton("🟨 PANEL ORDER")]],
         resize_keyboard=True,
         is_persistent=True,
-        input_field_placeholder="Pilih ORDER atau PANEL MEMBER",
+        input_field_placeholder="Pilih PANEL MENU atau PANEL ORDER",
     )
 
 
 def member_panel_inline_keyboard(user_id: int) -> InlineKeyboardMarkup:
-    """Detailed member services; these appear only after PANEL MEMBER is pressed."""
+    """Layanan PANEL MENU; ORDER dan PROMO berada di PANEL ORDER."""
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🛒 MULAI ORDER", callback_data="menu:order")],
-        [InlineKeyboardButton("💰 CEK SALDO", callback_data="menu:balance"),
-         InlineKeyboardButton("💳 TOP UP SALDO", callback_data="menu:topup")],
+        [InlineKeyboardButton("💰 SALDO", callback_data="menu:balance"),
+         InlineKeyboardButton("💳 TOP UP", callback_data="menu:topup")],
         [InlineKeyboardButton("📋 RIWAYAT ORDER", callback_data="menu:history"),
          InlineKeyboardButton("🧾 RIWAYAT TOP UP", callback_data="menu:topup_history")],
-        [InlineKeyboardButton("👑 PROMO VIP", callback_data="menu:vip"),
-         InlineKeyboardButton("📢 INFO & PROMO", callback_data="menu:promo")],
-        [InlineKeyboardButton("👤 PROFIL SAYA", callback_data="menu:profile"),
-         InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", callback_data="menu:contact")],
+        [InlineKeyboardButton("🎫 CEK ANTRIAN", callback_data="menu:queue"),
+         InlineKeyboardButton("👤 PROFIL", callback_data="menu:profile")],
+        [InlineKeyboardButton("💬 BANTUAN ADMIN", callback_data="menu:contact")],
+    ])
+
+
+def member_order_panel_keyboard(user_id: int) -> InlineKeyboardMarkup:
+    """PANEL ORDER hanya memiliki NORMAL, VIP, dan PROMO."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("⭐ NORMAL", callback_data="orderpanel:normal"),
+         InlineKeyboardButton("💎 VIP", callback_data="orderpanel:vip")],
+        [InlineKeyboardButton("🎁 PROMO", callback_data="orderpanel:promo")],
     ])
 
 
@@ -1396,39 +1403,67 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def member_reply_keyboard_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle persistent bottom keyboard buttons and clear only the active notice."""
+    """Navigasi dua panel permanen MENU dan ORDER."""
     message = update.effective_message
     user = update.effective_user
     chat = update.effective_chat
     if not message or not user or not chat or chat.type != "private" or user.id in ADMIN_IDS:
         return
     text = (message.text or "").strip()
-    if text not in {"🛒 ORDER", "👤 PANEL MEMBER"}:
+    if text not in {"🟦 PANEL MENU", "🟨 PANEL ORDER"}:
         return
     await clear_member_tutorial_notification(context, user.id)
     await clear_member_notification(context, user.id)
     register_member(user.id)
-    if text == "🛒 ORDER":
-        due = get_member_outstanding_due(user.id)
-        if due > 0:
-            await message.reply_text(
-                f"⚠️ <b>TAGIHAN SEBELUMNYA BELUM LUNAS</b>\nTotal tagihan: <b>Rp{due:,}</b>. Lunasi terlebih dahulu sebelum membuat order baru.".replace(",", "."),
-                parse_mode=ParseMode.HTML,
-            )
-        elif member_has_pending_order(user.id):
-            await message.reply_text("⚠️ Anda masih memiliki order yang belum selesai. Selesaikan order tersebut terlebih dahulu.")
-        elif emergency_active():
-            await message.reply_text("🚨 Layanan sementara dihentikan. Order baru belum dapat diterima.")
-        else:
-            await message.reply_text("🛒 <b>PILIH PROVIDER UNTUK ORDER</b>", parse_mode=ParseMode.HTML,
-                                     reply_markup=provider_keyboard(user.id))
-    else:
+    if text == "🟦 PANEL MENU":
         await message.reply_text(
-            "👤 <b>PANEL MEMBER BIOMETRIK DSE</b>\n\n"
-            "Kelola saldo, top up, riwayat transaksi, promo, dan profil Anda melalui menu berikut.",
+            "🤖 <b>BIOMETRIK DSE — PANEL MENU</b>\\n\\nPilih layanan member:",
             parse_mode=ParseMode.HTML,
             reply_markup=member_panel_inline_keyboard(user.id),
         )
+    else:
+        await message.reply_text(
+            "🤖 <b>BIOMETRIK DSE — PANEL ORDER</b>\\n\\nPilih jenis layanan:",
+            parse_mode=ParseMode.HTML,
+            reply_markup=member_order_panel_keyboard(user.id),
+        )
+
+
+async def order_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not q or not q.data or not q.message or q.message.chat.type != "private":
+        if q:
+            await q.answer("Gunakan chat pribadi bot.", show_alert=True)
+        return
+    await q.answer()
+    uid = q.from_user.id
+    choice = q.data.split(":", 1)[1]
+    if choice == "promo":
+        await q.message.reply_text(
+            "🎁 <b>PROMO BIOMETRIK DSE</b>\\n\\n" +
+            html.escape(get_setting("special_promo_text", SPECIAL_PROMO_TEXT) or "Belum ada promo khusus.") +
+            "\\n\\nPromo dasar tersedia sesuai jadwal.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=member_main_keyboard(uid),
+        )
+        return
+    due = get_member_outstanding_due(uid)
+    if due > 0 or member_has_pending_order(uid):
+        await q.message.reply_text(
+            "⚠️ Order baru belum dapat dibuat. Selesaikan order/tagihan sebelumnya terlebih dahulu.",
+            reply_markup=member_main_keyboard(uid),
+        )
+        return
+    if emergency_active():
+        await q.message.reply_text("🚨 Layanan sementara dihentikan.", reply_markup=member_main_keyboard(uid))
+        return
+    vip = choice == "vip"
+    context.user_data["vip_requested"] = vip
+    await q.message.reply_text(
+        "🛒 <b>PILIH PROVIDER</b> — " + ("💎 VIP" if vip else "⭐ NORMAL"),
+        parse_mode=ParseMode.HTML,
+        reply_markup=provider_keyboard(uid, vip=vip),
+    )
 
 
 async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3315,6 +3350,7 @@ def main() -> None:
     app.add_handler(CommandHandler("ordergrup", group_order_command))
     app.add_handler(CallbackQueryHandler(group_order_callback, pattern=r"^group:order$"))
     app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:"))
+    app.add_handler(CallbackQueryHandler(order_panel_callback, pattern=r"^orderpanel:"))
     app.add_handler(CallbackQueryHandler(tutorial_done_callback, pattern=r"^tutorial:start$"))
     app.add_handler(CallbackQueryHandler(list_review_callback, pattern=r"^list:(edit|send|cancel)$"))
     app.add_handler(CallbackQueryHandler(admin_menu_callback, pattern=r"^admin:"))
@@ -3327,6 +3363,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:0$"))
     app.add_handler(CallbackQueryHandler(stage8_paid_callback, pattern=r"^stage8:paid:\d+$"))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, member_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
     app.add_handler(MessageHandler(filters.Document.ALL, receive_number_list))
     # Handler teks umum menangani dua kondisi: input nominal admin dan list member.
