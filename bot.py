@@ -615,7 +615,8 @@ def admin_reward_panel_text() -> str:
         "🎁 <b>PENGELOLA HADIAH MEMBER</b>",
         "━━━━━━━━━━━━━━━━━━",
         "Atur target registrasi sukses dan bonus PCS gratis.",
-        "Pengaturan baru tidak menarik kembali bonus yang sudah masuk ke member.",
+        "Target baru dihitung dari rekap order setelah hadiah disimpan atau diaktifkan.",
+        "Bonus yang sudah masuk ke member tidak akan ditarik kembali.",
         "",
     ]
     if not rows:
@@ -794,7 +795,7 @@ async def publish_member_rewards_campaign(bot) -> None:
     if tiers:
         for _key, label, target, free_pcs, _baseline in tiers:
             campaign_lines.append(
-                f"{html.escape(label)} · {target} PCS sukses → <b>GRATIS {free_pcs} PCS</b>"
+                f"{html.escape(label)} · {target} PCS sukses setelah hadiah diatur → <b>GRATIS {free_pcs} PCS</b>"
             )
     else:
         campaign_lines.append("Saat ini belum ada tingkatan hadiah yang aktif.")
