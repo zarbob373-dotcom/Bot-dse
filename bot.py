@@ -108,6 +108,12 @@ def init_db() -> None:
             balance_before INTEGER NOT NULL, balance_after INTEGER NOT NULL,
             actor_id INTEGER, note TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS payment_verification_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, proof_ref TEXT NOT NULL UNIQUE,
+            member_id INTEGER NOT NULL, order_ref TEXT NOT NULL DEFAULT '',
+            action TEXT NOT NULL, amount INTEGER NOT NULL DEFAULT 0,
+            admin_id INTEGER NOT NULL, reason TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS order_claims (
             member_id INTEGER PRIMARY KEY, order_ref TEXT NOT NULL UNIQUE,
             admin_id INTEGER NOT NULL DEFAULT 0, claimed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
@@ -4889,6 +4895,8 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
         "kind": payment_kind,
         "requested_amount": int(context.user_data.get("standalone_topup_requested", 0) or 0),
         "proof_ref": str(message.photo[-1].file_id),
+        "ocr_amount": int(ocr_amount) if ocr_amount is not None else 0,
+        "ocr_recipient_found": bool(recipient_found),
         "order_ref": str(context.user_data.get("stage5_order", {}).get("order_ref") or uuid.uuid4().hex),
     }
     persist_pending("payment", user.id, PENDING_STAGE6[user.id])
@@ -4951,13 +4959,10 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             reply_markup=cancel_keyboard(),
         )
     elif action == "reject":
-        PENDING_STAGE6.pop(member_id, None)
-        persist_pending("payment", member_id, None)
-        await context.bot.send_message(
-            chat_id=record["chat_id"],
-            text="❌ Bukti pembayaran ditolak admin. Saldo tidak ditambahkan. Silakan hubungi admin."
+        context.user_data["stage6_reject_for"] = member_id
+        await query.message.reply_text(
+            f"❌ PENOLAKAN PEMBAYARAN MEMBER {member_id}\nTuliskan alasan penolakan untuk member. Ketik /batal untuk membatalkan."
         )
-        await query.message.reply_text("Pembayaran ditolak. Saldo tidak berubah.")
     elif action == "approve":
         amount = int(record.get("approved_amount", 0))
         if amount <= 0:
@@ -4975,6 +4980,12 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             await query.message.reply_text("Transaksi ini sudah pernah dikreditkan. Tidak ada penambahan saldo kedua kali.")
             return
         record["income_recorded"] = True
+        import sqlite3
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO payment_verification_audit(proof_ref,member_id,order_ref,action,amount,admin_id,reason) VALUES(?,?,?,?,?,?,?)",
+                (str(proof_ref), member_id, str(record.get("order_ref") or ""), "APPROVED", amount, int(query.from_user.id), "Disetujui setelah pemeriksaan admin"),
+            )
         persist_pending("payment", member_id, record)
         await context.bot.send_message(
             chat_id=record["chat_id"],
@@ -5017,6 +5028,34 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
 async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     message = update.effective_message
+    reject_member_id = context.user_data.get("stage6_reject_for")
+    if message is not None and reject_member_id is not None and update.effective_user and update.effective_user.id in ADMIN_IDS:
+        reason = (message.text or "").strip()
+        if reason.lower() in {"/batal", "batal", "cancel"}:
+            context.user_data.pop("stage6_reject_for", None)
+            await message.reply_text("Penolakan dibatalkan.")
+            return True
+        if len(reason) < 3:
+            await message.reply_text("Alasan minimal 3 karakter. Tulis alasan penolakan atau /batal.")
+            return True
+        pending = PENDING_STAGE6.get(int(reject_member_id))
+        if not pending:
+            context.user_data.pop("stage6_reject_for", None)
+            await message.reply_text("Pembayaran sudah tidak menunggu verifikasi.")
+            return True
+        import sqlite3
+        proof_ref = str(pending.get("proof_file_id") or f"stage6:{reject_member_id}:{pending.get('chat_id')}:{pending.get('total')}")
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO payment_verification_audit(proof_ref,member_id,order_ref,action,amount,admin_id,reason) VALUES(?,?,?,?,?,?,?)",
+                (proof_ref, int(reject_member_id), str(pending.get("order_ref") or ""), "REJECTED", 0, int(update.effective_user.id), reason[:240]),
+            )
+        PENDING_STAGE6.pop(int(reject_member_id), None)
+        persist_pending("payment", int(reject_member_id), None)
+        context.user_data.pop("stage6_reject_for", None)
+        await context.bot.send_message(chat_id=pending["chat_id"], text=f"❌ BUKTI PEMBAYARAN DITOLAK\nAlasan: {reason[:240]}\nSaldo tidak ditambahkan. Silakan kirim bukti yang benar atau hubungi admin.")
+        await message.reply_text(f"Pembayaran member {reject_member_id} ditolak. Alasan dan admin tercatat di riwayat verifikasi.")
+        return True
     member_id = context.user_data.get("stage6_amount_for")
     if message is None or member_id is None or update.effective_user.id not in ADMIN_IDS:
         return False
@@ -5041,8 +5080,13 @@ async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYP
         [InlineKeyboardButton("✅ SETUJU — TAMBAHKAN SALDO", callback_data=f"stage6:approve:{member_id}")],
         [InlineKeyboardButton("❌ BATAL", callback_data=f"stage6:reject:{member_id}")],
     ])
+    ocr_amount = int(record.get("ocr_amount") or 0)
+    ocr_note = f"\nNominal terbaca OCR: {rupiah(ocr_amount)}" if ocr_amount else "\nNominal OCR: tidak terbaca/ambigu"
     await message.reply_text(
-        f"KONFIRMASI SALDO MEMBER {member_id}\nNominal saldo: Rp{amount:,}\nPilih SETUJU atau BATAL.".replace(",", "."),
+        f"⚠️ KONFIRMASI VERIFIKASI PEMBAYARAN\nMember: {record.get('name','Member')} (ID {member_id})\n"
+        f"Jenis: {'TOP UP SALDO' if record.get('kind') == 'standalone_topup' else 'DP ORDER'}\n"
+        f"Nominal yang akan dikreditkan: {rupiah(amount)}\nMinimum DP: {rupiah(minimum_due)}{ocr_note}\n\n"
+        "Pastikan foto bukti, nama penerima, nominal, waktu, dan mutasi rekening sudah cocok.",
         reply_markup=keyboard)
     return True
 
