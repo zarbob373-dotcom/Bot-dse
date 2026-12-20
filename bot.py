@@ -1276,7 +1276,10 @@ async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         "Setelah memilih provider, kirim LIST dan lanjutkan transaksi melalui chat pribadi bot ini.\n\n"
         "🔐 Jangan pernah membagikan PIN, kata sandi, atau kode OTP."
     )
-    await message.reply_text(caption, parse_mode=ParseMode.HTML)
+    await message.reply_text(
+        caption, parse_mode=ParseMode.HTML,
+        reply_markup=member_main_keyboard(user.id),
+    )
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1492,6 +1495,12 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             await q.message.edit_text("🚨 LAYANAN SEMENTARA DIHENTIKAN. Order baru belum dapat diterima. Saldo member tetap aman.", reply_markup=member_panel_inline_keyboard(uid))
         else:
             await q.message.edit_text("🛒 PILIH PROVIDER UNTUK ORDER:", reply_markup=provider_keyboard(uid))
+    elif action == "queue":
+        await q.message.edit_text(
+            "🎫 <b>CEK ANTRIAN</b>\\n\\nDurasi dihitung sejak pesanan masuk sampai rekap dikirim, termasuk waktu menunggu admin dan waktu pengerjaan.\\n\\nStatus antrian akan ditampilkan setelah sistem pencatatan antrian terhubung.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 KEMBALI KE PANEL MENU", callback_data="menu:home")]]),
+        )
     elif action == "balance":
         balance = get_balance(uid)
         await q.message.edit_text(f"💰 SALDO ANDA: Rp{balance:,}".replace(",", "."),
