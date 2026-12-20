@@ -2226,42 +2226,51 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         )
     elif action in ("promo_special", "promo_toggle", "promo_delete"):
         if action == "promo_toggle":
-            enabled_now = get_setting("special_promo_enabled", "1") == "1"
+            enabled_now = get_setting("special_promo_enabled", "0") == "1"
+            has_photo = bool(get_setting("special_promo_photo_file_id", ""))
+            if not enabled_now and not has_photo:
+                await q.answer("Buat promo dengan foto dan caption terlebih dahulu.", show_alert=True)
+                return
             set_setting("special_promo_enabled", "0" if enabled_now else "1")
         elif action == "promo_delete":
             set_setting("special_promo_enabled", "0")
             set_setting("special_promo_text", "")
-        current_special = get_setting("special_promo_text", SPECIAL_PROMO_TEXT)
-        special_enabled = get_setting("special_promo_enabled", "1") == "1"
+            set_setting("special_promo_photo_file_id", "")
+        current_special = get_setting("special_promo_text", "")
+        has_photo = bool(get_setting("special_promo_photo_file_id", ""))
+        special_enabled = get_setting("special_promo_enabled", "0") == "1"
         toggle_label = "⏸ NONAKTIFKAN PROMO KHUSUS" if special_enabled else "▶️ AKTIFKAN PROMO KHUSUS"
         state_label = "AKTIF" if special_enabled else "NONAKTIF"
         await q.message.edit_text(
-            "⚡ <b>PENGELOLA PROMO KHUSUS TERJADWAL</b>\n\n"
+            "⚡ <b>PENGELOLA PROMO KHUSUS</b>\n\n"
             "🟢 <b>PROMO DASAR — PERMANEN</b>\n"
             "Berjalan setiap 2 jam: 08.00, 10.00, 12.00, 14.00, 16.00, 18.00, 20.00, 22.00 WIB.\n"
             "Promo dasar tidak terpengaruh oleh pengaturan promo khusus.\n\n"
             f"⚡ <b>PROMO KHUSUS — {state_label}</b>\n"
-            "Jadwal terpisah 20 menit setelah promo dasar.\n"
-            "Setiap pesan promo grup dihapus otomatis setelah 10 menit.\n\n"
-            f"<b>Teks promo khusus:</b>\n{html.escape(current_special)[:1200] if current_special else 'Belum ada teks promo khusus.'}",
+            f"Poster: {'✅ Tersimpan' if has_photo else '❌ Belum ada'}\n"
+            f"Caption: {html.escape(current_special)[:900] if current_special else 'Belum ada caption.'}\n\n"
+            "Promo khusus hanya tampil selama ada promo provider yang masih aktif. "
+            "Poster dan caption bergantian dengan GIF grup setiap 1 menit. "
+            "Setiap pesan promo dihapus otomatis setelah 10 menit.",
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("➕ BUAT PROMO KHUSUS", callback_data="admin:special_create")],
-                [InlineKeyboardButton("✏️ EDIT PROMO KHUSUS", callback_data="admin:special_edit")],
+                [InlineKeyboardButton("➕ BUAT PROMO KHUSUS (FOTO)", callback_data="admin:special_create")],
+                [InlineKeyboardButton("✏️ EDIT PROMO KHUSUS (FOTO)", callback_data="admin:special_edit")],
                 [InlineKeyboardButton(toggle_label, callback_data="admin:promo_toggle")],
                 [InlineKeyboardButton("🗑 HAPUS PROMO KHUSUS", callback_data="admin:promo_delete")],
                 [InlineKeyboardButton("⬅️ KELOLA PROMO", callback_data="admin:promos")],
             ]),
         )
     elif action in ("special_create", "special_edit"):
-        context.user_data["awaiting_special_promo_text"] = True
+        context.user_data["awaiting_special_promo_photo"] = True
         context.user_data["special_promo_input_mode"] = "create" if action == "special_create" else "edit"
         title = "BUAT PROMO KHUSUS" if action == "special_create" else "EDIT PROMO KHUSUS"
         await q.message.reply_text(
             f"🎁 <b>{title}</b>\n\n"
-            "Kirim teks/caption promo yang ingin ditampilkan di grup. Maksimal 900 karakter.\n"
-            "Promo akan diposting setelah disimpan, lalu otomatis dihapus dari grup setelah 10 menit.\n"
-            "Jadwal promo dasar setiap 2 jam tetap berjalan dan tidak berubah.\n\n"
+            "Kirim <b>FOTO/POSTER</b> promo beserta caption dalam satu pesan.\n"
+            "Caption wajib diisi dan maksimal 900 karakter.\n\n"
+            "Bot akan menyimpan foto dan caption sebagai satu konten, lalu menampilkannya di grup. "
+            "Promo khusus hanya berjalan saat periode promo provider aktif.\n\n"
             "Ketik /batal untuk membatalkan.",
             parse_mode=ParseMode.HTML,
             reply_markup=cancel_keyboard(),
@@ -2946,29 +2955,37 @@ async def delete_message_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.info("Pesan penolakan tidak dapat dihapus otomatis: %s", data)
 
 
-async def receive_special_promo_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    """Persist the admin-edited special-promo text without changing the base promo schedule."""
+async def receive_special_promo_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Save an admin-supplied poster and its caption as one special-promo media item."""
     message = update.effective_message
     user = update.effective_user
-    if not message or not user or not context.user_data.get("awaiting_special_promo_text"):
+    if not message or not user or not context.user_data.get("awaiting_special_promo_photo"):
         return False
-    if user.id not in ADMIN_IDS:
-        context.user_data.pop("awaiting_special_promo_text", None)
+    if user.id not in ADMIN_IDS or not message.chat or message.chat.type != "private":
         return False
-    raw = (message.text or "").strip()
-    if not raw or len(raw) > 900:
-        await message.reply_text("Teks promo tidak boleh kosong dan maksimal 900 karakter. Kirim ulang teks promo khusus.")
+    if not message.photo:
+        await message.reply_text("⚠️ Promo khusus wajib berupa FOTO/POSTER. Kirim foto beserta caption dalam satu pesan.")
         return True
-    set_setting("special_promo_text", raw)
+    caption = (message.caption or "").strip()
+    if not caption:
+        await message.reply_text("⚠️ Caption promo wajib disertakan bersama foto. Kirim ulang foto dengan caption maksimal 900 karakter.")
+        return True
+    if len(caption) > 900:
+        await message.reply_text("⚠️ Caption terlalu panjang. Maksimal 900 karakter. Kirim ulang foto dengan caption yang lebih singkat.")
+        return True
+    file_id = message.photo[-1].file_id
+    set_setting("special_promo_photo_file_id", file_id)
+    set_setting("special_promo_text", caption)
     set_setting("special_promo_enabled", "1")
     input_mode = context.user_data.pop("special_promo_input_mode", "edit")
-    context.user_data.pop("awaiting_special_promo_text", None)
+    context.user_data.pop("awaiting_special_promo_photo", None)
+    set_setting("group_rotation_last_type", "gif")
     await post_special_group_promo(context)
-    action_label = "dibuat dan dikirim ke grup" if input_mode == "create" else "diperbarui dan diposting ulang ke grup"
+    action_label = "dibuat" if input_mode == "create" else "diperbarui"
     await message.reply_text(
-        f"✅ Promo khusus berhasil {action_label}.\n"
-        "Pesan promo grup dijadwalkan terhapus otomatis setelah 10 menit.\n"
-        "Jadwal promo dasar setiap 2 jam tetap berjalan tanpa perubahan.",
+        f"✅ Promo khusus berhasil {action_label}. Foto dan caption tersimpan sebagai satu konten dan sudah diproses untuk grup.\n"
+        "Promo hanya ditampilkan selama promo provider masih aktif; rotasi dengan GIF setiap 1 menit. "
+        "Pesan promo otomatis dihapus setelah 10 menit.",
         reply_markup=admin_main_keyboard(),
     )
     return True
@@ -3800,6 +3817,8 @@ def extract_ocr_amount(text: str) -> int | None:
 
 async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
+    if message is not None and await receive_special_promo_photo(update, context):
+        return
     if message is None or not context.user_data.get("awaiting_transfer_proof"):
         return
 
@@ -4094,7 +4113,7 @@ async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if update.effective_user.id not in ADMIN_IDS:
             await clear_member_notification(context, update.effective_user.id)
     collecting_mid = context.user_data.get("stage8_collect_member")
-    for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "awaiting_special_promo_text", "special_promo_input_mode", "provider_promo_draft", "active_provider_promo_id", "active_provider_promo_price", "active_provider_promo_min_qty", "reject_order_member", "reject_prompt_message_id"):
+    for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "awaiting_special_promo_text", "awaiting_special_promo_photo", "special_promo_input_mode", "provider_promo_draft", "active_provider_promo_id", "active_provider_promo_price", "active_provider_promo_min_qty", "reject_order_member", "reject_prompt_message_id"):
         context.user_data.pop(key, None)
     if collecting_mid is not None:
         PENDING_STAGE8_COLLECTING.discard(int(collecting_mid))
@@ -4188,7 +4207,7 @@ async def post_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def post_special_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Rotate the group notice GIF and currently active provider promos every minute."""
+    """Alternate the required admin poster with the group GIF while provider promos are active."""
     if not PROMO_GROUP_ID:
         return
     chat_id = int(PROMO_GROUP_ID)
@@ -4199,49 +4218,26 @@ async def post_special_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
                 await context.bot.delete_message(chat_id=chat_id, message_id=int(previous_id))
             except Exception:
                 logger.info("Pesan rotasi grup sebelumnya sudah tidak tersedia.")
-
         promos = get_current_provider_promos()
+        photo_file_id = get_setting("special_promo_photo_file_id", "")
+        caption = get_setting("special_promo_text", "")
+        enabled = get_setting("special_promo_enabled", "0") == "1"
         last_type = get_setting("group_rotation_last_type", "gif")
-        show_provider_promo = bool(promos) and last_type != "promo"
-
-        if show_provider_promo:
-            rows = []
-            details = []
-            for promo in promos:
-                key = str(promo["provider_key"])
-                label = PROVIDERS[key][0]
-                price = f"Rp{int(promo['price']):,}".replace(",", ".")
-                details.append(
-                    f"🔥 <b>{html.escape(label)}</b>\n"
-                    f"💰 Harga: <b>{price}/PCS</b>\n"
-                    f"📦 Minimal: <b>{int(promo['min_qty'])} PCS</b>\n"
-                    f"⏰ Sampai: <b>{provider_promo_time_label(promo['ends_at'])}</b>"
-                )
-                rows.append([InlineKeyboardButton(
-                    f"🎁 PILIH {label.upper()}",
-                    url=f"https://t.me/{BOT_USERNAME}?start=promo_{int(promo['id'])}"
-                )])
-            caption = (
-                "🎁 <b>PROMO KHUSUS BIOMETRIK DSE</b>\n"
-                "━━━━━━━━━━━━━━━━━━\n"
-                + "\n\n".join(details)
-                + "\n\nPilih provider promo melalui tombol di bawah."
+        show_special = bool(promos) and enabled and bool(photo_file_id) and bool(caption) and last_type != "promo"
+        if show_special:
+            sent = await context.bot.send_photo(
+                chat_id=chat_id, photo=photo_file_id,
+                caption=html.escape(caption), parse_mode=ParseMode.HTML,
             )
-            if VIP_POSTER_PATH.is_file():
-                with VIP_POSTER_PATH.open("rb") as poster:
-                    sent = await context.bot.send_photo(
-                        chat_id=chat_id, photo=poster, caption=caption,
-                        parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows),
-                    )
-            else:
-                sent = await context.bot.send_message(
-                    chat_id=chat_id, text=caption, parse_mode=ParseMode.HTML,
-                    reply_markup=InlineKeyboardMarkup(rows),
+            if context.job_queue:
+                context.job_queue.run_once(
+                    delete_group_promo, when=600,
+                    data={"chat_id": sent.chat_id, "message_id": sent.message_id},
+                    name=f"delete_special_promo_{sent.message_id}",
                 )
             set_setting("group_rotation_last_type", "promo")
-            logger.info("Notifikasi promo provider aktif ditampilkan pada rotasi 1 menit.")
+            logger.info("Poster promo khusus admin diposting sebagai foto+caption.")
         else:
-            # Reuse the established group GIF notice, which also replaces its prior GIF.
             await notify_members_new_promo(context, "NOTIFIKASI BIOMETRIK DSE")
             import sqlite3
             with sqlite3.connect(DB_PATH) as conn:
@@ -4249,15 +4245,16 @@ async def post_special_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
                     "SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1"
                 ).fetchone()
             if not row:
+                set_setting("group_rotation_message_id", "")
+                set_setting("group_rotation_last_type", "gif")
                 return
             set_setting("group_rotation_last_type", "gif")
             set_setting("group_rotation_message_id", str(int(row[1])))
             logger.info("GIF notifikasi grup ditampilkan pada rotasi 1 menit.")
             return
-
         set_setting("group_rotation_message_id", str(int(sent.message_id)))
     except Exception:
-        logger.exception("Gagal menjalankan rotasi GIF dan promo provider di grup.")
+        logger.exception("Gagal menjalankan rotasi poster promo khusus dan GIF di grup.")
 
 
 async def cleanup_expired_group_provider_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -4303,7 +4300,7 @@ async def post_init(app: Application) -> None:
             first=10,
             name="cleanup_expired_group_provider_promo_10s",
         )
-        logger.info("Promo dasar tetap aktif tiap 2 jam; GIF notifikasi dan promo provider aktif bergantian setiap 1 menit. Promo khusus dibersihkan maksimal 10 detik setelah seluruh promo provider berakhir.")
+        logger.info("Promo dasar tetap aktif tiap 2 jam; poster promo khusus admin dan GIF bergantian setiap 1 menit selama promo provider aktif.")
         # Pastikan panel utama grup selalu tersedia setelah bot mulai.
         try:
             await upsert_group_announcement(
