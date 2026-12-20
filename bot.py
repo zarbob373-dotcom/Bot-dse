@@ -6389,7 +6389,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(admin_wallet_adjust_callback, pattern=r"^adminwallet:(start|mode:(add|subtract)|confirm|cancel)$"))
     app.add_handler(CallbackQueryHandler(admin_provider_callback, pattern=r"^adminprov:(list|select|outage|reason|restore|confirm|cancel)(?::(im3|3id|smartfren|xl_axis|telkomsel))?(?::(network|registration|maintenance|other))?$"))
     app.add_handler(CallbackQueryHandler(admin_emergency_callback, pattern=r"^adminemergency:"))
-    app.add_handler(CallbackQueryHandler(admin_price_callback, pattern=r"^adminprice:(provider:(im3|3id|smartfren|xl_axis)|mode:(im3|3id|smartfren|xl_axis):(normal|vip)|list|history|confirm|cancel)$"))
+    app.add_handler(CallbackQueryHandler(admin_price_callback, pattern=r"^adminprice:(provider:(im3|3id|smartfren|xl_axis|telkomsel)|mode:(im3|3id|smartfren|xl_axis|telkomsel):(normal|vip)|list|history|confirm|cancel)$"))
     app.add_handler(CommandHandler("batal", cancel_command))
     app.add_handler(CallbackQueryHandler(provider_selected, pattern=r"^provider:"))
     app.add_handler(CallbackQueryHandler(stage6_admin_callback, pattern=r"^stage6:(amount|approve|reject):\d+$"))
