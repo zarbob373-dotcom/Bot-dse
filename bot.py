@@ -192,10 +192,17 @@ def init_db() -> None:
             ("free_gold", "🥇 BONUS 5 PCS", 50, 5),
             ("free_platinum", "💎 BONUS 10 PCS", 100, 10),
         ]
-        for tier in default_reward_tiers:
+        reward_seeded = conn.execute(
+            "SELECT value FROM dse_settings WHERE key='member_reward_tiers_initialized'"
+        ).fetchone()
+        if not reward_seeded:
+            for tier in default_reward_tiers:
+                conn.execute(
+                    "INSERT OR IGNORE INTO member_reward_tiers(tier_key,label,target_success,free_pcs,is_active) VALUES(?,?,?,?,1)",
+                    tier,
+                )
             conn.execute(
-                "INSERT OR IGNORE INTO member_reward_tiers(tier_key,label,target_success,free_pcs,is_active) VALUES(?,?,?,?,1)",
-                tier,
+                "INSERT OR REPLACE INTO dse_settings(key,value) VALUES('member_reward_tiers_initialized','1')"
             )
 
 
