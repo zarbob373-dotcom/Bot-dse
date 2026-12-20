@@ -2123,7 +2123,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             uid = update.effective_user.id
             if action == "vip":
                 await message.reply_text(
-                    "💎 <b>LAYANAN MEMBER VIP</b>\\n\\nVIP adalah pilihan jenis ORDER dengan harga khusus VIP. "
+                    "💎 <b>LAYANAN MEMBER VIP</b>\n\nVIP adalah pilihan jenis ORDER dengan harga khusus VIP. "
                     "Status VIP tidak otomatis mengubah saldo atau memberikan bonus. Untuk memesan, buka PANEL ORDER di grup lalu pilih VIP.",
                     parse_mode=ParseMode.HTML)
             elif action == "stats":
@@ -2134,17 +2134,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                         (uid,)).fetchone()
                 count, success, failed, total = (int(x or 0) for x in row)
                 await message.reply_text(
-                    "📊 <b>STATISTIK AKTIVITAS MEMBER</b>\\n━━━━━━━━━━━━━━━━━━\\n"
-                    f"📋 Total order selesai: <b>{count}</b>\\n✅ Nomor sukses: <b>{success}</b>\\n"
-                    f"❌ Nomor gagal: <b>{failed}</b>\\n💰 Total tagihan tercatat: <b>Rp{total:,}</b>".replace(",", "."),
+                    "📊 <b>STATISTIK AKTIVITAS MEMBER</b>\n━━━━━━━━━━━━━━━━━━\n"
+                    f"📋 Total order selesai: <b>{count}</b>\n✅ Nomor sukses: <b>{success}</b>\n"
+                    f"❌ Nomor gagal: <b>{failed}</b>\n💰 Total tagihan tercatat: <b>Rp{total:,}</b>".replace(",", "."),
                     parse_mode=ParseMode.HTML)
             elif action == "rewards":
                 await message.reply_text(
-                    "🎁 <b>HADIAH MEMBER</b>\\n\\nProgram hadiah sedang disiapkan. Ketentuan, target, dan hadiah akan diumumkan setelah resmi ditetapkan. Saat ini belum ada bonus yang dapat diklaim.",
+                    "🎁 <b>HADIAH MEMBER</b>\n\nProgram hadiah sedang disiapkan. Ketentuan, target, dan hadiah akan diumumkan setelah resmi ditetapkan. Saat ini belum ada bonus yang dapat diklaim.",
                     parse_mode=ParseMode.HTML)
             elif action == "ranking":
                 await message.reply_text(
-                    "🏆 <b>PERINGKAT MEMBER</b>\\n\\nPapan peringkat belum diaktifkan. Peringkat akan dibuka setelah kriteria penilaian dan perlindungan privasi member ditetapkan.",
+                    "🏆 <b>PERINGKAT MEMBER</b>\n\nPapan peringkat belum diaktifkan. Peringkat akan dibuka setelah kriteria penilaian dan perlindungan privasi member ditetapkan.",
                     parse_mode=ParseMode.HTML)
             elif action == "balance":
                 await message.reply_text(
@@ -2475,15 +2475,15 @@ async def group_member_menu_callback(update: Update, context: ContextTypes.DEFAU
         labels = {"normal":"🟢 NORMAL", "maintenance":"🟡 PEMELIHARAAN", "outage":"🔴 GANGGUAN", "inactive":"⚫ NONAKTIF"}
         for key, (label, _) in PROVIDERS.items():
             info = provider_status_info(key)
-            lines.append(f"\\n{html.escape(label)} — {labels.get(info['status'], html.escape(info['status'].upper()))}")
+            lines.append(f"\n{html.escape(label)} — {labels.get(info['status'], html.escape(info['status'].upper()))}")
             if info.get("note"):
                 lines.append(f"ℹ️ {html.escape(info['note'])}")
         if emergency_active():
-            lines.append("\\n🚨 MODE DARURAT AKTIF: order baru sementara dihentikan.")
-        await q.message.reply_text("\\n".join(lines), parse_mode=ParseMode.HTML)
+            lines.append("\n🚨 MODE DARURAT AKTIF: order baru sementara dihentikan.")
+        await q.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
     elif action == "notifications":
         await q.message.reply_text(
-            "🔔 <b>NOTIFIKASI MEMBER</b>\\n\\nBot mengirim pemberitahuan otomatis untuk perkembangan order, verifikasi pembayaran, dan informasi gangguan/pemulihan layanan. Detail saldo dan bukti pembayaran tetap dikirim melalui chat pribadi.",
+            "🔔 <b>NOTIFIKASI MEMBER</b>\n\nBot mengirim pemberitahuan otomatis untuk perkembangan order, verifikasi pembayaran, dan informasi gangguan/pemulihan layanan. Detail saldo dan bukti pembayaran tetap dikirim melalui chat pribadi.",
             parse_mode=ParseMode.HTML)
     elif action == "contact":
         await q.message.reply_text(
