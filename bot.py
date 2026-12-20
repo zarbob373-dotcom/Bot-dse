@@ -1600,7 +1600,7 @@ def member_order_panel_keyboard(user_id: int) -> InlineKeyboardMarkup:
     ])
 
 
-def admin_main_keyboard() -> ReplyKeyboardMarkup:
+def admin_persistent_keyboard() -> ReplyKeyboardMarkup:
     """Keyboard admin permanen di bawah kolom chat Telegram."""
     return ReplyKeyboardMarkup(
         [
@@ -1616,6 +1616,23 @@ def admin_main_keyboard() -> ReplyKeyboardMarkup:
         is_persistent=True,
         input_field_placeholder="Pilih panel admin…",
     )
+
+
+def admin_main_keyboard() -> InlineKeyboardMarkup:
+    """Keyboard inline untuk navigasi di dalam panel admin."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📥 ORDER MASUK", callback_data="admin:orders"),
+         InlineKeyboardButton("💳 VERIFIKASI DP", callback_data="admin:payments")],
+        [InlineKeyboardButton("👥 DATA MEMBER", callback_data="admin:members"),
+         InlineKeyboardButton("💰 SALDO MEMBER", callback_data="admin:balance")],
+        [InlineKeyboardButton("🧾 TAGIHAN MEMBER", callback_data="stage8:dues:0"),
+         InlineKeyboardButton("📊 LAPORAN KEUANGAN", callback_data="admin:finance")],
+        [InlineKeyboardButton("📜 RIWAYAT TRANSAKSI", callback_data="admin:history"),
+         InlineKeyboardButton("⚙️ HARGA PROVIDER", callback_data="admin:prices")],
+        [InlineKeyboardButton("🚦 STATUS PROVIDER", callback_data="admin:providers"),
+         InlineKeyboardButton("🚨 MODE DARURAT", callback_data="admin:emergency")],
+        [InlineKeyboardButton("🎁 KELOLA PROMO", callback_data="admin:promos")],
+    ])
 
 
 def register_member(user_id: int) -> None:
@@ -2062,7 +2079,7 @@ async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             "━━━━━━━━━━━━━━━━━━\n"
             "Menu admin tersedia di bagian bawah kolom chat. Pilih panel yang ingin dibuka:",
             parse_mode=ParseMode.HTML,
-            reply_markup=admin_main_keyboard(),
+            reply_markup=admin_persistent_keyboard(),
         )
         return
     await message.reply_text(
