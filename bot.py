@@ -2763,7 +2763,8 @@ async def admin_emergency_callback(update: Update, context: ContextTypes.DEFAULT
         await q.answer("Mode darurat hanya dapat diatur melalui chat pribadi admin.", show_alert=True)
         return
     await q.answer()
-    action = q.data.split(":", 1)[1]
+    callback_parts = q.data.split(":")
+    action = callback_parts[1] if len(callback_parts) > 1 else ""
 
     if action == "on":
         if emergency_active():
@@ -2785,7 +2786,7 @@ async def admin_emergency_callback(update: Update, context: ContextTypes.DEFAULT
         return
 
     if action == "reason":
-        code = q.data.split(":")[2] if len(q.data.split(":")) > 2 else ""
+        code = callback_parts[2] if len(callback_parts) > 2 else ""
         reason_map = {
             "system": "Gangguan sistem/bot",
             "network": "Gangguan jaringan/provider menyeluruh",
