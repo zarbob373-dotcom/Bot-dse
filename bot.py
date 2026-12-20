@@ -452,6 +452,90 @@ def debit_wallet_once(ref: str, user_id: int, amount: int) -> tuple[int, bool]:
         return (int(row[0]) if row else 0), True
 
 
+
+
+def adjust_member_balance_once(user_id: int, delta: int, admin_id: int, note: str) -> tuple[int, int]:
+    import sqlite3
+    if int(user_id)<=0 or int(delta)==0: raise ValueError("ID member dan nominal perubahan harus valid.")
+    ref=f"admin-adjust:{user_id}:{uuid.uuid4().hex}"
+    with sqlite3.connect(DB_PATH,timeout=30) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row=conn.execute("SELECT balance FROM member_balances WHERE user_id=?",(int(user_id),)).fetchone()
+        before=int(row[0]) if row else 0; after=before+int(delta)
+        if after<0: raise ValueError("Saldo tidak mencukupi untuk pengurangan tersebut.")
+        conn.execute("INSERT INTO member_balances(user_id,balance) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET balance=excluded.balance",(int(user_id),after))
+        conn.execute("INSERT INTO wallet_transactions(ref,user_id,kind,amount,balance_before,balance_after,actor_id,note) VALUES(?,?,?,?,?,?,?,?)",
+            (ref,int(user_id),"ADMIN_CREDIT" if delta>0 else "ADMIN_DEBIT",abs(int(delta)),before,after,int(admin_id),str(note)[:240]))
+        conn.commit()
+    return before,after
+
+
+async def receive_admin_wallet_adjust(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    msg=update.effective_message; step=context.user_data.get("admin_wallet_adjust_step")
+    if not step or not msg or not update.effective_user or update.effective_user.id not in ADMIN_IDS or not msg.chat or msg.chat.type!="private": return False
+    raw=(msg.text or "").strip()
+    if raw.lower() in {"/batal","batal","cancel"}:
+        context.user_data.pop("admin_wallet_adjust_step",None); context.user_data.pop("admin_wallet_adjust_draft",None)
+        await msg.reply_text("Perubahan saldo dibatalkan."); return True
+    draft=context.user_data.get("admin_wallet_adjust_draft") or {}
+    if step=="member":
+        if not raw.isdigit() or int(raw)<=0:
+            await msg.reply_text("ID member tidak valid. Kirim ID Telegram berupa angka atau /batal."); return True
+        draft={"member_id":int(raw)}; context.user_data["admin_wallet_adjust_draft"]=draft; context.user_data["admin_wallet_adjust_step"]="mode"
+        await msg.reply_text(f"Member {raw} · Saldo saat ini {rupiah(get_balance(int(raw)))}. Pilih tindakan:",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("➕ TAMBAH",callback_data="adminwallet:mode:add"),InlineKeyboardButton("➖ KURANGI",callback_data="adminwallet:mode:subtract")],[InlineKeyboardButton("❌ BATAL",callback_data="adminwallet:cancel")]]))
+        return True
+    if step=="amount":
+        if not raw.isdigit() or not 1<=int(raw)<=100000000:
+            await msg.reply_text("Nominal tidak valid. Kirim angka Rp1–Rp100.000.000."); return True
+        draft["amount"]=int(raw); context.user_data["admin_wallet_adjust_draft"]=draft; context.user_data["admin_wallet_adjust_step"]="note"
+        await msg.reply_text("Tuliskan alasan perubahan saldo (wajib)."); return True
+    if step=="note":
+        if len(raw)<3:
+            await msg.reply_text("Alasan minimal 3 karakter."); return True
+        draft["note"]=raw[:240]; before=get_balance(int(draft["member_id"]))
+        delta=int(draft["amount"])*(1 if draft["mode"]=="add" else -1); after=before+delta
+        if after<0:
+            await msg.reply_text(f"Saldo tidak cukup. Saldo saat ini {rupiah(before)}. Masukkan nominal lebih kecil atau /batal."); return True
+        draft["before"]=before; draft["after"]=after; context.user_data["admin_wallet_adjust_draft"]=draft; context.user_data["admin_wallet_adjust_step"]="confirm"
+        await msg.reply_text(f"⚠️ KONFIRMASI UBAH SALDO\nMember: {draft['member_id']}\nSaldo lama: {rupiah(before)}\nPerubahan: {'+' if delta>0 else '-'}{rupiah(abs(delta))}\nSaldo baru: {rupiah(after)}\nAlasan: {html.escape(raw)}",
+            parse_mode=ParseMode.HTML,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ KONFIRMASI",callback_data="adminwallet:confirm")],[InlineKeyboardButton("❌ BATAL",callback_data="adminwallet:cancel")]]))
+        return True
+    return False
+
+
+async def admin_wallet_adjust_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q=update.callback_query
+    if not q or not q.data or not q.message: return
+    if q.from_user.id not in ADMIN_IDS or q.message.chat.type!="private":
+        await q.answer("Khusus admin.",show_alert=True); return
+    await q.answer(); parts=q.data.split(":"); action=parts[1]
+    if action=="start":
+        context.user_data["admin_wallet_adjust_step"]="member"; context.user_data.pop("admin_wallet_adjust_draft",None)
+        await q.message.reply_text("💰 UBAH SALDO MEMBER\nKirim ID Telegram member. Ketik /batal untuk membatalkan.")
+    elif action=="mode":
+        draft=context.user_data.get("admin_wallet_adjust_draft") or {}; mode=parts[2] if len(parts)>2 else ""
+        if context.user_data.get("admin_wallet_adjust_step")!="mode" or mode not in {"add","subtract"}:
+            await q.message.reply_text("Sesi tidak ditemukan. Mulai ulang dari panel saldo."); return
+        draft["mode"]=mode; context.user_data["admin_wallet_adjust_draft"]=draft; context.user_data["admin_wallet_adjust_step"]="amount"
+        await q.message.reply_text(f"Kirim nominal yang ingin {'ditambahkan' if mode=='add' else 'dikurangi'} untuk member {draft['member_id']}.")
+    elif action=="cancel":
+        context.user_data.pop("admin_wallet_adjust_step",None); context.user_data.pop("admin_wallet_adjust_draft",None)
+        await q.message.reply_text("Perubahan saldo dibatalkan.",reply_markup=admin_main_keyboard())
+    elif action=="confirm":
+        draft=context.user_data.get("admin_wallet_adjust_draft") or {}
+        if context.user_data.get("admin_wallet_adjust_step")!="confirm":
+            await q.message.reply_text("Sesi konfirmasi tidak ditemukan."); return
+        delta=int(draft["amount"])*(1 if draft["mode"]=="add" else -1)
+        try: before,after=adjust_member_balance_once(draft["member_id"],delta,q.from_user.id,draft["note"])
+        except ValueError as exc:
+            await q.message.reply_text(str(exc)); return
+        context.user_data.pop("admin_wallet_adjust_step",None); context.user_data.pop("admin_wallet_adjust_draft",None)
+        await q.message.edit_text(f"✅ SALDO BERHASIL DIUBAH\nMember: {draft['member_id']}\nSaldo lama: {rupiah(before)}\nSaldo baru: {rupiah(after)}\nAlasan: {html.escape(draft['note'])}\nMutasi tersimpan permanen.",
+            parse_mode=ParseMode.HTML,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💰 SALDO MEMBER",callback_data="admin:balance")],[InlineKeyboardButton("🔙 PANEL ADMIN",callback_data="admin:home")]]))
+        try: await context.bot.send_message(chat_id=int(draft["member_id"]),text=f"ℹ️ Saldo Anda diperbarui. Saldo sebelumnya {rupiah(before)}, saldo sekarang {rupiah(after)}.")
+        except Exception: logger.info("Gagal mengirim notifikasi perubahan saldo ke %s",draft["member_id"])
+
 def get_setting(key: str, default: str = "") -> str:
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
@@ -2300,7 +2384,7 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         else:
             lines.append("Belum ada transaksi saldo tercatat.")
         lines += ["", "Riwayat perubahan saldo disimpan permanen di database SQLite."]
-        await q.message.edit_text("\n".join(lines), reply_markup=admin_main_keyboard())
+        await q.message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✏️ UBAH SALDO MEMBER", callback_data="adminwallet:start")],[InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")]]))
     elif action == "finance":
         total, count, rows = finance_report("all")
         await q.message.edit_text(
@@ -3743,6 +3827,8 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
     if await receive_stage8_admin_text(update, context):
         return
     if await receive_price_input(update, context):
+        return
+    if await receive_admin_wallet_adjust(update, context):
         return
     if await receive_admin_amount(update, context):
         return
@@ -5208,6 +5294,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(admin_provider_promo_callback, pattern=r"^adminpromo:"))
     app.add_handler(CallbackQueryHandler(admin_menu_callback, pattern=r"^admin:"))
     app.add_handler(CallbackQueryHandler(admin_transaction_history_callback, pattern=r"^adminhist:(all|today|yesterday|7days|month)$"))
+    app.add_handler(CallbackQueryHandler(admin_wallet_adjust_callback, pattern=r"^adminwallet:(start|mode:(add|subtract)|confirm|cancel)$"))
     app.add_handler(CallbackQueryHandler(admin_provider_callback, pattern=r"^adminprov:(list|select|outage|reason|restore|confirm|cancel)(?::(im3|3id|smartfren|xl_axis))?(?::(network|registration|maintenance|other))?$"))
     app.add_handler(CallbackQueryHandler(admin_emergency_callback, pattern=r"^adminemergency:"))
     app.add_handler(CallbackQueryHandler(admin_price_callback, pattern=r"^adminprice:(provider:(im3|3id|smartfren|xl_axis)|mode:(im3|3id|smartfren|xl_axis):(normal|vip)|list|history|confirm|cancel)$"))
