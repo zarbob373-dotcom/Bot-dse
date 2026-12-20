@@ -5004,13 +5004,18 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
     context.user_data.pop("active_provider_promo_min_qty", None)
     context.user_data["stage5_order"] = order_record
 
+    minimum_dp = (total + 1) // 2
+    minimum_topup = max(0, minimum_dp - member_balance)
     review_text = (
         f"📋 <b>HASIL PEMERIKSAAN LIST</b>\n\nProvider: {summary}\n"
         f"✅ Nomor valid: <b>{qty_total} PCS</b>\n"
         "✅ Format nomor dan 4 digit ICCID: valid\n"
         "✅ Nomor duplikat: tidak ditemukan\n"
         f"💰 Total biaya: <b>Rp{total:,}</b>\n".replace(",", ".") +
-        f"💳 Saldo saat ini: <b>Rp{member_balance:,}</b>\n\n".replace(",", ".") +
+        f"💳 Saldo saat ini: <b>Rp{member_balance:,}</b>\n".replace(",", ".") +
+        f"🔐 Minimal DP 50%: <b>Rp{minimum_dp:,}</b>\n".replace(",", ".") +
+        (f"➕ Minimal top up agar order bisa dikirim: <b>Rp{minimum_topup:,}</b>\n\n".replace(",", ".")
+         if minimum_topup > 0 else "✅ Saldo sudah memenuhi minimal DP 50%.\n\n") +
         "Periksa kembali ringkasan. Pilih PERBAIKI LIST untuk mengubah data atau KIRIM LIST untuk melanjutkan."
     )
     if progress:
