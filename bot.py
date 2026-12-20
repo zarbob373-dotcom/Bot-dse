@@ -585,142 +585,114 @@ def group_order_keyboards() -> tuple[InlineKeyboardMarkup, InlineKeyboardMarkup]
     return InlineKeyboardMarkup(normal_rows), InlineKeyboardMarkup(vip_rows)
 
 def build_typewriter_notice_gif() -> io.BytesIO:
-    """GIF panel harga provider persegi dengan teks besar dan gerak vertikal lambat."""
-    from PIL import Image, ImageDraw, ImageFont
+    """Neon GIF harga NORMAL: satu provider per layar, harga langsung dari database."""
+    from PIL import Image, ImageDraw, ImageFont, ImageFilter
+    import math
 
-    if POSTER_PATH.is_file():
-        background = Image.open(POSTER_PATH).convert("RGB")
-    else:
-        background = Image.new("RGB", (720, 900), "#080808")
-
-    # Bentuk persegi agar memenuhi pratinjau GIF Telegram di layar ponsel.
-    width = height = 1080
-    scale = max(width / background.width, height / background.height)
-    scaled = background.resize(
-        (int(background.width * scale), int(background.height * scale)),
-        Image.Resampling.LANCZOS,
-    )
-    left = (scaled.width - width) // 2
-    top = (scaled.height - height) // 2
-    background = scaled.crop((left, top, left + width, top + height))
-
+    width, height = 1024, 576
     font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
-    def fit_font(text: str, size: int, max_width: int, min_size: int = 38):
-        current = size
-        while current > min_size:
-            candidate = ImageFont.truetype(font_path, current)
-            if candidate.getlength(text) <= max_width:
-                return candidate
-            current -= 2
-        return ImageFont.truetype(font_path, min_size)
+    def font(size: int):
+        try:
+            return ImageFont.truetype(font_path, size)
+        except OSError:
+            return ImageFont.load_default()
 
-    try:
-        title_font = ImageFont.truetype(font_path, 88)
-        column_font = ImageFont.truetype(font_path, 44)
-        footer_font = ImageFont.truetype(font_path, 50)
-    except OSError:
-        title_font = column_font = footer_font = ImageFont.load_default()
+    title_font = font(76)
+    label_font = font(34)
+    provider_font = font(100)
+    price_font = font(112)
+    footer_font = font(30)
 
     providers = [
-        ("IM3", "im3"), ("3ID", "3id"),
-        ("SMARTFREN", "smartfren"), ("XL / AXIS", "xl_axis"),
+        ("IM3", "im3"),
+        ("3ID", "3id"),
+        ("SMARTFREN", "smartfren"),
+        ("XL / AXIS", "xl_axis"),
     ]
-    price_rows = []
+    entries = []
     for label, key in providers:
-        normal_price = f"Rp{get_price(key, vip=False):,}".replace(",", ".")
-        vip_price = f"Rp{get_price(key, vip=True):,}".replace(",", ".")
-        price_rows.append((
-            label, normal_price, vip_price,
-            fit_font(label, 64, 360),
-            fit_font(normal_price, 62, 250),
-            fit_font(vip_price, 62, 230),
-        ))
+        price = f"{get_price(key, vip=False):,}".replace(",", ".")
+        name_font = provider_font
+        while name_font.getlength(label) > 470 and getattr(name_font, "size", 100) > 58:
+            name_font = font(name_font.size - 4)
+        amount_font = price_font
+        while amount_font.getlength(price) > 360 and getattr(amount_font, "size", 112) > 64:
+            amount_font = font(amount_font.size - 4)
+        entries.append((label, price, name_font, amount_font))
 
-    panel_left, panel_right = 18, width - 18
-    panel_top, panel_bottom = 18, height - 18
-    body_top, body_bottom = 380, 870
-    row_pitch = 120
-    row_height = 104
-    first_row_y = 450
-    scroll_cycle = row_pitch * len(price_rows)
-    frame_count = 160
-    frames = []
-
-    for frame_index in range(frame_count):
-        frame = background.copy().convert("RGBA")
-        overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(overlay)
-
-        # Panel hitam pekat dan bingkai emas meningkatkan kontras teks.
-        draw.rounded_rectangle(
-            (panel_left, panel_top, panel_right, panel_bottom),
-            radius=34, fill=(2, 2, 2, 250),
-            outline=(218, 174, 55, 255), width=8,
-        )
-
-        draw.text((width // 2, 105), "HARGA PROVIDER",
-                  font=title_font, fill=(255, 222, 125, 255), anchor="mm",
-                  stroke_width=2, stroke_fill=(50, 32, 4, 255))
-        draw.text((width // 2, 205), "BIOMETRIK DSE",
-                  font=title_font, fill=(255, 222, 125, 255), anchor="mm",
-                  stroke_width=2, stroke_fill=(50, 32, 4, 255))
-        draw.line((55, 270, width - 55, 270),
-                  fill=(218, 174, 55, 255), width=5)
-
-        draw.text((60, 325), "PROVIDER", font=column_font,
-                  fill=(255, 218, 112, 255), anchor="lm")
-        draw.text((650, 325), "NORMAL", font=column_font,
-                  fill=(255, 239, 190, 255), anchor="mm")
-        draw.text((920, 325), "VIP", font=column_font,
-                  fill=(255, 239, 190, 255), anchor="mm")
-        draw.line((45, 360, width - 45, 360),
-                  fill=(120, 91, 30, 255), width=3)
-
-        # Baris harga bergerak perlahan dan terus berulang tanpa jeda kosong.
-        rows_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        rows_draw = ImageDraw.Draw(rows_layer)
-        offset = (frame_index * 3) % scroll_cycle
-        repeated_rows = price_rows + price_rows
-
-        for row_index, (label, normal_price, vip_price,
-                        provider_font, normal_font, vip_font) in enumerate(repeated_rows):
-            y = first_row_y + row_index * row_pitch - offset
-            if y + row_height // 2 < body_top or y - row_height // 2 > body_bottom:
-                continue
-            rows_draw.rounded_rectangle(
-                (38, y - row_height // 2, width - 38, y + row_height // 2),
-                radius=18, fill=(30, 24, 10, 255),
-                outline=(173, 132, 40, 255), width=3,
+    # Latar navy dengan cahaya lembut seperti GIF referensi.
+    base = Image.new("RGB", (width, height))
+    pix = base.load()
+    for y in range(height):
+        for x in range(width):
+            glow = max(0.0, 1.0 - math.sqrt(((x - 500) / 780) ** 2 + ((y - 290) / 500) ** 2))
+            pix[x, y] = (
+                int(3 + 4 * glow),
+                int(5 + 5 * glow),
+                int(24 + 25 * glow),
             )
-            rows_draw.text((60, y), label, font=provider_font,
-                           fill=(255, 220, 125, 255), anchor="lm")
-            rows_draw.text((650, y), normal_price, font=normal_font,
-                           fill=(255, 246, 215, 255), anchor="mm")
-            rows_draw.text((920, y), vip_price, font=vip_font,
-                           fill=(255, 246, 215, 255), anchor="mm")
 
-        # Pangkas baris pada area tabel agar tidak menimpa judul dan footer.
-        clipped_rows = rows_layer.crop((0, body_top, width, body_bottom))
-        overlay.alpha_composite(clipped_rows, (0, body_top))
+    frames = []
+    frames_per_provider = 18
+    transition_frames = 6
+    total_frames = len(entries) * (frames_per_provider + transition_frames)
 
-        draw = ImageDraw.Draw(overlay)
-        draw.line((55, 895, width - 55, 895),
-                  fill=(218, 174, 55, 255), width=4)
-        draw.text((width // 2, 935), "ORDER  •  NORMAL / VIP",
-                  font=footer_font, fill=(255, 218, 112, 255), anchor="mm")
-        draw.text((width // 2, 1000), "HUBUNGI ADMIN",
-                  font=footer_font, fill=(255, 218, 112, 255), anchor="mm")
+    for frame_index in range(total_frames):
+        provider_index = (frame_index // (frames_per_provider + transition_frames)) % len(entries)
+        local_frame = frame_index % (frames_per_provider + transition_frames)
+        label, price, name_font, amount_font = entries[provider_index]
 
-        frames.append(Image.alpha_composite(frame, overlay).convert("RGB"))
+        shift = 0
+        alpha = 255
+        if local_frame >= frames_per_provider:
+            progress = (local_frame - frames_per_provider + 1) / transition_frames
+            shift = int(90 * progress)
+            alpha = int(255 * (1 - progress * 0.35))
+
+        frame = base.copy().convert("RGBA")
+
+        # Garis cahaya neon cyan dan ungu di sekeliling kartu.
+        glow_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        gd = ImageDraw.Draw(glow_layer)
+        gd.rounded_rectangle((12, 220, width - 12, 438), radius=38,
+                             outline=(34, 164, 255, 220), width=10)
+        gd.line((45, 224, width - 45, 224), fill=(180, 66, 255, 210), width=5)
+        gd.line((45, 434, width - 45, 434), fill=(72, 120, 255, 220), width=5)
+        blurred = glow_layer.filter(ImageFilter.GaussianBlur(16))
+        frame = Image.alpha_composite(frame, blurred)
+        frame = Image.alpha_composite(frame, glow_layer)
+
+        draw = ImageDraw.Draw(frame)
+        draw.text((width // 2, 78), "BIOMETRIK DSE", font=title_font,
+                  fill=(247, 76, 255, 255), anchor="mm",
+                  stroke_width=3, stroke_fill=(108, 22, 190, 255))
+        draw.line((220, 132, 804, 132), fill=(137, 52, 255, 220), width=3)
+
+        draw.rounded_rectangle((14, 220, width - 14, 438), radius=38,
+                               outline=(75, 126, 255, 190), width=3)
+
+        # Provider putih dan harga kuning dalam satu baris, hanya NORMAL.
+        name_x = 82 + shift
+        price_x = 686 + shift
+        draw.text((name_x, 330), label, font=name_font,
+                  fill=(255, 255, 255, alpha), anchor="lm",
+                  stroke_width=1, stroke_fill=(180, 205, 255, alpha))
+        draw.text((price_x, 330), price, font=amount_font,
+                  fill=(255, 205, 28, alpha), anchor="mm",
+                  stroke_width=2, stroke_fill=(120, 75, 0, alpha))
+
+        draw.text((width // 2, 500), "HARGA NORMAL  •  BIOMETRIK DSE",
+                  font=footer_font, fill=(177, 190, 255, 255), anchor="mm")
+        frames.append(frame.convert("RGB"))
 
     output = io.BytesIO()
     frames[0].save(
         output, format="GIF", save_all=True, append_images=frames[1:],
-        duration=120, loop=0, optimize=True, disposal=2,
+        duration=110, loop=0, optimize=True, disposal=2,
     )
     output.seek(0)
-    output.name = "biometrik_dse_poster_gold_fullscreen_prices.gif"
+    output.name = "biometrik_dse_harga_normal_neon.gif"
     return output
 
 
