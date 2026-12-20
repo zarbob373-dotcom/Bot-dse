@@ -15,7 +15,7 @@ import json
 import html
 import uuid
 from pathlib import Path
-from datetime import time as dt_time
+from datetime import datetime as dt_datetime, time as dt_time
 from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageDraw, ImageFont
@@ -111,6 +111,16 @@ def init_db() -> None:
             id INTEGER PRIMARY KEY AUTOINCREMENT, order_ref TEXT NOT NULL,
             member_id INTEGER NOT NULL, actor_id INTEGER, action TEXT NOT NULL,
             detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS order_queue (
+            order_ref TEXT PRIMARY KEY,
+            member_id INTEGER NOT NULL,
+            member_name TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'WAITING_ADMIN',
+            queued_at TEXT NOT NULL,
+            process_started_at TEXT,
+            recap_sent_at TEXT,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_order_queue_member_status ON order_queue(member_id,status,queued_at)")
         recap_columns = {row[1] for row in conn.execute("PRAGMA table_info(stage8_recap)").fetchall()}
         if "order_ref" not in recap_columns:
             conn.execute("ALTER TABLE stage8_recap ADD COLUMN order_ref TEXT")
@@ -160,6 +170,14 @@ def restore_pending_workflows() -> None:
                 PENDING_STAGE6[int(user_id)] = record
             elif kind == "order":
                 PENDING_STAGE8_ORDERS[int(user_id)] = record
+                queued_at = str(record.get("queue_started_at") or now_jakarta_iso())
+                record["queue_started_at"] = queued_at
+                order_ref = str(record.get("order_ref") or "")
+                if order_ref:
+                    save_order_queue_started(order_ref, int(user_id), record.get("name", "Member"), queued_at)
+                    if record.get("process_started_at"):
+                        mark_order_queue_processing(order_ref, str(record["process_started_at"]))
+                persist_pending("order", int(user_id), record)
                 if record.get("processing_notified"):
                     STAGE5_PROCESS_NOTIFIED.add(int(user_id))
             elif kind == "draft":
@@ -204,6 +222,145 @@ def release_order_claim(member_id: int, admin_id: int | None = None) -> None:
             conn.execute("DELETE FROM order_claims WHERE member_id=?", (int(member_id),))
         else:
             conn.execute("DELETE FROM order_claims WHERE member_id=? AND admin_id=?", (int(member_id), int(admin_id)))
+
+
+JAKARTA_TZ = ZoneInfo("Asia/Jakarta")
+
+
+def now_jakarta_iso() -> str:
+    return dt_datetime.now(JAKARTA_TZ).isoformat(timespec="seconds")
+
+
+def parse_jakarta_datetime(value: str | None):
+    if not value:
+        return None
+    try:
+        parsed = dt_datetime.fromisoformat(str(value))
+        return parsed.replace(tzinfo=JAKARTA_TZ) if parsed.tzinfo is None else parsed.astimezone(JAKARTA_TZ)
+    except (TypeError, ValueError):
+        return None
+
+
+def format_queue_duration(seconds: float) -> str:
+    total_minutes = max(0, int(seconds // 60))
+    days, remainder = divmod(total_minutes, 1440)
+    hours, minutes = divmod(remainder, 60)
+    parts = []
+    if days:
+        parts.append(f"{days} hari")
+    if hours:
+        parts.append(f"{hours} jam")
+    if minutes or not parts:
+        parts.append(f"{minutes} menit")
+    return " ".join(parts)
+
+
+def save_order_queue_started(order_ref: str, member_id: int, member_name: str, queued_at: str) -> None:
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "INSERT INTO order_queue(order_ref,member_id,member_name,status,queued_at) "
+            "VALUES(?,?,?,'WAITING_ADMIN',?) "
+            "ON CONFLICT(order_ref) DO NOTHING",
+            (str(order_ref), int(member_id), str(member_name or "Member"), str(queued_at)),
+        )
+
+
+def mark_order_queue_processing(order_ref: str, process_started_at: str | None = None) -> None:
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "UPDATE order_queue SET process_started_at=COALESCE(process_started_at,?), "
+            "status=CASE WHEN recap_sent_at IS NULL THEN 'PROCESSING' ELSE status END, "
+            "updated_at=CURRENT_TIMESTAMP WHERE order_ref=?",
+            (process_started_at or now_jakarta_iso(), str(order_ref)),
+        )
+
+
+def mark_order_queue_completed(order_ref: str, recap_sent_at: str | None = None) -> None:
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "UPDATE order_queue SET recap_sent_at=COALESCE(recap_sent_at,?), "
+            "status='COMPLETED',updated_at=CURRENT_TIMESTAMP WHERE order_ref=?",
+            (recap_sent_at or now_jakarta_iso(), str(order_ref)),
+        )
+
+
+def mark_order_queue_closed(order_ref: str, status: str = "CANCELLED") -> None:
+    if status not in {"CANCELLED", "REJECTED"}:
+        status = "CANCELLED"
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "UPDATE order_queue SET status=?,updated_at=CURRENT_TIMESTAMP WHERE order_ref=? "
+            "AND recap_sent_at IS NULL",
+            (status, str(order_ref)),
+        )
+
+
+def member_queue_status_text(member_id: int) -> str:
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        active = conn.execute(
+            "SELECT order_ref,member_name,status,queued_at,process_started_at,recap_sent_at "
+            "FROM order_queue WHERE member_id=? AND status IN ('WAITING_ADMIN','PROCESSING') "
+            "ORDER BY queued_at DESC LIMIT 1",
+            (int(member_id),),
+        ).fetchone()
+        latest = active or conn.execute(
+            "SELECT order_ref,member_name,status,queued_at,process_started_at,recap_sent_at "
+            "FROM order_queue WHERE member_id=? ORDER BY queued_at DESC LIMIT 1",
+            (int(member_id),),
+        ).fetchone()
+
+    if not latest:
+        return (
+            "🎫 <b>CEK ANTRIAN BIOMETRIK DSE</b>\\n"
+            "━━━━━━━━━━━━━━━━━━\\n"
+            "Belum ada pesanan yang tercatat dalam antrian Anda.\\n\\n"
+            "Waktu antrian akan mulai dihitung saat pesanan masuk ke antrian admin, "
+            "dan berhenti ketika rekap berhasil dikirim."
+        )
+
+    order_ref, member_name, status, queued_raw, process_raw, recap_raw = latest
+    queued_at = parse_jakarta_datetime(queued_raw)
+    process_at = parse_jakarta_datetime(process_raw)
+    recap_at = parse_jakarta_datetime(recap_raw)
+    now = dt_datetime.now(JAKARTA_TZ)
+    end_at = recap_at or now
+    total_seconds = max(0, (end_at - queued_at).total_seconds()) if queued_at else 0
+    waiting_seconds = max(0, ((process_at or end_at) - queued_at).total_seconds()) if queued_at else 0
+    process_seconds = max(0, (end_at - process_at).total_seconds()) if process_at else 0
+
+    status_label = {
+        "WAITING_ADMIN": "⏳ MENUNGGU ADMIN",
+        "PROCESSING": "⚙️ SEDANG DIPROSES",
+        "COMPLETED": "✅ SELESAI",
+        "CANCELLED": "❌ DIBATALKAN",
+        "REJECTED": "❌ DITOLAK",
+    }.get(status, status)
+    queued_label = queued_at.strftime("%d-%m-%Y %H:%M WIB") if queued_at else "Tidak tersedia"
+    process_label = process_at.strftime("%d-%m-%Y %H:%M WIB") if process_at else "Belum mulai"
+    recap_label = recap_at.strftime("%d-%m-%Y %H:%M WIB") if recap_at else "Belum dikirim"
+
+    lines = [
+        "🎫 <b>STATUS ANTRIAN BIOMETRIK DSE</b>",
+        "━━━━━━━━━━━━━━━━━━",
+        f"Nomor order: <code>{html.escape(str(order_ref)[-10:])}</code>",
+        f"Status: <b>{status_label}</b>",
+        f"Pesanan masuk: {queued_label}",
+        f"Mulai proses: {process_label}",
+        f"Rekap dikirim: {recap_label}",
+        "━━━━━━━━━━━━━━━━━━",
+        f"Waktu menunggu admin: <b>{format_queue_duration(waiting_seconds)}</b>",
+    ]
+    if process_at:
+        lines.append(f"Waktu pengerjaan: <b>{format_queue_duration(process_seconds)}</b>")
+    lines.append(f"TOTAL DURASI: <b>{format_queue_duration(total_seconds)}</b>")
+    if not recap_at and status in {"WAITING_ADMIN", "PROCESSING"}:
+        lines.append("\\n⏱ Waktu terus berjalan sampai rekap berhasil dikirim.")
+    return "\\n".join(lines)
 
 
 def save_stage8_draft(member_id: int, draft: dict) -> None:
@@ -510,8 +667,6 @@ def provider_keyboard(user_id: int | None = None, vip: bool = False) -> InlineKe
         rows.append([InlineKeyboardButton(f"{label} — {price}/PCS", callback_data=f"provider:{key}")])
     if emergency_active():
         rows.append([InlineKeyboardButton("🚨 LAYANAN SEMENTARA DIHENTIKAN", callback_data="provider:unavailable")])
-    if not vip:
-        rows.append([InlineKeyboardButton("👑 PROMO VIP", callback_data="provider:vip")])
     rows.append([InlineKeyboardButton("❌ BATAL", callback_data="provider:cancel")])
     return InlineKeyboardMarkup(rows)
 
@@ -1442,10 +1597,20 @@ async def order_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     uid = q.from_user.id
     choice = q.data.split(":", 1)[1]
     if choice == "promo":
+        special_raw = get_setting("special_promo_text", SPECIAL_PROMO_TEXT).strip()
+        special_enabled = get_setting("special_promo_enabled", "1") == "1"
+        special_text = html.escape(special_raw or "Belum ada promo khusus.")
+        vip_info = VIP_TEXT.replace(
+            "Pilih provider untuk memulai order VIP.",
+            "Pilih VIP dari PANEL ORDER untuk menggunakan tarif promo VIP."
+        )
         await q.message.reply_text(
-            "🎁 <b>PROMO BIOMETRIK DSE</b>\\n\\n" +
-            html.escape(get_setting("special_promo_text", SPECIAL_PROMO_TEXT) or "Belum ada promo khusus.") +
-            "\\n\\nPromo dasar tersedia sesuai jadwal.",
+            "🎁 <b>INFO PROMO BIOMETRIK DSE</b>\\n\\n"
+            + vip_info + "\\n\\n"
+            + "⚡ <b>PROMO KHUSUS</b>\\n"
+            + (special_text if special_enabled else "Promo khusus sedang nonaktif.")
+            + "\\n\\n⏰ Promo dasar: 08.00, 10.00, 12.00, 14.00, 16.00, 18.00, 20.00, dan 22.00 WIB. "
+            + "Promo khusus dijadwalkan 20 menit setelah promo dasar.",
             parse_mode=ParseMode.HTML,
             reply_markup=member_main_keyboard(uid),
         )
@@ -1497,7 +1662,7 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             await q.message.edit_text("🛒 PILIH PROVIDER UNTUK ORDER:", reply_markup=provider_keyboard(uid))
     elif action == "queue":
         await q.message.edit_text(
-            "🎫 <b>CEK ANTRIAN</b>\\n\\nDurasi dihitung sejak pesanan masuk sampai rekap dikirim, termasuk waktu menunggu admin dan waktu pengerjaan.\\n\\nStatus antrian akan ditampilkan setelah sistem pencatatan antrian terhubung.",
+            member_queue_status_text(uid),
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 KEMBALI KE PANEL MENU", callback_data="menu:home")]]),
         )
@@ -2078,6 +2243,7 @@ async def receive_admin_rejection_text(update: Update, context: ContextTypes.DEF
     elif notice is not None:
         try: await notice.delete()
         except Exception: pass
+    mark_order_queue_closed(str(order.get("order_ref") or ""), "REJECTED")
     PENDING_STAGE8_ORDERS.pop(int(member_id), None)
     persist_pending("order", int(member_id), None)
     remove_stage8_draft(int(member_id))
@@ -2453,10 +2619,16 @@ async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: in
         "order_ref": str(record.get("order_ref") or uuid.uuid4().hex),
         "processing_notified": False,
         "status": "WAITING_ADMIN",
+        "queue_started_at": now_jakarta_iso(),
         "member_source_chat_id": int(member_id),
         "source_message_id": int(record.get("source_message_id", 0) or 0),
         "admin_message_ids": [],
     }
+    save_order_queue_started(
+        PENDING_STAGE8_ORDERS[member_id]["order_ref"], member_id,
+        PENDING_STAGE8_ORDERS[member_id]["name"],
+        PENDING_STAGE8_ORDERS[member_id]["queue_started_at"],
+    )
     persist_pending("order", member_id, PENDING_STAGE8_ORDERS[member_id])
     provider_text = ", ".join(PROVIDERS[k][0] for k in providers if k in PROVIDERS) or "-"
     list_text = "\n".join(f"{i}. {phone} {iccid4}" for i, (phone, iccid4) in enumerate(rows, 1))
@@ -2539,6 +2711,11 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         if member_id in PENDING_STAGE8_COLLECTING:
             await query.answer("Hasil order sedang diinput. Lanjutkan pada pesan sebelumnya.", show_alert=True)
             return
+        order = PENDING_STAGE8_ORDERS[member_id]
+        if not order.get("process_started_at"):
+            order["process_started_at"] = now_jakarta_iso()
+            mark_order_queue_processing(str(order.get("order_ref") or ""), order["process_started_at"])
+            persist_pending("order", member_id, order)
         # Notifikasi dipicu tepat saat admin menekan tombol PROSES.
         if member_id not in STAGE5_PROCESS_NOTIFIED:
             try:
@@ -2576,6 +2753,8 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     elif action == "cancel":
         await context.bot.send_message(chat_id=member_id,
             text="❌ Pengajuan order dibatalkan admin. Saldo belum dipotong.")
+        order_to_cancel = PENDING_STAGE8_ORDERS.get(member_id, {})
+        mark_order_queue_closed(str(order_to_cancel.get("order_ref") or ""), "CANCELLED")
         PENDING_STAGE8_ORDERS.pop(member_id, None)
         persist_pending("order", member_id, None)
         remove_stage8_draft(member_id)
@@ -2778,6 +2957,10 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     STAGE8_SENDING.add(member_id)
     try:
         await safe_send_message(context.bot, chat_id=member_id, text=text, parse_mode=ParseMode.HTML)
+        mark_order_queue_completed(
+            str(order.get("order_ref") or ""),
+            now_jakarta_iso(),
+        )
     except Exception as exc:
         logger.exception("Gagal mengirim rekap ke member %s", member_id)
         await q.message.reply_text(
