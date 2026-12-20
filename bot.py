@@ -761,12 +761,12 @@ async def upsert_group_announcement(
     def private_panel_url(action: str) -> str:
         return f"https://t.me/{BOT_USERNAME}?start=panel_{action}"
 
-    keyboard = InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("🟦 PANEL MENU", callback_data="gpanel:menu"),
-            InlineKeyboardButton("🟨 PANEL ORDER", callback_data="group:order"),
-        ],
-    ])
+    keyboard = ReplyKeyboardMarkup(
+        [[KeyboardButton("🟦 PANEL MENU"), KeyboardButton("🟨 PANEL ORDER")]],
+        resize_keyboard=True,
+        is_persistent=True,
+        input_field_placeholder="Pilih PANEL MENU atau PANEL ORDER",
+    )
 
     previous_id = get_setting(key, "")
     if previous_id:
@@ -1584,25 +1584,37 @@ async def member_reply_keyboard_handler(update: Update, context: ContextTypes.DE
     message = update.effective_message
     user = update.effective_user
     chat = update.effective_chat
-    if not message or not user or not chat or chat.type != "private" or user.id in ADMIN_IDS:
+    if not message or not user or not chat or chat.type not in {"group", "supergroup"} or user.id in ADMIN_IDS:
         return
     text = (message.text or "").strip()
     if text not in {"🟦 PANEL MENU", "🟨 PANEL ORDER"}:
         return
-    await clear_member_tutorial_notification(context, user.id)
-    await clear_member_notification(context, user.id)
-    register_member(user.id)
+    reset_group_panel_idle_timer(context, message.chat_id)
     if text == "🟦 PANEL MENU":
+        def private_url(action: str) -> str:
+            return f"https://t.me/{BOT_USERNAME}?start=panel_{action}"
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("💰 SALDO", url=private_url("balance")),
+             InlineKeyboardButton("💳 TOP UP", url=private_url("topup"))],
+            [InlineKeyboardButton("📋 RIWAYAT ORDER", url=private_url("history")),
+             InlineKeyboardButton("🧾 RIWAYAT TOP UP", url=private_url("topup_history"))],
+            [InlineKeyboardButton("🎫 CEK ANTRIAN", url=private_url("queue")),
+             InlineKeyboardButton("👤 PROFIL", url=private_url("profile"))],
+            [InlineKeyboardButton("💬 BANTUAN ADMIN", url=private_url("contact"))],
+        ])
         await message.reply_text(
-            "🤖 <b>BIOMETRIK DSE — PANEL MENU</b>\n\nPilih layanan member:",
-            parse_mode=ParseMode.HTML,
-            reply_markup=member_panel_inline_keyboard(user.id),
+            "🤖 <b>BIOMETRIK DSE — PANEL MENU</b>\n\nData pribadi dibuka di chat pribadi masing-masing:",
+            parse_mode=ParseMode.HTML, reply_markup=keyboard,
         )
     else:
+        normal_keyboard, vip_keyboard = group_order_keyboards()
         await message.reply_text(
-            "🤖 <b>BIOMETRIK DSE — PANEL ORDER</b>\n\nPilih jenis layanan:",
-            parse_mode=ParseMode.HTML,
-            reply_markup=member_order_panel_keyboard(user.id),
+            "🛒 <b>PANEL ORDER — NORMAL</b>\nPilih provider untuk melanjutkan ke chat pribadi:",
+            parse_mode=ParseMode.HTML, reply_markup=normal_keyboard,
+        )
+        await message.reply_text(
+            "💎 <b>PANEL ORDER — VIP</b>\nPilih provider VIP untuk melanjutkan ke chat pribadi:",
+            parse_mode=ParseMode.HTML, reply_markup=vip_keyboard,
         )
 
 
