@@ -6297,7 +6297,7 @@ async def post_init(app: Application) -> None:
             logger.exception("Gagal memasang panel utama grup saat bot mulai.")
         # Pasang GIF notifikasi segera tanpa menunggu jadwal promo pertama.
         try:
-            await notify_members_new_promo(app.bot, "NOTIFIKASI BOT AKTIF")
+            await notify_members_new_promo(app, "NOTIFIKASI BOT AKTIF")
             import sqlite3
             with sqlite3.connect(DB_PATH) as conn:
                 row = conn.execute(
