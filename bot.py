@@ -4768,8 +4768,6 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
     if await receive_provider_promo_input(update, context):
         return
-    if await receive_special_promo_text(update, context):
-        return
     if await receive_admin_rejection_text(update, context):
         return
     if await receive_stage8_admin_text(update, context):
