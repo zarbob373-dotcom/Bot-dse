@@ -2599,10 +2599,17 @@ async def group_member_menu_callback(update: Update, context: ContextTypes.DEFAU
     action = q.data.split(":", 1)[1]
     if action == "topup":
         await q.message.reply_text(
-            "💳 <b>TOP UP SALDO MEMBER</b>\n\n"
-            "Pengajuan top up akan diproses setelah bukti pembayaran diperiksa admin. "
-            "Untuk menjaga privasi nominal dan bukti pembayaran, kirim detail pembayaran melalui chat pribadi bot.",
+            "💳 <b>TOP UP SALDO MEMBER</b>\\n"
+            "━━━━━━━━━━━━━━━━━━\\n"
+            "Lanjutkan pengajuan melalui chat pribadi bot agar nominal dan bukti pembayaran tetap aman.\\n"
+            "Di chat pribadi, bot menampilkan QRIS dan nomor DANA, lalu meminta foto bukti pembayaran.",
             parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    "🔐 LANJUT TOP UP DI CHAT PRIBADI",
+                    url=f"https://t.me/{BOT_USERNAME}?start=panel_topup",
+                )
+            ]]),
         )
     elif action == "history":
         import sqlite3
@@ -2652,9 +2659,32 @@ async def group_member_menu_callback(update: Update, context: ContextTypes.DEFAU
     elif action == "rewards":
         await q.message.reply_text(member_reward_text(uid), parse_mode=ParseMode.HTML)
     elif action == "ranking":
+        import sqlite3
+        with sqlite3.connect(DB_PATH) as conn:
+            own_row = conn.execute(
+                "SELECT COALESCE(SUM(success_count),0) FROM stage8_recap WHERE member_id=?",
+                (uid,),
+            ).fetchone()
+            own_success = int(own_row[0] or 0)
+            total_members = int(conn.execute(
+                "SELECT COUNT(*) FROM (SELECT member_id FROM stage8_recap GROUP BY member_id HAVING SUM(success_count)>0)"
+            ).fetchone()[0] or 0)
+            members_ahead = int(conn.execute(
+                "SELECT COUNT(*) FROM (SELECT member_id,SUM(success_count) AS total FROM stage8_recap GROUP BY member_id HAVING SUM(success_count)>?)",
+                (own_success,),
+            ).fetchone()[0] or 0) if own_success > 0 else 0
+        if own_success > 0:
+            rank_text = (
+                f"🏅 Posisi Anda: <b>#{members_ahead + 1} dari {total_members} member</b>\\n"
+                f"✅ Total registrasi sukses: <b>{own_success} PCS</b>"
+            )
+        else:
+            rank_text = "Anda belum masuk peringkat. Selesaikan registrasi hingga ada PCS sukses untuk mulai dihitung."
         await q.message.reply_text(
-            "🏆 <b>PERINGKAT MEMBER</b>\\n\\nPapan peringkat publik belum diaktifkan untuk menjaga privasi. "
-            "Pencapaian pribadi Anda dapat dilihat melalui menu HADIAH MEMBER.",
+            "🏆 <b>PERINGKAT MEMBER</b>\\n"
+            "━━━━━━━━━━━━━━━━━━\\n"
+            + rank_text
+            + "\\n\\nPeringkat dihitung dari akumulasi PCS sukses. Nama dan data member lain tidak ditampilkan.",
             parse_mode=ParseMode.HTML,
         )
     elif action == "vip":
