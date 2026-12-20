@@ -610,7 +610,7 @@ def parse_provider_promo_datetime(raw: str) -> str | None:
     try:
         # Telegram/mobile keyboards may insert spaces around '-' and ':'.
         # Normalize those spaces before strict date-time validation.
-        normalized = re.sub(r"\\s*([-:])\\s*", r"\\1", str(raw or "").strip())
+        normalized = re.sub(r"\s*([-:])\s*", r"\1", str(raw or "").strip())
         parsed = dt_datetime.strptime(normalized, "%d-%m-%Y %H:%M").replace(tzinfo=JAKARTA_TZ)
         return parsed.isoformat(timespec="minutes")
     except (TypeError, ValueError):
