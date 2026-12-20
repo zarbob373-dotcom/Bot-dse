@@ -645,28 +645,30 @@ async def upsert_group_announcement(
 
 
 async def track_member_panel_activity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Reset the group panel timer for member messages and button interactions."""
+    """Hentikan notifikasi selama aktivitas member; jadwalkan kembali setelah 2 menit idle."""
     user = update.effective_user
     if user is None or user.is_bot or user.id in ADMIN_IDS or not PROMO_GROUP_ID:
         return
     chat = update.effective_chat
-    # Member activity in the group or in the bot's private ordering/panel flow
-    # refreshes the single official panel in the configured group.
     if chat is None or chat.type in ("group", "supergroup", "private"):
+        await clear_group_animation_notice(context.bot)
         reset_group_panel_idle_timer(context, int(PROMO_GROUP_ID))
 
 
+
 async def restore_group_panel_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Restore the main group panel after two minutes without further panel activity."""
+    """Pulihkan panel dan notifikasi setelah 2 menit tanpa aktivitas member."""
     data = context.job.data or {}
     chat_id = int(data.get("chat_id", 0))
     if not chat_id:
         return
     try:
         await upsert_group_announcement(None, context, chat_id_override=chat_id)
-        logger.info("Panel utama grup dipulihkan setelah 2 menit tanpa aktivitas: chat_id=%s", chat_id)
+        await notify_members_new_promo(context.bot, "NOTIFIKASI BIOMETRIK DSE")
+        logger.info("Panel dan GIF notifikasi dipulihkan setelah 2 menit tanpa aktivitas.")
     except Exception:
-        logger.exception("Gagal memulihkan panel utama grup: chat_id=%s", chat_id)
+        logger.exception("Gagal memulihkan panel/notifikasi grup: chat_id=%s", chat_id)
+
 
 
 def reset_group_panel_idle_timer(context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> None:
@@ -968,10 +970,52 @@ async def send_member_promo_notice(context: ContextTypes.DEFAULT_TYPE, user_id: 
     # Notifikasi promo pribadi tetap tampil sampai diganti notifikasi berikutnya.
 
 
+def build_scrolling_rules_gif() -> io.BytesIO:
+    """Geser frame asli ATURAN.gif perlahan dari bawah ke atas tanpa mengubah desainnya."""
+    from PIL import ImageSequence
+    gif_path = BASE_DIR / "ATURAN.gif"
+    if not gif_path.is_file():
+        raise FileNotFoundError("ATURAN.gif tidak ditemukan.")
+    frames = []
+    with Image.open(gif_path) as source:
+        width, height = source.size
+        source_frames = [frame.convert("RGBA").copy() for frame in ImageSequence.Iterator(source)]
+        durations = [max(80, int(frame.info.get("duration", source.info.get("duration", 100)))) for frame in ImageSequence.Iterator(source)]
+        if not source_frames:
+            raise ValueError("ATURAN.gif tidak memiliki frame.")
+        # Gerakan lambat: sekitar 1 piksel per frame, tetap loop tanpa batas.
+        for index, frame in enumerate(source_frames):
+            offset = (index * 1) % height
+            canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+            canvas.alpha_composite(frame, (0, -offset))
+            canvas.alpha_composite(frame, (0, height - offset))
+            frames.append(canvas.convert("P", palette=Image.Palette.ADAPTIVE))
+    output = io.BytesIO()
+    frames[0].save(output, format="GIF", save_all=True, append_images=frames[1:],
+                   duration=durations[:len(frames)], loop=0, optimize=True, disposal=2)
+    output.seek(0)
+    output.name = "ATURAN_berjalan.gif"
+    return output
+
+
+async def clear_group_animation_notice(bot) -> None:
+    """Sembunyikan notifikasi saat member aktif di grup atau chat pribadi."""
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        previous = conn.execute("SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1").fetchone()
+        conn.execute("DELETE FROM group_animation_notice WHERE slot=1")
+    if previous:
+        try:
+            await bot.delete_message(chat_id=int(previous[0]), message_id=int(previous[1]))
+            logger.info("Notifikasi ATURAN disembunyikan sementara karena aktivitas member.")
+        except Exception:
+            logger.info("Notifikasi lama tidak dapat dihapus saat aktivitas member.", exc_info=True)
+
+
 async def notify_members_new_promo(
     context: ContextTypes.DEFAULT_TYPE, title: str = "NOTIFIKASI BIOMETRIK DSE"
 ) -> None:
-    """Kirim ATURAN.gif asli dari repository tanpa mengubah gambar, looping di grup."""
+    """Kirim GIF aturan bergerak perlahan dari bawah ke atas saat grup tidak aktif."""
     if not PROMO_GROUP_ID:
         logger.warning("Notifikasi animasi grup tidak dikirim: PROMO_GROUP_ID belum diatur.")
         return
@@ -979,17 +1023,7 @@ async def notify_members_new_promo(
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
         previous = conn.execute("SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1").fetchone()
-
-    gif_path = BASE_DIR / "ATURAN.gif"
-    if not gif_path.is_file():
-        logger.error("File ATURAN.gif tidak ditemukan di repository.")
-        return
-    # Kirim byte asli; tidak mengedit, mengubah ukuran, atau membuat GIF baru.
-    with gif_path.open("rb") as source:
-        animation = io.BytesIO(source.read())
-    animation.name = "ATURAN.gif"
-    animation.seek(0)
-
+    animation = build_scrolling_rules_gif()
     caption = (
         "🤖 <b>BIOMETRIK DSE</b>\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
@@ -1021,8 +1055,7 @@ async def notify_members_new_promo(
         try:
             await bot.delete_message(chat_id=int(previous[0]), message_id=int(previous[1]))
         except Exception:
-            logger.warning("Notifikasi animasi lama %s di grup %s tidak dapat dihapus; periksa izin bot.",
-                           previous[1], previous[0], exc_info=True)
+            logger.warning("Notifikasi lama tidak dapat dihapus.", exc_info=True)
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute(
             "INSERT INTO group_animation_notice(slot,chat_id,message_id) VALUES(1,?,?) "
@@ -1030,7 +1063,7 @@ async def notify_members_new_promo(
             "message_id=excluded.message_id,updated_at=CURRENT_TIMESTAMP",
             (int(sent.chat_id), int(sent.message_id)),
         )
-    logger.info("ATURAN.gif asli berhasil dikirim ke grup; gambar tidak diubah dan looping aktif.")
+    logger.info("GIF ATURAN bergerak perlahan dari bawah ke atas dikirim; loop tanpa batas.")
 
 
 
