@@ -669,7 +669,7 @@ async def publish_member_rewards_campaign(bot) -> None:
         "🤖 Hitungan dan pencatatan hadiah dilakukan otomatis setelah rekap order selesai. "
         "Registrasi gagal atau belum selesai tidak dihitung. Setiap tingkatan hanya diberikan satu kali.\n"
         "🎟️ Hadiah berupa PCS gratis registrasi, bukan saldo atau uang tunai. "
-        "Hubungi admin untuk menggunakan bonus yang sudah didapat.\n"
+        "Bonus otomatis dipakai untuk mengurangi tagihan order berikutnya.\n"
         "📲 Buka 🟦 PANEL MENU → 🎁 HADIAH MEMBER untuk melihat progres."
     )
     try:
