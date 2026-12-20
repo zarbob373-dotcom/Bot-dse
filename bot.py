@@ -790,6 +790,104 @@ def finance_report(period: str = "all") -> tuple[int, int, list[tuple]]:
         ).fetchall()
     return int(total), int(count), rows
 
+def transaction_history_report(period: str = "all") -> tuple[int, int, list[tuple]]:
+    """Gabungkan kas masuk dan mutasi saldo tanpa menggandakan top up."""
+    import sqlite3
+    date_filter_income = ""
+    date_filter_wallet = ""
+    if period == "today":
+        date_filter_income = "WHERE date(created_at, '+7 hours') = date('now', '+7 hours')"
+        date_filter_wallet = date_filter_income
+    elif period == "yesterday":
+        date_filter_income = "WHERE date(created_at, '+7 hours') = date('now', '+7 hours', '-1 day')"
+        date_filter_wallet = date_filter_income
+    elif period == "7days":
+        date_filter_income = "WHERE datetime(created_at, '+7 hours') >= datetime('now', '+7 hours', '-7 days')"
+        date_filter_wallet = date_filter_income
+    elif period == "month":
+        date_filter_income = "WHERE strftime('%Y-%m', created_at, '+7 hours') = strftime('%Y-%m', 'now', '+7 hours')"
+        date_filter_wallet = date_filter_income
+    with sqlite3.connect(DB_PATH) as conn:
+        income_total, income_count = conn.execute(
+            f"SELECT COALESCE(SUM(amount),0),COUNT(*) FROM finance_income {date_filter_income}"
+        ).fetchone()
+        income_rows = conn.execute(
+            f"SELECT created_at,category,amount,member_id,member_name,note,'IN' FROM finance_income {date_filter_income} ORDER BY id DESC LIMIT 100"
+        ).fetchall()
+        wallet_rows = conn.execute(
+            f"SELECT created_at,kind,amount,user_id,balance_before,balance_after,note FROM wallet_transactions {date_filter_wallet} ORDER BY id DESC LIMIT 100"
+        ).fetchall()
+    events = list(income_rows)
+    for created, kind, amount, user_id, before, after, note in wallet_rows:
+        # TOP_UP sudah tercatat sebagai kas masuk di finance_income; jangan tampilkan dua kali.
+        if kind == "TOP_UP":
+            continue
+        direction = "OUT" if kind in {"ORDER_DEBIT", "REFUND_DEBIT"} else "ADJUST"
+        events.append((created, kind, amount, user_id, "", f"Saldo {before} → {after}; {note}", direction))
+    events.sort(key=lambda row: str(row[0]), reverse=True)
+    return int(income_total or 0), int(income_count or 0), events[:30]
+
+
+def transaction_history_keyboard(period: str = "all") -> InlineKeyboardMarkup:
+    labels = [
+        ("today", "📅 Hari ini"), ("yesterday", "Kemarin"),
+        ("7days", "7 hari"), ("month", "Bulan ini"), ("all", "Semua"),
+    ]
+    rows = []
+    current = []
+    for key, label in labels:
+        text_label = f"• {label}" if key == period else label
+        current.append(InlineKeyboardButton(text_label, callback_data=f"adminhist:{key}"))
+        if len(current) == 2:
+            rows.append(current)
+            current = []
+    if current:
+        rows.append(current)
+    rows.append([InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")])
+    return InlineKeyboardMarkup(rows)
+
+
+def transaction_history_text(period: str = "all") -> str:
+    total, count, events = transaction_history_report(period)
+    period_label = {
+        "all": "SEMUA WAKTU", "today": "HARI INI", "yesterday": "KEMARIN",
+        "7days": "7 HARI TERAKHIR", "month": "BULAN INI",
+    }.get(period, "SEMUA WAKTU")
+    lines = [
+        "📜 <b>RIWAYAT TRANSAKSI BIOMETRIK DSE</b>",
+        f"Periode: <b>{period_label}</b>",
+        "━━━━━━━━━━━━━━━━━━",
+        f"💵 Kas masuk terverifikasi: <b>Rp{total:,}</b>".replace(",", "."),
+        f"🧾 Jumlah kas masuk: <b>{count}</b>",
+        "",
+        "📚 <b>PERGERAKAN UANG TERBARU</b>",
+    ]
+    if not events:
+        lines.append("Belum ada transaksi pada periode ini.")
+    for created, category, amount, member_id, member_name, note, direction in events:
+        amount_text = f"Rp{int(amount):,}".replace(",", ".")
+        if direction == "IN":
+            sign, icon = "+", "🟢"
+        elif direction == "OUT":
+            sign, icon = "-", "🔴"
+        else:
+            sign, icon = "↔", "🔵"
+        who = member_name or (f"ID {member_id}" if member_id else "Admin/sistem")
+        lines.append(
+            f"\n{icon} <b>{html.escape(str(category))}</b>\n"
+            f"{created} WIB · {html.escape(str(who))}\n"
+            f"{sign}{amount_text}\n"
+            f"<i>{html.escape(str(note or '-'))[:180]}</i>"
+        )
+    lines += [
+        "",
+        "ℹ️ Top up dihitung sebagai kas masuk satu kali; mutasi kredit saldo yang sama tidak digandakan.",
+        "Pemotongan saldo order ditampilkan sebagai pergerakan saldo, bukan kas masuk baru.",
+        "Refund/penyesuaian hanya tampil jika tercatat pada ledger.",
+    ]
+    return "\n".join(lines)
+
+
 PROVIDERS = {
     "im3": ("🟡 IM3", "Rp4.500"),
     "3id": ("🟣 3ID", "Rp4.500"),
@@ -2202,11 +2300,11 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             reply_markup=admin_main_keyboard(),
         )
     elif action == "history":
-        total, count, rows = finance_report("all")
-        lines = ["📜 RIWAYAT TRANSAKSI TERBARU"]
-        lines += [f"• {created} | {category} | Rp{int(amount):,} | {name or '-'}".replace(",", ".") for created, category, amount, name, note in rows] if rows else ["Belum ada transaksi tercatat."]
-        lines.append(f"\nTotal kas masuk tercatat: Rp{total:,} ({count} transaksi)".replace(",", "."))
-        await q.message.edit_text("\n".join(lines), reply_markup=admin_main_keyboard())
+        await q.message.edit_text(
+            transaction_history_text("all"),
+            parse_mode=ParseMode.HTML,
+            reply_markup=transaction_history_keyboard("all"),
+        )
     elif action == "prices":
         rows=[]
         for key,(label,_price) in PROVIDERS.items():
@@ -2924,6 +3022,26 @@ async def receive_emergency_reason(update: Update, context: ContextTypes.DEFAULT
     )
     return True
 
+
+
+
+async def admin_transaction_history_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not q or not q.data or not q.message:
+        return
+    if q.from_user.id not in ADMIN_IDS or q.message.chat.type != "private":
+        await q.answer("Khusus admin.", show_alert=True)
+        return
+    period = q.data.split(":", 1)[1]
+    if period not in {"all", "today", "yesterday", "7days", "month"}:
+        await q.answer("Filter periode tidak dikenal.", show_alert=True)
+        return
+    await q.answer()
+    await q.message.edit_text(
+        transaction_history_text(period),
+        parse_mode=ParseMode.HTML,
+        reply_markup=transaction_history_keyboard(period),
+    )
 
 async def admin_provider_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
@@ -4818,6 +4936,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(list_review_callback, pattern=r"^list:(edit|send|cancel)$"))
     app.add_handler(CallbackQueryHandler(admin_provider_promo_callback, pattern=r"^adminpromo:"))
     app.add_handler(CallbackQueryHandler(admin_menu_callback, pattern=r"^admin:"))
+    app.add_handler(CallbackQueryHandler(admin_transaction_history_callback, pattern=r"^adminhist:(all|today|yesterday|7days|month)$"))
     app.add_handler(CallbackQueryHandler(admin_provider_callback, pattern=r"^adminprov:(list|select|outage|reason|restore|confirm|cancel)(?::(im3|3id|smartfren|xl_axis))?(?::(network|registration|maintenance|other))?$"))
     app.add_handler(CallbackQueryHandler(admin_emergency_callback, pattern=r"^adminemergency:"))
     app.add_handler(CallbackQueryHandler(admin_price_callback, pattern=r"^adminprice:set:(im3|3id|smartfren|xl_axis):(normal|vip)$"))
