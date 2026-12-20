@@ -2633,14 +2633,22 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         if due == 0
         else "⚠️ SEGERA LUNASI PEMBAYARAN ANDA."
     )
+    format_rupiah = lambda amount: f"Rp{int(amount):,}".replace(",", ".")
     text = (
-        f"📋 REKAP ORDER BIOMETRIK DSE\n\n✅ SUKSES ({len(success)}):\n" +
-        ("\n".join(success) or "Tidak ada") +
-        f"\n\n❌ GAGAL ({len(failed)}):\n" + ("\n".join(failed) or "Tidak ada") +
-        f"\n\nBiaya nomor sukses: Rp{charge:,}\n".replace(",", ".") +
-        f"Saldo digunakan: Rp{wallet_used:,}\n".replace(",", ".") +
-        f"Sisa pembayaran: Rp{due:,}\n\n".replace(",", ".") +
-        result_message + "\n\n" + payment_message
+        "📋 REKAP ORDER BIOMETRIK DSE\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        f"✅ BERHASIL ({len(success)} nomor)\n"
+        + ("\n".join(success) if success else "Tidak ada nomor berhasil")
+        + "\n\n"
+        + f"❌ GAGAL ({len(failed)} nomor)\n"
+        + ("\n".join(failed) if failed else "Tidak ada nomor gagal")
+        + "\n\n━━━━━━━━━━━━━━━━━━\n"
+        + "💳 RINCIAN PEMBAYARAN\n"
+        + f"Biaya nomor sukses : {format_rupiah(charge)}\n"
+        + f"Saldo terpakai      : {format_rupiah(wallet_used)}\n"
+        + f"Sisa pembayaran    : {format_rupiah(due)}\n"
+        + "━━━━━━━━━━━━━━━━━━\n\n"
+        + result_message + "\n\n" + payment_message
     )
     # Jangan potong saldo sebelum Telegram mengonfirmasi rekap terkirim.
     if member_id in STAGE8_SENDING:
@@ -2676,9 +2684,18 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         release_order_claim(member_id)
         await q.message.reply_text("⚠️ Order ini sudah pernah diselesaikan. Tidak ada pemotongan saldo ulang.")
         return
-    admin_kb = InlineKeyboardMarkup([[InlineKeyboardButton("💰 SISA BAYAR", callback_data="stage8:dues:0")]])
+    admin_kb = InlineKeyboardMarkup([[InlineKeyboardButton("💰 LIHAT SISA BAYAR", callback_data="stage8:dues:0")]])
     await q.message.reply_text(
-        f"REKAP MEMBER {member_id}\nStatus: {'LUNAS' if due == 0 else 'BELUM LUNAS'}\nSisa bayar: Rp{due:,}".replace(",", "."),
+        "📋 RINGKASAN ORDER ADMIN\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"Member : {order['name']}\n"
+        f"ID Member : {member_id}\n"
+        f"Nomor berhasil : {len(success)}\n"
+        f"Nomor gagal : {len(failed)}\n"
+        f"Biaya nomor sukses : {format_rupiah(charge)}\n"
+        f"Saldo terpakai : {format_rupiah(wallet_used)}\n"
+        f"Status : {'✅ LUNAS' if due == 0 else '⚠️ BELUM LUNAS'}\n"
+        f"Sisa pembayaran : {format_rupiah(due)}",
         reply_markup=admin_kb
     )
     context.user_data.pop("stage8_draft", None)
