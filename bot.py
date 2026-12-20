@@ -3372,7 +3372,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:0$"))
     app.add_handler(CallbackQueryHandler(stage8_paid_callback, pattern=r"^stage8:paid:\d+$"))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, member_reply_keyboard_handler))
+    app.add_handler(MessageHandler(filters.Regex(r"^(🟦 PANEL MENU|🟨 PANEL ORDER)$"), member_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
     app.add_handler(MessageHandler(filters.Document.ALL, receive_number_list))
     # Handler teks umum menangani dua kondisi: input nominal admin dan list member.
