@@ -2684,7 +2684,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         release_order_claim(member_id)
         await q.message.reply_text("⚠️ Order ini sudah pernah diselesaikan. Tidak ada pemotongan saldo ulang.")
         return
-    admin_kb = InlineKeyboardMarkup([[InlineKeyboardButton("💰 LIHAT SISA BAYAR", callback_data="stage8:dues:0")]])
+    admin_kb = InlineKeyboardMarkup([[InlineKeyboardButton("💰 CEK SALDO", url=f"https://t.me/{BOT_USERNAME}?start=panel_balance")]])
     await q.message.reply_text(
         "📋 RINGKASAN ORDER ADMIN\n"
         "━━━━━━━━━━━━━━━━━━\n"
