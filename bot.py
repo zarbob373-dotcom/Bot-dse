@@ -1600,21 +1600,22 @@ def member_order_panel_keyboard(user_id: int) -> InlineKeyboardMarkup:
     ])
 
 
-def admin_main_keyboard() -> InlineKeyboardMarkup:
-    """Panel admin ringkas; tombol dikelompokkan berdasarkan alur kerja."""
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📥 ORDER MASUK", callback_data="admin:orders"),
-         InlineKeyboardButton("💳 VERIFIKASI DP", callback_data="admin:payments")],
-        [InlineKeyboardButton("👥 DATA MEMBER", callback_data="admin:members"),
-         InlineKeyboardButton("💰 SALDO MEMBER", callback_data="admin:balance")],
-        [InlineKeyboardButton("🧾 TAGIHAN MEMBER", callback_data="stage8:dues:0"),
-         InlineKeyboardButton("📊 LAPORAN KEUANGAN", callback_data="admin:finance")],
-        [InlineKeyboardButton("📜 RIWAYAT TRANSAKSI", callback_data="admin:history"),
-         InlineKeyboardButton("⚙️ HARGA PROVIDER", callback_data="admin:prices")],
-        [InlineKeyboardButton("🚦 STATUS PROVIDER", callback_data="admin:providers"),
-         InlineKeyboardButton("🚨 MODE DARURAT", callback_data="admin:emergency")],
-        [InlineKeyboardButton("🎁 KELOLA PROMO", callback_data="admin:promos")],
-    ])
+def admin_main_keyboard() -> ReplyKeyboardMarkup:
+    """Keyboard admin permanen di bawah kolom chat Telegram."""
+    return ReplyKeyboardMarkup(
+        [
+            [KeyboardButton("📥 ORDER MASUK"), KeyboardButton("💳 VERIFIKASI DP")],
+            [KeyboardButton("👥 DATA MEMBER"), KeyboardButton("💰 SALDO MEMBER")],
+            [KeyboardButton("🧾 TAGIHAN MEMBER"), KeyboardButton("📊 LAPORAN KEUANGAN")],
+            [KeyboardButton("📜 RIWAYAT TRANSAKSI"), KeyboardButton("⚙️ HARGA PROVIDER")],
+            [KeyboardButton("🚦 STATUS PROVIDER"), KeyboardButton("🚨 MODE DARURAT")],
+            [KeyboardButton("🎁 KELOLA PROMO")],
+        ],
+        resize_keyboard=True,
+        one_time_keyboard=False,
+        is_persistent=True,
+        input_field_placeholder="Pilih panel admin…",
+    )
 
 
 def register_member(user_id: int) -> None:
@@ -2055,16 +2056,11 @@ async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if message is None or user is None:
         return
     if user.id in ADMIN_IDS:
-        # Admin memakai satu pusat kendali melalui /start; hilangkan keyboard lama
-        # agar menu admin tidak tampil ganda di bagian bawah chat.
-        await message.reply_text(
-            "⚙️ MENU UTAMA ADMIN BIOMETRIK DSE",
-            reply_markup=ReplyKeyboardRemove(),
-        )
+        # Keyboard permanen selalu berada di bawah kolom chat admin.
         await message.reply_text(
             "⚙️ <b>MENU UTAMA ADMIN — BIOMETRIK DSE</b>\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "Seluruh pengelolaan bot tersedia di menu ini. Pilih panel yang ingin dibuka:",
+            "Menu admin tersedia di bagian bawah kolom chat. Pilih panel yang ingin dibuka:",
             parse_mode=ParseMode.HTML,
             reply_markup=admin_main_keyboard(),
         )
@@ -2242,6 +2238,46 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 )
                 return
     await send_main_menu(update, context)
+
+
+async def admin_reply_keyboard_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Jalankan panel admin dari keyboard permanen di bawah kolom chat."""
+    message = update.effective_message
+    user = update.effective_user
+    if not message or not user or user.id not in ADMIN_IDS or message.chat.type != "private":
+        return
+    actions = {
+        "📥 ORDER MASUK": "orders",
+        "💳 VERIFIKASI DP": "payments",
+        "👥 DATA MEMBER": "members",
+        "💰 SALDO MEMBER": "balance",
+        "📊 LAPORAN KEUANGAN": "finance",
+        "📜 RIWAYAT TRANSAKSI": "history",
+        "⚙️ HARGA PROVIDER": "prices",
+        "🚦 STATUS PROVIDER": "providers",
+        "🚨 MODE DARURAT": "emergency",
+        "🎁 KELOLA PROMO": "promos",
+    }
+    label = (message.text or "").strip()
+    if label == "🧾 TAGIHAN MEMBER":
+        await message.reply_text(
+            "🧾 TAGIHAN MEMBER",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📋 LIHAT TAGIHAN", callback_data="stage8:dues:0")],
+                [InlineKeyboardButton("📜 RIWAYAT TAGIHAN", callback_data="stage8:dues:history")],
+            ]),
+        )
+        return
+    action = actions.get(label)
+    if not action:
+        return
+    class _Query:
+        data = "admin:" + action
+        from_user = user
+        message = message
+        async def answer(self):
+            return None
+    await admin_menu_callback(type("AdminMenuUpdate", (), {"callback_query": _Query()})(), context)
 
 
 async def member_reply_keyboard_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -5514,6 +5550,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:(0|[1-9][0-9]*|history)$"))
     app.add_handler(CallbackQueryHandler(stage8_paid_callback, pattern=r"^stage8:paid:\d+$"))
+    app.add_handler(MessageHandler(filters.Regex(r"^(📥 ORDER MASUK|💳 VERIFIKASI DP|👥 DATA MEMBER|💰 SALDO MEMBER|🧾 TAGIHAN MEMBER|📊 LAPORAN KEUANGAN|📜 RIWAYAT TRANSAKSI|⚙️ HARGA PROVIDER|🚦 STATUS PROVIDER|🚨 MODE DARURAT|🎁 KELOLA PROMO)$"), admin_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.Regex(r"^(🟦 PANEL MENU|🟨 PANEL ORDER)$"), member_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
     app.add_handler(MessageHandler(filters.Document.ALL, receive_number_list))
