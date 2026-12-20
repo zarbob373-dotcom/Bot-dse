@@ -763,20 +763,8 @@ async def upsert_group_announcement(
 
     keyboard = InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🛒 ORDER", callback_data="group:order"),
-            InlineKeyboardButton("🎁 PROMO", url=private_panel_url("promo")),
-        ],
-        [
-            InlineKeyboardButton("💰 SALDO", url=private_panel_url("balance")),
-            InlineKeyboardButton("💳 TOP UP", url=private_panel_url("topup")),
-        ],
-        [
-            InlineKeyboardButton("📋 RIWAYAT ORDER", url=private_panel_url("history")),
-            InlineKeyboardButton("🧾 RIWAYAT TOP UP", url=private_panel_url("topup_history")),
-        ],
-        [
-            InlineKeyboardButton("👤 PROFIL", url=private_panel_url("profile")),
-            InlineKeyboardButton("💬 BANTUAN ADMIN", url=private_panel_url("contact")),
+            InlineKeyboardButton("🟦 PANEL MENU", callback_data="gpanel:menu"),
+            InlineKeyboardButton("🟨 PANEL ORDER", callback_data="group:order"),
         ],
     ])
 
@@ -855,39 +843,72 @@ async def group_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     await upsert_group_announcement(message, context)
 
 
+async def group_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or query.message is None or query.message.chat.type == "private":
+        if query:
+            await query.answer("Panel ini digunakan di grup resmi.", show_alert=True)
+        return
+    await query.answer()
+    reset_group_panel_idle_timer(context, query.message.chat_id)
+    action = query.data.split(":", 1)[1]
+    def private_url(name: str) -> str:
+        return f"https://t.me/{BOT_USERNAME}?start=panel_{name}"
+    if action == "menu":
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("💰 SALDO", url=private_url("balance")),
+             InlineKeyboardButton("💳 TOP UP", url=private_url("topup"))],
+            [InlineKeyboardButton("📋 RIWAYAT ORDER", url=private_url("history")),
+             InlineKeyboardButton("🧾 RIWAYAT TOP UP", url=private_url("topup_history"))],
+            [InlineKeyboardButton("🎫 CEK ANTRIAN", url=private_url("queue")),
+             InlineKeyboardButton("👤 PROFIL", url=private_url("profile"))],
+            [InlineKeyboardButton("💬 BANTUAN ADMIN", url=private_url("contact"))],
+        ])
+        await safe_reply_text(
+            query.message,
+            "🟦 <b>PANEL MENU BIOMETRIK DSE</b>\\nPilih layanan member di bawah ini. Data pribadi dibuka melalui chat pribadi bot.",
+            parse_mode=ParseMode.HTML, reply_markup=keyboard,
+        )
+
+
 async def group_order_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Tombol ORDER hanya di grup; provider dipilih di grup lalu diteruskan ke chat pribadi."""
+    """PANEL ORDER di grup: pilih NORMAL atau VIP, lalu provider."""
     query = update.callback_query
     if query is None or query.message is None:
         return
     if query.message.chat.type == "private":
-        await query.answer("Gunakan tombol ORDER di grup resmi.", show_alert=True)
+        await query.answer("Gunakan PANEL ORDER di grup resmi.", show_alert=True)
         return
     await query.answer()
     reset_group_panel_idle_timer(context, query.message.chat_id)
-    normal_keyboard, vip_keyboard = group_order_keyboards()
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("⭐ NORMAL", callback_data="gpanel:normal"),
+         InlineKeyboardButton("💎 VIP", callback_data="gpanel:vip")],
+        [InlineKeyboardButton("🎁 PROMO", url=f"https://t.me/{BOT_USERNAME}?start=panel_promo")],
+    ])
     await safe_reply_text(
         query.message,
-        "🛒 <b>PILIH PROVIDER ORDER</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        "📦 <b>ORDER REGULER</b>\n"
-        "Pilih provider reguler pada tombol berikut:",
-        parse_mode=ParseMode.HTML,
-        reply_markup=normal_keyboard,
+        "🟨 <b>PANEL ORDER BIOMETRIK DSE</b>\\nPilih jenis pesanan:",
+        parse_mode=ParseMode.HTML, reply_markup=keyboard,
     )
+
+
+async def group_order_mode_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None or query.message is None or query.message.chat.type == "private":
+        if query:
+            await query.answer("Gunakan pilihan ini di grup resmi.", show_alert=True)
+        return
+    await query.answer()
+    reset_group_panel_idle_timer(context, query.message.chat_id)
+    mode = query.data.split(":", 1)[1]
+    normal_keyboard, vip_keyboard = group_order_keyboards()
+    keyboard = vip_keyboard if mode == "vip" else normal_keyboard
+    title = "VIP" if mode == "vip" else "NORMAL"
     await safe_reply_text(
         query.message,
-        "👑 <b>ORDER VIP</b>\n"
-        "Pilih provider VIP pada tombol berikut.\n\n"
-        "📲 Chat pribadi bot akan terbuka otomatis sesuai pilihan kamu.\n\n"
-        "🔐 <b>PRIVASI &amp; KEAMANAN</b>\n"
-        "• Jangan kirim nomor telepon atau LIST di grup.\n"
-        "• Kirim seluruh data pesanan melalui chat pribadi bot.\n"
-        "• Jangan bagikan PIN, password, atau kode OTP.\n\n"
-        "💬 <b>BUTUH BANTUAN?</b>\n"
-        "Hubungi admin melalui tombol <b>BANTUAN ADMIN</b>.",
-        parse_mode=ParseMode.HTML,
-        reply_markup=vip_keyboard,
+        f"🛒 <b>PILIH PROVIDER {title}</b>\\nPilih provider. Bot akan membuka chat pribadi dan meminta LIST.",
+        parse_mode=ParseMode.HTML, reply_markup=keyboard,
     )
 
 
@@ -1424,17 +1445,12 @@ async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             reply_markup=admin_main_keyboard(),
         )
         return
-    caption = (
-        "🤖 <b>BIOMETRIK DSE</b>\n\n"
-        "Gunakan dua tombol panel permanen di bawah kolom pesan:\n"
-        "🟦 <b>PANEL MENU</b> untuk saldo, top up, riwayat, antrian, profil, dan bantuan.\n"
-        "🟨 <b>PANEL ORDER</b> untuk memilih NORMAL, VIP, atau PROMO.\n\n"
-        "Seluruh data pesanan dikirim melalui chat pribadi bot.\n"
-        "🔐 Jangan pernah membagikan PIN, kata sandi, atau kode OTP."
-    )
     await message.reply_text(
-        caption, parse_mode=ParseMode.HTML,
-        reply_markup=member_main_keyboard(user.id),
+        "🤖 <b>BIOMETRIK DSE</b>\\n\\n"
+        "Untuk memesan, pilih provider melalui <b>PANEL ORDER</b> di grup BIOMETRIK DSE.\\n"
+        "Setelah memilih NORMAL/VIP dan provider, chat ini akan langsung meminta LIST Anda.\\n\\n"
+        "🔐 Jangan kirim nomor telepon atau LIST di grup. Jangan bagikan PIN, kata sandi, atau OTP.",
+        parse_mode=ParseMode.HTML,
     )
 
 
@@ -1504,6 +1520,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     f"👤 <b>PROFIL MEMBER</b>\nNama: {html.escape(update.effective_user.full_name)}\nUsername: {html.escape(username)}\nSaldo: <b>Rp{balance:,}</b>".replace(",", "."),
                     parse_mode=ParseMode.HTML,
                 )
+            elif action == "queue":
+                await message.reply_text(member_queue_status_text(uid), parse_mode=ParseMode.HTML)
             elif action == "contact":
                 await message.reply_text(
                     "💬 <b>BANTUAN ADMIN</b>\nTekan tombol di bawah untuk menghubungi admin.",
@@ -1531,10 +1549,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 due = get_member_outstanding_due(update.effective_user.id)
                 if due > 0 or member_has_pending_order(update.effective_user.id):
                     amount_text = f"Tagihan belum lunas: Rp{due:,}.".replace(",", ".") if due > 0 else "Anda masih memiliki order yang belum selesai."
-                    await message.reply_text("⚠️ ORDER BARU DIKUNCI\n\n" + amount_text + " Lunasi tagihan atau selesaikan order sebelumnya terlebih dahulu.", reply_markup=member_main_keyboard(update.effective_user.id))
+                    await message.reply_text("⚠️ ORDER BARU DIKUNCI\n\n" + amount_text + " Lunasi tagihan atau selesaikan order sebelumnya terlebih dahulu.", reply_markup=cancel_keyboard())
                     return
                 if emergency_active() or provider_status(key) != "normal":
-                    await message.reply_text("⚠️ Provider sedang tidak menerima order. Silakan pilih provider lain atau coba kembali nanti.", reply_markup=member_main_keyboard(update.effective_user.id))
+                    await message.reply_text("⚠️ Provider sedang tidak menerima order. Silakan pilih provider lain atau coba kembali nanti.", reply_markup=cancel_keyboard())
                     return
                 context.user_data["selected_providers"] = [key]
                 context.user_data["vip_requested"] = (mode == "vip")
@@ -3544,7 +3562,9 @@ def main() -> None:
     app.add_handler(CommandHandler("catatmasuk", manual_income_command))
     app.add_handler(CommandHandler("menu", group_menu))
     app.add_handler(CommandHandler("ordergrup", group_order_command))
+    app.add_handler(CallbackQueryHandler(group_panel_callback, pattern=r"^gpanel:menu$"))
     app.add_handler(CallbackQueryHandler(group_order_callback, pattern=r"^group:order$"))
+    app.add_handler(CallbackQueryHandler(group_order_mode_callback, pattern=r"^gpanel:(normal|vip)$"))
     app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:"))
     app.add_handler(CallbackQueryHandler(order_panel_callback, pattern=r"^orderpanel:"))
     app.add_handler(CallbackQueryHandler(tutorial_done_callback, pattern=r"^tutorial:start$"))
