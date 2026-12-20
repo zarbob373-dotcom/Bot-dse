@@ -4260,6 +4260,28 @@ async def post_special_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("Gagal menjalankan rotasi GIF dan promo provider di grup.")
 
 
+async def cleanup_expired_group_provider_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Remove the currently displayed provider-promo notice as soon as no provider promo remains active."""
+    if not PROMO_GROUP_ID:
+        return
+    if get_setting("group_rotation_last_type", "") != "promo":
+        return
+    if get_current_provider_promos():
+        return
+    message_id = get_setting("group_rotation_message_id", "")
+    if not message_id:
+        return
+    try:
+        await context.bot.delete_message(
+            chat_id=int(PROMO_GROUP_ID), message_id=int(message_id)
+        )
+        logger.info("Notifikasi promo khusus dihapus karena periode seluruh promo provider telah berakhir.")
+    except Exception:
+        logger.info("Notifikasi promo khusus sudah tidak tersedia saat masa promo berakhir.")
+    set_setting("group_rotation_message_id", "")
+    set_setting("group_rotation_last_type", "gif")
+
+
 async def post_init(app: Application) -> None:
     if app.job_queue and PROMO_GROUP_ID:
         jakarta = ZoneInfo("Asia/Jakarta")
@@ -4275,7 +4297,13 @@ async def post_init(app: Application) -> None:
             first=5,
             name="group_provider_promo_rotation_60s",
         )
-        logger.info("Promo dasar tetap aktif tiap 2 jam; GIF notifikasi dan promo provider aktif bergantian setiap 1 menit mengikuti periode promo provider.")
+        app.job_queue.run_repeating(
+            cleanup_expired_group_provider_promo,
+            interval=10,
+            first=10,
+            name="cleanup_expired_group_provider_promo_10s",
+        )
+        logger.info("Promo dasar tetap aktif tiap 2 jam; GIF notifikasi dan promo provider aktif bergantian setiap 1 menit. Promo khusus dibersihkan maksimal 10 detik setelah seluruh promo provider berakhir.")
         # Pastikan panel utama grup selalu tersedia setelah bot mulai.
         try:
             await upsert_group_announcement(
