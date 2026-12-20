@@ -1476,6 +1476,12 @@ async def group_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYP
              InlineKeyboardButton("🧾 RIWAYAT TOP UP", url=private_url("topup_history"))],
             [InlineKeyboardButton("🎫 CEK ANTRIAN", url=private_url("queue")),
              InlineKeyboardButton("👤 PROFIL", url=private_url("profile"))],
+            [InlineKeyboardButton("💎 MEMBER VIP", url=private_url("vip")),
+             InlineKeyboardButton("📊 STATISTIK", url=private_url("stats"))],
+            [InlineKeyboardButton("🎁 HADIAH MEMBER", url=private_url("rewards")),
+             InlineKeyboardButton("🏆 PERINGKAT", url=private_url("ranking"))],
+            [InlineKeyboardButton("📢 INFO LAYANAN", callback_data="gmenu:service"),
+             InlineKeyboardButton("🔔 NOTIFIKASI", callback_data="gmenu:notifications")],
             [InlineKeyboardButton("💬 BANTUAN ADMIN", url=private_url("contact"))],
         ])
         await safe_reply_text(
@@ -2318,6 +2324,12 @@ async def member_reply_keyboard_handler(update: Update, context: ContextTypes.DE
              InlineKeyboardButton("🧾 RIWAYAT TOP UP", callback_data="gmenu:topup_history")],
             [InlineKeyboardButton("🎫 CEK ANTRIAN", callback_data="gmenu:queue"),
              InlineKeyboardButton("👤 PROFIL", url=private_url("profile"))],
+            [InlineKeyboardButton("💎 MEMBER VIP", url=private_url("vip")),
+             InlineKeyboardButton("📊 STATISTIK", url=private_url("stats"))],
+            [InlineKeyboardButton("🎁 HADIAH MEMBER", url=private_url("rewards")),
+             InlineKeyboardButton("🏆 PERINGKAT", url=private_url("ranking"))],
+            [InlineKeyboardButton("📢 INFO LAYANAN", callback_data="gmenu:service"),
+             InlineKeyboardButton("🔔 NOTIFIKASI", callback_data="gmenu:notifications")],
             [InlineKeyboardButton("💬 BANTUAN ADMIN", callback_data="gmenu:contact")],
         ])
         await message.reply_text(
