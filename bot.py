@@ -2643,11 +2643,30 @@ async def admin_reply_keyboard_handler(update: Update, context: ContextTypes.DEF
     action = actions.get(label)
     if not action:
         return
+    class _ReplyKeyboardMessage:
+        """Adaptasi pesan keyboard permanen: edit_text menjadi pesan balasan baru."""
+        def __init__(self, original):
+            self._original = original
+            self.chat = original.chat
+            self.chat_id = original.chat_id
+
+        async def edit_text(self, text, **kwargs):
+            return await self._original.reply_text(text, **kwargs)
+
+        async def reply_text(self, text, **kwargs):
+            return await self._original.reply_text(text, **kwargs)
+
+        async def delete(self):
+            return None
+
+        def get_bot(self):
+            return self._original.get_bot()
+
     class _Query:
         def __init__(self, data, from_user, message):
             self.data = data
             self.from_user = from_user
-            self.message = message
+            self.message = _ReplyKeyboardMessage(message)
 
         async def answer(self):
             return None
