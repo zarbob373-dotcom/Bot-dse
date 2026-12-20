@@ -632,7 +632,7 @@ def build_typewriter_notice_gif() -> io.BytesIO:
     panel_h = panel_bottom - panel_top
     row_h = 130
     gap = 10
-    first_row_y = panel_top + 425
+    first_row_y = panel_top + 395
     travel = panel_h + row_h
     frame_count = 64
     frames = []
@@ -647,15 +647,15 @@ def build_typewriter_notice_gif() -> io.BytesIO:
         )
 
         # Judul dibagi dua baris supaya huruf 130 px tetap lebar dan jelas.
-        draw.text((width // 2, panel_top + 78), "HARGA PROVIDER",
+        draw.text((width // 2, panel_top + 65), "HARGA PROVIDER",
                   font=title_font, fill=(255, 218, 112, 255), anchor="mm")
-        draw.text((width // 2, panel_top + 210), "BIOMETRIK DSE",
+        draw.text((width // 2, panel_top + 175), "BIOMETRIK DSE",
                   font=title_font, fill=(255, 218, 112, 255), anchor="mm")
-        draw.line((panel_left + 55, panel_top + 290, panel_right - 55, panel_top + 290),
+        draw.line((panel_left + 55, panel_top + 245, panel_right - 55, panel_top + 290),
                   fill=(201, 162, 39, 255), width=5)
 
         # Label kolom tetap, sehingga harga bisa tampil lebih besar tanpa bertumpuk.
-        draw.text((panel_left + 70, panel_top + 345), "PROVIDER",
+        draw.text((panel_left + 70, panel_top + 295), "PROVIDER",
                   font=column_font, fill=(255, 218, 112, 255), anchor="lm")
         draw.text((1040, panel_top + 345), "NORMAL",
                   font=column_font, fill=(255, 239, 190, 255), anchor="mm")
