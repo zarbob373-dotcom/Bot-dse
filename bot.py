@@ -218,6 +218,122 @@ def restore_pending_workflows() -> None:
 
 
 
+def refresh_pending_orders_from_db() -> int:
+    """Recover pending orders from durable SQLite workflow storage."""
+    import sqlite3
+    restored = 0
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute(
+            "SELECT user_id,payload FROM pending_workflows WHERE kind='order' ORDER BY updated_at"
+        ).fetchall()
+    for user_id, payload in rows:
+        try:
+            record = json.loads(payload)
+            if not isinstance(record, dict):
+                continue
+            uid = int(user_id)
+            if uid not in PENDING_STAGE8_ORDERS:
+                PENDING_STAGE8_ORDERS[uid] = record
+                restored += 1
+            queued_at = str(record.get("queue_started_at") or now_jakarta_iso())
+            record["queue_started_at"] = queued_at
+            if record.get("order_ref"):
+                save_order_queue_started(
+                    str(record["order_ref"]), uid, str(record.get("name") or "Member"), queued_at
+                )
+        except Exception:
+            logger.exception("Gagal memulihkan order tertunda untuk member %s", user_id)
+    return restored
+
+
+def admin_order_age_label(record: dict) -> str:
+    queued = parse_jakarta_datetime(record.get("queue_started_at"))
+    if not queued:
+        return "Waktu antrean belum tercatat"
+    seconds = max(0, (dt_datetime.now(JAKARTA_TZ) - queued).total_seconds())
+    return f"Menunggu: {format_queue_duration(seconds)}"
+
+
+async def show_admin_orders_panel(q) -> None:
+    refresh_pending_orders_from_db()
+    items = sorted(
+        PENDING_STAGE8_ORDERS.items(),
+        key=lambda item: str(item[1].get("queue_started_at") or ""),
+    )
+    if not items:
+        await q.message.edit_text(
+            "📥 ORDER MASUK BIOMETRIK DSE\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "✅ Belum ada order yang menunggu diproses.\n\n"
+            "Order baru akan muncul di sini setelah member mengirim LIST dan memenuhi persyaratan DP.\n"
+            "Order yang sudah masuk disimpan agar dapat dipulihkan setelah bot berjalan ulang.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔄 MUAT ULANG ORDER", callback_data="admin:orders")],
+                [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+            ]),
+        )
+        return
+
+    waiting = sum(1 for _, rec in items if rec.get("status", "WAITING_ADMIN") == "WAITING_ADMIN")
+    processing = len(items) - waiting
+    total_pcs = sum(int(rec.get("quantity") or len(rec.get("number_list", []))) for _, rec in items)
+    total_value = sum(int(rec.get("total") or 0) for _, rec in items)
+    await q.message.delete()
+    await q.message.reply_text(
+        "📥 <b>ORDER MASUK BIOMETRIK DSE</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"📦 Total antrean: <b>{len(items)}</b> order\n"
+        f"🕒 Menunggu admin: <b>{waiting}</b>\n"
+        f"⚙️ Sedang diproses: <b>{processing}</b>\n"
+        f"📱 Total nomor: <b>{total_pcs}</b> PCS\n"
+        f"💰 Nilai order: <b>{rupiah(total_value)}</b>\n\n"
+        "Pilih tindakan pada kartu order masing-masing.",
+        parse_mode=ParseMode.HTML,
+    )
+    shown = items[:20]
+    for member_id, rec in shown:
+        providers = ", ".join(
+            PROVIDERS[key][0] for key in rec.get("providers", []) if key in PROVIDERS
+        ) or "-"
+        status = str(rec.get("status") or "WAITING_ADMIN")
+        status_label = "⚙️ SEDANG DIPROSES" if status == "PROCESSING" else "🕒 MENUNGGU ADMIN"
+        order_ref = str(rec.get("order_ref") or "-")
+        quantity = int(rec.get("quantity") or len(rec.get("number_list", [])))
+        name = html.escape(str(rec.get("name") or "Member"))
+        text = (
+            f"📥 <b>ORDER {html.escape(order_ref[:12])}</b>\n"
+            f"👤 Member: <b>{name}</b>\n"
+            f"🆔 Telegram ID: <code>{int(member_id)}</code>\n"
+            f"📡 Provider: {html.escape(providers)}\n"
+            f"📱 Jumlah: <b>{quantity} PCS</b>\n"
+            f"💵 Total: <b>{rupiah(int(rec.get('total') or 0))}</b>\n"
+            f"💳 Saldo: {rupiah(int(rec.get('balance') or 0))} · Sisa: {rupiah(int(rec.get('remaining') or 0))}\n"
+            f"{status_label}\n"
+            f"⏱ {admin_order_age_label(rec)}"
+        )
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("📋 SALIN LIST BERSIH", callback_data=f"stage5:copy:{member_id}")],
+            [InlineKeyboardButton("▶️ MULAI / LANJUTKAN PROSES", callback_data=f"stage5:process:{member_id}")],
+            [InlineKeyboardButton("❌ TOLAK ORDER", callback_data=f"stage5:reject:{member_id}")],
+        ])
+        sent = await q.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        rec.setdefault("admin_message_ids", []).append(
+            {"chat_id": int(q.message.chat_id), "message_id": int(sent.message_id)}
+        )
+        persist_pending("order", int(member_id), rec)
+    if len(items) > len(shown):
+        await q.message.reply_text(
+            f"Menampilkan {len(shown)} dari {len(items)} order. Selesaikan antrean teratas terlebih dahulu."
+        )
+    await q.message.reply_text(
+        "Navigasi order:",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔄 MUAT ULANG ORDER", callback_data="admin:orders")],
+            [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+        ]),
+    )
+
+
 def claim_order(member_id: int, admin_id: int) -> bool:
     """Atomically lease a pending order to one admin; stale leases reset on restart."""
     import sqlite3
@@ -2314,23 +2430,7 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     await q.answer()
     action = q.data.split(":", 1)[1]
     if action == "orders":
-        if not PENDING_STAGE8_ORDERS:
-            await q.message.edit_text("📥 ORDER MASUK\nBelum ada order yang menunggu diproses.", reply_markup=admin_main_keyboard())
-        else:
-            try:
-                await q.message.delete()
-            except Exception:
-                pass
-            for mid, rec in list(PENDING_STAGE8_ORDERS.items())[:30]:
-                kb = InlineKeyboardMarkup([
-                    [InlineKeyboardButton("📋 SALIN LIST BERSIH", callback_data=f"stage5:copy:{mid}")],
-                    [InlineKeyboardButton("▶️ MULAI PROSES", callback_data=f"stage5:process:{mid}")],
-                    [InlineKeyboardButton("❌ TOLAK ORDER", callback_data=f"stage5:reject:{mid}"), InlineKeyboardButton("🔄 MUAT ULANG", callback_data="admin:orders")],
-                ])
-                order_card = await q.message.reply_text(f"📥 ORDER {str(rec.get('order_ref',''))[:10]}\nMember: {rec.get('name','Member')}\nJumlah: {rec.get('quantity',len(rec.get('number_list',[])))} PCS\nStatus: {rec.get('status','WAITING_ADMIN')}\nTotal: Rp{int(rec.get('total',0)):,}".replace(",", "."), reply_markup=kb)
-                rec.setdefault("admin_message_ids", []).append({"chat_id": int(q.message.chat_id), "message_id": int(order_card.message_id)})
-                persist_pending("order", int(mid), rec)
-            await q.message.reply_text("Navigasi panel admin:", reply_markup=admin_main_keyboard())
+        await show_admin_orders_panel(q)
     elif action == "payments":
         pending_items = list(PENDING_STAGE6.items())[:30]
         if not pending_items:
