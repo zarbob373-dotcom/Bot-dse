@@ -659,6 +659,35 @@ async def upsert_group_announcement(
     set_setting(key, str(sent.message_id))
 
 
+async def restore_group_panel_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Restore the main group panel after two minutes without further panel activity."""
+    data = context.job.data or {}
+    chat_id = int(data.get("chat_id", 0))
+    if not chat_id:
+        return
+    try:
+        await upsert_group_announcement(None, context, chat_id_override=chat_id)
+        logger.info("Panel utama grup dipulihkan setelah 2 menit tanpa aktivitas: chat_id=%s", chat_id)
+    except Exception:
+        logger.exception("Gagal memulihkan panel utama grup: chat_id=%s", chat_id)
+
+
+def reset_group_panel_idle_timer(context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> None:
+    """Restart the two-minute inactivity timer for group panel interactions."""
+    if not context.job_queue:
+        logger.warning("Timer panel grup tidak tersedia karena JobQueue tidak aktif.")
+        return
+    job_name = f"group_panel_idle_{int(chat_id)}"
+    for job in context.job_queue.get_jobs_by_name(job_name):
+        job.schedule_removal()
+    context.job_queue.run_once(
+        restore_group_panel_job,
+        when=120,
+        data={"chat_id": int(chat_id)},
+        name=job_name,
+    )
+
+
 async def group_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Group announcement is intentionally limited to private ordering, safety, and admin contact."""
     message = update.effective_message
@@ -681,6 +710,7 @@ async def group_order_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         await query.answer("Gunakan tombol ORDER di grup resmi.", show_alert=True)
         return
     await query.answer()
+    reset_group_panel_idle_timer(context, query.message.chat_id)
     normal_keyboard, vip_keyboard = group_order_keyboards()
     await safe_reply_text(
         query.message,
@@ -1220,6 +1250,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         register_member(update.effective_user.id)
         await clear_member_tutorial_notification(context, update.effective_user.id)
         await clear_member_notification(context, update.effective_user.id)
+
+    # Deep-link dari panel grup juga dihitung sebagai aktivitas panel.
+    if context.args and update.effective_user:
+        reset_group_panel_idle_timer(context, int(PROMO_GROUP_ID)) if PROMO_GROUP_ID else None
 
     # Deep-link dari tombol panel grup: data member hanya ditampilkan di chat pribadi.
     if context.args:
