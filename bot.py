@@ -278,6 +278,24 @@ async def show_admin_orders_panel(q) -> None:
     processing = len(items) - waiting
     total_pcs = sum(int(rec.get("quantity") or len(rec.get("number_list", []))) for _, rec in items)
     total_value = sum(int(rec.get("total") or 0) for _, rec in items)
+    # Remove old order cards for this admin before rebuilding the list, so refresh never duplicates cards.
+    admin_chat_id = int(q.message.chat_id)
+    for member_id, rec in items:
+        kept_refs = []
+        for ref in rec.get("admin_message_ids", []):
+            try:
+                if int(ref.get("chat_id", 0)) == admin_chat_id:
+                    await q.get_bot().delete_message(
+                        chat_id=admin_chat_id, message_id=int(ref.get("message_id", 0))
+                    )
+                else:
+                    kept_refs.append(ref)
+            except Exception:
+                # Telegram may already have removed the message; retain other admins' references only.
+                if int(ref.get("chat_id", 0)) != admin_chat_id:
+                    kept_refs.append(ref)
+        rec["admin_message_ids"] = kept_refs
+        persist_pending("order", int(member_id), rec)
     await q.message.delete()
     await q.message.reply_text(
         "📥 <b>ORDER MASUK BIOMETRIK DSE</b>\n"
@@ -4274,7 +4292,7 @@ async def send_processing_status(bot, member_id: int, remaining: int | None = No
         text += f"\n\nSisa pembayaran: <b>Rp{remaining:,}</b>".replace(",", ".")
     await bot.send_message(chat_id=member_id, text=text, parse_mode=ParseMode.HTML)
 
-async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: int, total: int, remaining: int) -> None:
+async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: int, total: int, remaining: int) -> bool:
     """Kirim rekap dan seluruh list ke admin; saldo belum dipotong di tahap ini."""
     unavailable = [key for key in record.get("providers", []) if key in PROVIDERS and provider_status(key) != "normal"]
     if emergency_active() or unavailable:
