@@ -550,7 +550,6 @@ def create_provider_promo(provider_key: str, price: int, min_qty: int,
         raise ValueError("Periode promo tidak valid.")
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("UPDATE provider_promos SET is_active=0,updated_at=CURRENT_TIMESTAMP WHERE provider_key=? AND is_active=1", (provider_key,))
         cur = conn.execute(
             "INSERT INTO provider_promos(provider_key,price,min_qty,starts_at,ends_at,is_active,created_by) "
             "VALUES(?,?,?,?,?,1,?)",
@@ -585,12 +584,6 @@ def update_provider_promo_field(promo_id: int, field: str, value) -> None:
         raise ValueError("Waktu mulai harus lebih awal daripada waktu berakhir.")
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
-        if field == "provider_key" and int(promo.get("is_active", 0)):
-            conn.execute(
-                "UPDATE provider_promos SET is_active=0,updated_at=CURRENT_TIMESTAMP "
-                "WHERE provider_key=? AND id<>? AND is_active=1",
-                (str(value),int(promo_id)),
-            )
         conn.execute(
             f"UPDATE provider_promos SET {field}=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
             (value,int(promo_id)),
@@ -606,12 +599,6 @@ def toggle_provider_promo(promo_id: int) -> bool:
     if new_state and parse_jakarta_datetime(promo["ends_at"]) <= dt_datetime.now(JAKARTA_TZ):
         raise ValueError("Promo sudah melewati waktu berakhir. Edit periode terlebih dahulu.")
     with sqlite3.connect(DB_PATH) as conn:
-        if new_state:
-            conn.execute(
-                "UPDATE provider_promos SET is_active=0,updated_at=CURRENT_TIMESTAMP "
-                "WHERE provider_key=? AND id<>? AND is_active=1",
-                (promo["provider_key"],int(promo_id)),
-            )
         conn.execute(
             "UPDATE provider_promos SET is_active=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
             (new_state,int(promo_id)),
@@ -1807,13 +1794,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")]]),
                 )
             elif action == "promo":
-                special_raw = get_setting("special_promo_text", SPECIAL_PROMO_TEXT)
-                current_special = html.escape(special_raw if special_raw else "Promo khusus belum diatur.")
-                special_state = "AKTIF" if get_setting("special_promo_enabled", "1") == "1" else "NONAKTIF"
                 await message.reply_text(
-                    "🎁 <b>INFO &amp; PROMO BIOMETRIK DSE</b>\n\n"
-                    + current_special
-                    + f"\n\n⏰ Promo dasar: setiap 2 jam pada 08.00–22.00 WIB.\n⚡ Promo khusus: {special_state}, 20 menit setelah promo dasar.",
+                    "🎁 <b>PROMO PROVIDER</b>\n\n"
+                    "Daftar provider yang sedang promo hanya tersedia melalui PANEL PROMO di grup BIOMETRIK DSE.",
                     parse_mode=ParseMode.HTML,
                 )
             else:
@@ -1874,6 +1857,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 if emergency_active() or provider_status(key) != "normal":
                     await message.reply_text("⚠️ Provider sedang tidak menerima order. Silakan pilih provider lain atau coba kembali nanti.", reply_markup=cancel_keyboard())
                     return
+                context.user_data.pop("active_provider_promo_id", None)
+                context.user_data.pop("active_provider_promo_price", None)
+                context.user_data.pop("active_provider_promo_min_qty", None)
                 context.user_data["selected_providers"] = [key]
                 context.user_data["vip_requested"] = (mode == "vip")
                 context.user_data["awaiting_number_list"] = True
@@ -1975,6 +1961,9 @@ async def order_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         await q.message.reply_text("🚨 Layanan sementara dihentikan.", reply_markup=member_main_keyboard(uid))
         return
     vip = choice == "vip"
+    context.user_data.pop("active_provider_promo_id", None)
+    context.user_data.pop("active_provider_promo_price", None)
+    context.user_data.pop("active_provider_promo_min_qty", None)
     context.user_data["vip_requested"] = vip
     await q.message.reply_text(
         "🛒 <b>PILIH PROVIDER</b> — " + ("💎 VIP" if vip else "⭐ NORMAL"),
