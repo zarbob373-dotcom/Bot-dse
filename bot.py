@@ -26,7 +26,7 @@ except ImportError:
 
 from telegram import (InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup, Update)
 from telegram.constants import ChatAction, ParseMode
-from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, TypeHandler, filters
 
 BASE_DIR = Path(__file__).resolve().parent
 try:
@@ -657,6 +657,18 @@ async def upsert_group_announcement(
             allow_sending_without_reply=True,
         )
     set_setting(key, str(sent.message_id))
+
+
+async def track_member_panel_activity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Reset the group panel timer for member messages and button interactions."""
+    user = update.effective_user
+    if user is None or user.is_bot or user.id in ADMIN_IDS or not PROMO_GROUP_ID:
+        return
+    chat = update.effective_chat
+    # Member activity in the group or in the bot's private ordering/panel flow
+    # refreshes the single official panel in the configured group.
+    if chat is None or chat.type in ("group", "supergroup", "private"):
+        reset_group_panel_idle_timer(context, int(PROMO_GROUP_ID))
 
 
 async def restore_group_panel_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3269,6 +3281,9 @@ def main() -> None:
     init_db()
     restore_pending_workflows()
     app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
+    # Run first for every update so member messages and all inline-button
+    # callbacks refresh the two-minute inactivity timer without blocking handlers.
+    app.add_handler(TypeHandler(Update, track_member_panel_activity), group=-1)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("keuangan", finance_command))
