@@ -285,7 +285,7 @@ async def show_admin_orders_panel(q) -> None:
         for ref in rec.get("admin_message_ids", []):
             try:
                 if int(ref.get("chat_id", 0)) == admin_chat_id:
-                    await q.get_bot().delete_message(
+                    await q.message.get_bot().delete_message(
                         chat_id=admin_chat_id, message_id=int(ref.get("message_id", 0))
                     )
                 else:
