@@ -24,7 +24,7 @@ try:
 except ImportError:
     pytesseract = None
 
-from telegram import (InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup, Update)
+from telegram import (InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup, ReplyKeyboardRemove, Update)
 from telegram.constants import ChatAction, ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, TypeHandler, filters
 
@@ -2055,10 +2055,16 @@ async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if message is None or user is None:
         return
     if user.id in ADMIN_IDS:
+        # Admin memakai satu pusat kendali melalui /start; hilangkan keyboard lama
+        # agar menu admin tidak tampil ganda di bagian bawah chat.
         await message.reply_text(
-            "⚙️ <b>BIOMETRIK DSE — PANEL ADMIN</b>\n\n"
-            "Pilih fungsi pengelolaan pada tombol di bawah pesan ini.\n"
-            "Akses admin dipisahkan dari menu member.",
+            "⚙️ MENU UTAMA ADMIN BIOMETRIK DSE",
+            reply_markup=ReplyKeyboardRemove(),
+        )
+        await message.reply_text(
+            "⚙️ <b>MENU UTAMA ADMIN — BIOMETRIK DSE</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "Seluruh pengelolaan bot tersedia di menu ini. Pilih panel yang ingin dibuka:",
             parse_mode=ParseMode.HTML,
             reply_markup=admin_main_keyboard(),
         )
