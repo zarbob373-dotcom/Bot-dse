@@ -130,6 +130,19 @@ def init_db() -> None:
         conn.execute("""CREATE TABLE IF NOT EXISTS provider_prices (
             provider_key TEXT NOT NULL, mode TEXT NOT NULL, price INTEGER NOT NULL CHECK(price > 0),
             PRIMARY KEY(provider_key, mode))""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS provider_promos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            provider_key TEXT NOT NULL,
+            price INTEGER NOT NULL CHECK(price > 0),
+            min_qty INTEGER NOT NULL CHECK(min_qty > 0),
+            starts_at TEXT NOT NULL,
+            ends_at TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 0,
+            created_by INTEGER NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_provider_promos_active ON provider_promos(provider_key,is_active,starts_at,ends_at)")
         defaults = {'emergency_mode':'0'}
         for key, value in defaults.items():
             conn.execute('INSERT OR IGNORE INTO dse_settings(key,value) VALUES(?,?)', (key, value))
@@ -476,6 +489,208 @@ def set_price(key: str, mode: str, price: int) -> None:
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute("INSERT INTO provider_prices(provider_key,mode,price) VALUES(?,?,?) ON CONFLICT(provider_key,mode) DO UPDATE SET price=excluded.price", (key,mode,int(price)))
+
+def get_provider_promo(promo_id: int) -> dict | None:
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute(
+            "SELECT id,provider_key,price,min_qty,starts_at,ends_at,is_active,created_by "
+            "FROM provider_promos WHERE id=?",
+            (int(promo_id),),
+        ).fetchone()
+    if not row:
+        return None
+    keys = ("id","provider_key","price","min_qty","starts_at","ends_at","is_active","created_by")
+    return dict(zip(keys, row))
+
+
+def list_provider_promos(limit: int = 30) -> list[dict]:
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute(
+            "SELECT id,provider_key,price,min_qty,starts_at,ends_at,is_active,created_by "
+            "FROM provider_promos ORDER BY id DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+    keys = ("id","provider_key","price","min_qty","starts_at","ends_at","is_active","created_by")
+    return [dict(zip(keys, row)) for row in rows]
+
+
+def provider_promo_is_current(promo: dict | None) -> bool:
+    if not promo or not int(promo.get("is_active", 0)):
+        return False
+    starts = parse_jakarta_datetime(promo.get("starts_at"))
+    ends = parse_jakarta_datetime(promo.get("ends_at"))
+    now = dt_datetime.now(JAKARTA_TZ)
+    return bool(starts and ends and starts <= now <= ends)
+
+
+def get_current_provider_promos() -> list[dict]:
+    promos = list_provider_promos(100)
+    current = []
+    seen = set()
+    for promo in promos:
+        key = str(promo.get("provider_key") or "")
+        if key in seen or key not in PROVIDERS or not provider_promo_is_current(promo):
+            continue
+        if emergency_active() or provider_status(key) != "normal":
+            continue
+        seen.add(key)
+        current.append(promo)
+    return current
+
+
+def create_provider_promo(provider_key: str, price: int, min_qty: int,
+                          starts_at: str, ends_at: str, admin_id: int) -> int:
+    if provider_key not in PROVIDERS or not (1 <= int(price) <= 10_000_000) or not (1 <= int(min_qty) <= 1_000_000):
+        raise ValueError("Data promo tidak valid.")
+    start = parse_jakarta_datetime(starts_at)
+    end = parse_jakarta_datetime(ends_at)
+    if not start or not end or start >= end:
+        raise ValueError("Periode promo tidak valid.")
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("UPDATE provider_promos SET is_active=0,updated_at=CURRENT_TIMESTAMP WHERE provider_key=? AND is_active=1", (provider_key,))
+        cur = conn.execute(
+            "INSERT INTO provider_promos(provider_key,price,min_qty,starts_at,ends_at,is_active,created_by) "
+            "VALUES(?,?,?,?,?,1,?)",
+            (provider_key,int(price),int(min_qty),start.isoformat(timespec="minutes"),end.isoformat(timespec="minutes"),int(admin_id)),
+        )
+        return int(cur.lastrowid)
+
+
+def update_provider_promo_field(promo_id: int, field: str, value) -> None:
+    allowed = {"provider_key","price","min_qty","starts_at","ends_at"}
+    if field not in allowed:
+        raise ValueError("Kolom promo tidak diizinkan.")
+    promo = get_provider_promo(promo_id)
+    if not promo:
+        raise ValueError("Promo tidak ditemukan.")
+    if field == "provider_key" and value not in PROVIDERS:
+        raise ValueError("Provider tidak dikenal.")
+    if field == "price" and not (1 <= int(value) <= 10_000_000):
+        raise ValueError("Harga harus antara Rp1 sampai Rp10.000.000.")
+    if field == "min_qty" and not (1 <= int(value) <= 1_000_000):
+        raise ValueError("Minimal PCS harus antara 1 sampai 1.000.000.")
+    if field in {"starts_at","ends_at"}:
+        parsed = parse_jakarta_datetime(str(value))
+        if not parsed:
+            raise ValueError("Format tanggal/jam tidak valid.")
+        value = parsed.isoformat(timespec="minutes")
+    updated = dict(promo)
+    updated[field] = value
+    start = parse_jakarta_datetime(updated.get("starts_at"))
+    end = parse_jakarta_datetime(updated.get("ends_at"))
+    if not start or not end or start >= end:
+        raise ValueError("Waktu mulai harus lebih awal daripada waktu berakhir.")
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        if field == "provider_key" and int(promo.get("is_active", 0)):
+            conn.execute(
+                "UPDATE provider_promos SET is_active=0,updated_at=CURRENT_TIMESTAMP "
+                "WHERE provider_key=? AND id<>? AND is_active=1",
+                (str(value),int(promo_id)),
+            )
+        conn.execute(
+            f"UPDATE provider_promos SET {field}=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (value,int(promo_id)),
+        )
+
+
+def toggle_provider_promo(promo_id: int) -> bool:
+    import sqlite3
+    promo = get_provider_promo(promo_id)
+    if not promo:
+        raise ValueError("Promo tidak ditemukan.")
+    new_state = 0 if int(promo["is_active"]) else 1
+    if new_state and parse_jakarta_datetime(promo["ends_at"]) <= dt_datetime.now(JAKARTA_TZ):
+        raise ValueError("Promo sudah melewati waktu berakhir. Edit periode terlebih dahulu.")
+    with sqlite3.connect(DB_PATH) as conn:
+        if new_state:
+            conn.execute(
+                "UPDATE provider_promos SET is_active=0,updated_at=CURRENT_TIMESTAMP "
+                "WHERE provider_key=? AND id<>? AND is_active=1",
+                (promo["provider_key"],int(promo_id)),
+            )
+        conn.execute(
+            "UPDATE provider_promos SET is_active=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (new_state,int(promo_id)),
+        )
+    return bool(new_state)
+
+
+def parse_provider_promo_datetime(raw: str) -> str | None:
+    try:
+        parsed = dt_datetime.strptime(raw.strip(), "%d-%m-%Y %H:%M").replace(tzinfo=JAKARTA_TZ)
+        return parsed.isoformat(timespec="minutes")
+    except ValueError:
+        return None
+
+
+def provider_promo_time_label(value: str) -> str:
+    parsed = parse_jakarta_datetime(value)
+    return parsed.strftime("%d-%m-%Y %H:%M WIB") if parsed else "Tidak valid"
+
+
+def provider_promo_state_label(promo: dict) -> str:
+    if not int(promo.get("is_active", 0)):
+        return "NONAKTIF"
+    now = dt_datetime.now(JAKARTA_TZ)
+    start = parse_jakarta_datetime(promo.get("starts_at"))
+    end = parse_jakarta_datetime(promo.get("ends_at"))
+    if start and now < start:
+        return "TERJADWAL"
+    if end and now > end:
+        return "BERAKHIR"
+    if start and end and start <= now <= end:
+        return "AKTIF"
+    return "PERIKSA PERIODE"
+
+
+def provider_promo_detail_text(promo: dict) -> str:
+    label = PROVIDERS.get(str(promo.get("provider_key")), (str(promo.get("provider_key")),))[0]
+    return (
+        f"🎁 <b>PROMO PROVIDER #{int(promo['id'])}</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"Provider: <b>{html.escape(label)}</b>\n"
+        f"Harga promo: <b>Rp{int(promo['price']):,}/PCS</b>\n".replace(",", ".") +
+        f"Minimal: <b>{int(promo['min_qty'])} PCS</b>\n"
+        f"Mulai: {provider_promo_time_label(promo['starts_at'])}\n"
+        f"Berakhir: {provider_promo_time_label(promo['ends_at'])}\n"
+        f"Status: <b>{provider_promo_state_label(promo)}</b>"
+    )
+
+
+def provider_promo_detail_keyboard(promo: dict) -> InlineKeyboardMarkup:
+    pid = int(promo["id"])
+    state_label = "⏸ NONAKTIFKAN" if int(promo["is_active"]) else "▶️ AKTIFKAN"
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✏️ EDIT PROVIDER", callback_data=f"adminpromo:edit:{pid}:provider"),
+         InlineKeyboardButton("💰 EDIT HARGA", callback_data=f"adminpromo:edit:{pid}:price")],
+        [InlineKeyboardButton("📦 EDIT MINIMAL PCS", callback_data=f"adminpromo:edit:{pid}:min_qty")],
+        [InlineKeyboardButton("🕒 EDIT WAKTU MULAI", callback_data=f"adminpromo:edit:{pid}:starts_at")],
+        [InlineKeyboardButton("⏰ EDIT WAKTU BERAKHIR", callback_data=f"adminpromo:edit:{pid}:ends_at")],
+        [InlineKeyboardButton(state_label, callback_data=f"adminpromo:toggle:{pid}"),
+         InlineKeyboardButton("🗑 HAPUS", callback_data=f"adminpromo:delete:{pid}")],
+        [InlineKeyboardButton("⬅️ DAFTAR PROMO", callback_data="adminpromo:list")],
+    ])
+
+
+def provider_promo_admin_list_text(promos: list[dict]) -> str:
+    if not promos:
+        return "Belum ada promo provider yang dibuat."
+    lines = []
+    for promo in promos:
+        label = PROVIDERS.get(str(promo["provider_key"]), (str(promo["provider_key"]),))[0]
+        lines.append(
+            f"• <b>#{int(promo['id'])} {html.escape(label)}</b> — "
+            f"Rp{int(promo['price']):,}/PCS · min. {int(promo['min_qty'])} PCS\n"
+            f"  {provider_promo_state_label(promo)} · "
+            f"{provider_promo_time_label(promo['starts_at'])} s.d. {provider_promo_time_label(promo['ends_at'])}"
+            .replace(",", ".")
+        )
+    return "\n".join(lines)
+
 
 
 def get_balance(user_id: int) -> int:
@@ -881,7 +1096,39 @@ async def group_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     action = query.data.split(":", 1)[1]
     def private_url(name: str) -> str:
         return f"https://t.me/{BOT_USERNAME}?start=panel_{name}"
-    if action == "menu":
+    if action == "promo":
+        promos = get_current_provider_promos()
+        rows = []
+        for promo in promos:
+            key = promo["provider_key"]
+            provider_label = PROVIDERS[key][0]
+            price_label = f"Rp{int(promo['price']):,}".replace(",", ".")
+            rows.append([InlineKeyboardButton(
+                f"{provider_label} · {price_label}/PCS · min {int(promo['min_qty'])}",
+                url=f"https://t.me/{BOT_USERNAME}?start=promo_{int(promo['id'])}"
+            )])
+        rows.append([InlineKeyboardButton("⬅️ KEMBALI PANEL ORDER", callback_data="group:order")])
+        promo_text = (
+            "🎁 <b>PANEL PROMO BIOMETRIK DSE</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "Pilih provider yang sedang memiliki promo aktif.\n\n"
+            if promos else
+            "🎁 <b>PANEL PROMO BIOMETRIK DSE</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "Saat ini belum ada provider dengan promo aktif.\n\n"
+        )
+        for promo in promos:
+            label = PROVIDERS[promo["provider_key"]][0]
+            promo_text += (
+                f"• <b>{html.escape(label)}</b> — Rp{int(promo['price']):,}/PCS "
+                f"(minimal {int(promo['min_qty'])} PCS)\n".replace(",", ".") +
+                f"  Berlaku sampai {provider_promo_time_label(promo['ends_at'])}\n"
+            )
+        await safe_reply_text(
+            query.message, promo_text, parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup(rows),
+        )
+    elif action == "menu":
         keyboard = InlineKeyboardMarkup([
             [InlineKeyboardButton("💰 SALDO", url=private_url("balance")),
              InlineKeyboardButton("💳 TOP UP", url=private_url("topup"))],
@@ -911,7 +1158,7 @@ async def group_order_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("⭐ NORMAL", callback_data="gpanel:normal"),
          InlineKeyboardButton("💎 VIP", callback_data="gpanel:vip")],
-        [InlineKeyboardButton("🎁 PROMO", url=f"https://t.me/{BOT_USERNAME}?start=panel_promo")],
+        [InlineKeyboardButton("🎁 PROMO", callback_data="gpanel:promo")],
     ])
     await safe_reply_text(
         query.message,
@@ -1010,7 +1257,6 @@ def member_order_panel_keyboard(user_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("⭐ NORMAL", callback_data="orderpanel:normal"),
          InlineKeyboardButton("💎 VIP", callback_data="orderpanel:vip")],
-        [InlineKeyboardButton("🎁 PROMO", callback_data="orderpanel:promo")],
     ])
 
 
@@ -1574,6 +1820,48 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 await send_main_menu(update, context)
             return
 
+        # Deep-link promo provider dari PANEL PROMO grup: /start promo_<id>.
+        if payload.startswith("promo_"):
+            try:
+                promo_id = int(payload.split("_", 1)[1])
+            except (TypeError, ValueError):
+                promo_id = 0
+            promo = get_provider_promo(promo_id) if promo_id else None
+            if not provider_promo_is_current(promo):
+                await message.reply_text("⚠️ Promo sudah tidak aktif atau periode promonya belum/ sudah berakhir. Silakan buka PANEL PROMO di grup untuk melihat promo terbaru.")
+                return
+            key = str(promo["provider_key"])
+            due = get_member_outstanding_due(update.effective_user.id)
+            if due > 0 or member_has_pending_order(update.effective_user.id):
+                amount_text = f"Tagihan belum lunas: Rp{due:,}.".replace(",", ".") if due > 0 else "Anda masih memiliki order yang belum selesai."
+                await message.reply_text("⚠️ ORDER BARU DIKUNCI\n\n" + amount_text + " Lunasi tagihan atau selesaikan order sebelumnya terlebih dahulu.", reply_markup=cancel_keyboard())
+                return
+            if emergency_active() or provider_status(key) != "normal":
+                await message.reply_text("⚠️ Provider promo sedang tidak menerima order. Silakan pilih promo provider lain dari grup.")
+                return
+            context.user_data["selected_providers"] = [key]
+            context.user_data["vip_requested"] = False
+            context.user_data["active_provider_promo_id"] = promo_id
+            context.user_data["awaiting_number_list"] = True
+            context.user_data["awaiting_list_review"] = False
+            context.user_data["active_provider_promo_price"] = int(promo["price"])
+            context.user_data["active_provider_promo_min_qty"] = int(promo["min_qty"])
+            provider_label = PROVIDERS[key][0]
+            price_label = f"Rp{int(promo['price']):,}".replace(",", ".")
+            await message.reply_text(
+                "✅ <b>PROMO PROVIDER DIPILIH</b>\n"
+                f"Provider: <b>{html.escape(provider_label)}</b>\n"
+                f"Harga promo: <b>{price_label}/PCS</b>\n"
+                f"Minimal: <b>{int(promo['min_qty'])} PCS</b>\n"
+                f"Berlaku sampai: <b>{provider_promo_time_label(promo['ends_at'])}</b>\n\n"
+                "📥 <b>SILAKAN MASUKKAN LIST</b>\n"
+                "Kirim daftar satu nomor per baris dengan format nomor HP dan 4 digit ICCID.\n\n"
+                "<pre>6285712345678 1234\n6285712345678 5678\n6285712345678 9012</pre>"
+                "Promo akan dihitung jika jumlah nomor provider ini memenuhi minimal PCS.",
+                parse_mode=ParseMode.HTML, reply_markup=cancel_keyboard(),
+            )
+            return
+
         # Deep-link provider dari tombol ORDERGRUP: /start normal_im3 atau vip_im3.
         if payload.startswith(("normal_", "vip_")):
             mode, key = payload.split("_", 1)
@@ -1642,7 +1930,7 @@ async def member_reply_keyboard_handler(update: Update, context: ContextTypes.DE
         keyboard = InlineKeyboardMarkup([
             [InlineKeyboardButton("⭐ ORDER NORMAL", callback_data="gpanel:normal")],
             [InlineKeyboardButton("💎 ORDER VIP", callback_data="gpanel:vip")],
-            [InlineKeyboardButton("🎁 LIHAT PROMO", url=f"https://t.me/{BOT_USERNAME}?start=panel_promo")],
+            [InlineKeyboardButton("🎁 LIHAT PROMO", callback_data="gpanel:promo")],
         ])
         await message.reply_text(
             "🛒 <b>PANEL ORDER BIOMETRIK DSE</b>\n"
@@ -1669,20 +1957,9 @@ async def order_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         await q.answer("Pilihan panel tidak dikenal.", show_alert=True)
         return
     if choice == "promo":
-        special_raw = get_setting("special_promo_text", SPECIAL_PROMO_TEXT).strip()
-        special_enabled = get_setting("special_promo_enabled", "1") == "1"
-        special_text = html.escape(special_raw or "Belum ada promo khusus.")
-        vip_info = VIP_TEXT.replace(
-            "Pilih provider untuk memulai order VIP.",
-            "Pilih VIP dari PANEL ORDER untuk menggunakan tarif promo VIP."
-        )
         await q.message.reply_text(
-            "🎁 <b>INFO PROMO BIOMETRIK DSE</b>\n\n"
-            + vip_info + "\n\n"
-            + "⚡ <b>PROMO KHUSUS</b>\n"
-            + (special_text if special_enabled else "Promo khusus sedang nonaktif.")
-            + "\n\n⏰ Promo dasar: 08.00, 10.00, 12.00, 14.00, 16.00, 18.00, 20.00, dan 22.00 WIB. "
-            + "Promo khusus dijadwalkan 20 menit setelah promo dasar.",
+            "🎁 <b>PROMO PROVIDER</b>\n\n"
+            "Daftar provider yang sedang promo hanya ditampilkan melalui tombol <b>PANEL PROMO</b> di grup BIOMETRIK DSE.",
             parse_mode=ParseMode.HTML,
             reply_markup=member_main_keyboard(uid),
         )
@@ -1942,7 +2219,20 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         await q.message.edit_text("🚨 MODE DARURAT " + status_text + "\nOrder yang sudah masuk tetap tersimpan.", reply_markup=admin_main_keyboard())
     elif action == "home":
         await q.message.edit_text("⚙️ PANEL ADMIN", reply_markup=admin_main_keyboard())
-    elif action in ("promos", "promo_toggle", "promo_delete"):
+    elif action == "promos":
+        await q.message.edit_text(
+            "🎁 <b>KELOLA PROMO BIOMETRIK DSE</b>\n\n"
+            "Pilih jenis promo yang ingin dikelola. Semua tombol pengelolaan hanya tersedia di chat pribadi admin.\n\n"
+            "🎯 <b>PROMO PROVIDER</b> — atur provider, harga, minimal PCS, dan periode aktif. Hanya provider yang sedang aktif yang muncul di PANEL PROMO grup.\n\n"
+            "⚡ <b>PROMO KHUSUS TERJADWAL</b> — pengaturan pesan promo khusus yang berjalan 20 menit setelah promo dasar.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🎯 PROMO PROVIDER", callback_data="adminpromo:list")],
+                [InlineKeyboardButton("⚡ PROMO KHUSUS TERJADWAL", callback_data="admin:promo_special")],
+                [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+            ]),
+        )
+    elif action in ("promo_special", "promo_toggle", "promo_delete"):
         if action == "promo_toggle":
             enabled_now = get_setting("special_promo_enabled", "1") == "1"
             set_setting("special_promo_enabled", "0" if enabled_now else "1")
@@ -1954,7 +2244,7 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         toggle_label = "⏸ NONAKTIFKAN PROMO KHUSUS" if special_enabled else "▶️ AKTIFKAN PROMO KHUSUS"
         state_label = "AKTIF" if special_enabled else "NONAKTIF"
         await q.message.edit_text(
-            "🎁 <b>PENGELOLA PROMO BIOMETRIK DSE</b>\n\n"
+            "⚡ <b>PENGELOLA PROMO KHUSUS TERJADWAL</b>\n\n"
             "🟢 <b>PROMO DASAR — PERMANEN</b>\n"
             "Berjalan setiap 2 jam: 08.00, 10.00, 12.00, 14.00, 16.00, 18.00, 20.00, 22.00 WIB.\n"
             "Promo dasar tidak terpengaruh oleh pengaturan promo khusus.\n\n"
@@ -1964,17 +2254,17 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             f"<b>Teks promo khusus:</b>\n{html.escape(current_special)[:1200] if current_special else 'Belum ada teks promo khusus.'}",
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("➕ BUAT PROMO BARU", callback_data="admin:promo_create")],
-                [InlineKeyboardButton("✏️ EDIT PROMO AKTIF", callback_data="admin:promo_edit")],
+                [InlineKeyboardButton("➕ BUAT PROMO KHUSUS", callback_data="admin:special_create")],
+                [InlineKeyboardButton("✏️ EDIT PROMO KHUSUS", callback_data="admin:special_edit")],
                 [InlineKeyboardButton(toggle_label, callback_data="admin:promo_toggle")],
                 [InlineKeyboardButton("🗑 HAPUS PROMO KHUSUS", callback_data="admin:promo_delete")],
-                [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+                [InlineKeyboardButton("⬅️ KELOLA PROMO", callback_data="admin:promos")],
             ]),
         )
-    elif action in ("promo_create", "promo_edit"):
+    elif action in ("special_create", "special_edit"):
         context.user_data["awaiting_special_promo_text"] = True
-        context.user_data["special_promo_input_mode"] = "create" if action == "promo_create" else "edit"
-        title = "BUAT PROMO BARU" if action == "promo_create" else "EDIT PROMO AKTIF"
+        context.user_data["special_promo_input_mode"] = "create" if action == "special_create" else "edit"
+        title = "BUAT PROMO KHUSUS" if action == "special_create" else "EDIT PROMO KHUSUS"
         await q.message.reply_text(
             f"🎁 <b>{title}</b>\n\n"
             "Kirim teks/caption promo yang ingin ditampilkan di grup. Maksimal 900 karakter.\n"
@@ -1984,6 +2274,320 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             parse_mode=ParseMode.HTML,
             reply_markup=cancel_keyboard(),
         )
+
+
+async def admin_provider_promo_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not q or not q.data:
+        return
+    if q.from_user.id not in ADMIN_IDS:
+        await q.answer("Khusus admin.", show_alert=True)
+        return
+    if not q.message or q.message.chat.type != "private":
+        await q.answer("Pengelolaan promo hanya tersedia di chat pribadi admin.", show_alert=True)
+        return
+    await q.answer()
+    parts = q.data.split(":")
+    action = parts[1]
+
+    if action == "list":
+        promos = list_provider_promos()
+        rows = [[InlineKeyboardButton(
+            f"#{p['id']} · {PROVIDERS.get(p['provider_key'], (p['provider_key'],))[0]} · {provider_promo_state_label(p)}",
+            callback_data=f"adminpromo:open:{int(p['id'])}"
+        )] for p in promos]
+        rows.append([InlineKeyboardButton("➕ BUAT PROMO BARU", callback_data="adminpromo:create")])
+        rows.append([InlineKeyboardButton("⬅️ KELOLA PROMO", callback_data="admin:promos")])
+        await q.message.edit_text(
+            "🎁 <b>PROMO PROVIDER — KHUSUS ADMIN</b>\n\n"
+            + provider_promo_admin_list_text(promos)
+            + "\n\nPilih promo untuk mengedit, mengaktifkan, menonaktifkan, atau menghapus.",
+            parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows)
+        )
+        return
+
+    if action == "create":
+        context.user_data["provider_promo_draft"] = {"mode":"create","step":"provider"}
+        rows = [[InlineKeyboardButton(label, callback_data=f"adminpromo:newprovider:{key}")]
+                for key,(label,_price) in PROVIDERS.items()]
+        rows.append([InlineKeyboardButton("❌ BATAL", callback_data="adminpromo:cancel")])
+        await q.message.edit_text(
+            "➕ <b>BUAT PROMO PROVIDER</b>\n\nPilih provider yang akan diberi promo:",
+            parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows)
+        )
+        return
+
+    if action == "newprovider":
+        key = parts[2] if len(parts) > 2 else ""
+        draft = context.user_data.get("provider_promo_draft")
+        if not draft or draft.get("mode") != "create" or key not in PROVIDERS:
+            await q.answer("Sesi pembuatan promo tidak ditemukan.", show_alert=True)
+            return
+        draft.update({"provider_key":key,"step":"price"})
+        await q.message.reply_text(
+            f"Provider: <b>{html.escape(PROVIDERS[key][0])}</b>\n\n"
+            "Kirim harga promo per PCS dalam angka rupiah.\nContoh: <code>3500</code>",
+            parse_mode=ParseMode.HTML, reply_markup=cancel_keyboard()
+        )
+        return
+
+    if action == "open":
+        promo = get_provider_promo(int(parts[2]))
+        if not promo:
+            await q.message.edit_text("Promo tidak ditemukan.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ DAFTAR PROMO", callback_data="adminpromo:list")]]))
+            return
+        await q.message.edit_text(
+            provider_promo_detail_text(promo), parse_mode=ParseMode.HTML,
+            reply_markup=provider_promo_detail_keyboard(promo)
+        )
+        return
+
+    if action == "edit":
+        promo_id = int(parts[2])
+        field = parts[3]
+        promo = get_provider_promo(promo_id)
+        if not promo:
+            await q.answer("Promo tidak ditemukan.", show_alert=True)
+            return
+        if field == "provider":
+            rows = [[InlineKeyboardButton(label, callback_data=f"adminpromo:setprovider:{promo_id}:{key}")]
+                    for key,(label,_price) in PROVIDERS.items()]
+            rows.append([InlineKeyboardButton("⬅️ KEMBALI", callback_data=f"adminpromo:open:{promo_id}")])
+            await q.message.edit_text("Pilih provider baru untuk promo ini:", reply_markup=InlineKeyboardMarkup(rows))
+            return
+        prompts = {
+            "price":("harga promo", "angka rupiah, contoh 3500"),
+            "min_qty":("minimal PCS", "jumlah PCS, contoh 50"),
+            "starts_at":("waktu mulai", "DD-MM-YYYY HH:MM, contoh 21-12-2026 08:00 WIB"),
+            "ends_at":("waktu berakhir", "DD-MM-YYYY HH:MM, contoh 25-12-2026 23:00 WIB"),
+        }
+        if field not in prompts:
+            await q.answer("Kolom tidak dikenal.", show_alert=True)
+            return
+        context.user_data["provider_promo_draft"] = {"mode":"edit","promo_id":promo_id,"field":field,"step":"value"}
+        title, fmt = prompts[field]
+        await q.message.reply_text(
+            f"Kirim {title} yang baru ({fmt}).\nKetik /batal untuk membatalkan.",
+            reply_markup=cancel_keyboard()
+        )
+        return
+
+    if action == "setprovider":
+        promo_id, key = int(parts[2]), parts[3]
+        if key not in PROVIDERS:
+            await q.answer("Provider tidak dikenal.", show_alert=True)
+            return
+        try:
+            update_provider_promo_field(promo_id, "provider_key", key)
+        except ValueError as exc:
+            await q.answer(str(exc), show_alert=True)
+            return
+        promo = get_provider_promo(promo_id)
+        await q.message.edit_text(
+            "✅ Provider promo berhasil diperbarui.\n\n" + provider_promo_detail_text(promo),
+            parse_mode=ParseMode.HTML, reply_markup=provider_promo_detail_keyboard(promo)
+        )
+        return
+
+    if action == "toggle":
+        promo_id = int(parts[2])
+        try:
+            enabled = toggle_provider_promo(promo_id)
+        except ValueError as exc:
+            await q.answer(str(exc), show_alert=True)
+            return
+        promo = get_provider_promo(promo_id)
+        await q.message.edit_text(
+            ("✅ Promo diaktifkan." if enabled else "⏸ Promo dinonaktifkan.")
+            + "\n\n" + provider_promo_detail_text(promo),
+            parse_mode=ParseMode.HTML, reply_markup=provider_promo_detail_keyboard(promo)
+        )
+        return
+
+    if action == "delete":
+        promo_id = int(parts[2])
+        promo = get_provider_promo(promo_id)
+        if not promo:
+            await q.answer("Promo tidak ditemukan.", show_alert=True)
+            return
+        await q.message.edit_text(
+            "🗑 <b>HAPUS PROMO?</b>\n\n" + provider_promo_detail_text(promo)
+            + "\n\nPromo yang dihapus tidak dapat dipulihkan.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ YA, HAPUS", callback_data=f"adminpromo:deleteyes:{promo_id}")],
+                [InlineKeyboardButton("❌ JANGAN HAPUS", callback_data=f"adminpromo:open:{promo_id}")],
+            ])
+        )
+        return
+
+    if action == "deleteyes":
+        promo_id = int(parts[2])
+        import sqlite3
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute("DELETE FROM provider_promos WHERE id=?", (promo_id,))
+        await q.message.edit_text(
+            "✅ Promo berhasil dihapus. Provider akan hilang dari PANEL PROMO grup jika tidak memiliki promo aktif lain.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📋 DAFTAR PROMO", callback_data="adminpromo:list")],
+                [InlineKeyboardButton("⬅️ KELOLA PROMO", callback_data="admin:promos")],
+            ])
+        )
+        return
+
+    if action == "save":
+        draft = context.user_data.get("provider_promo_draft")
+        if not draft or draft.get("mode") != "create" or draft.get("step") != "confirm":
+            await q.answer("Data promo belum lengkap.", show_alert=True)
+            return
+        try:
+            promo_id = create_provider_promo(
+                draft["provider_key"], int(draft["price"]), int(draft["min_qty"]),
+                draft["starts_at"], draft["ends_at"], q.from_user.id
+            )
+        except (ValueError, KeyError) as exc:
+            await q.answer(str(exc), show_alert=True)
+            return
+        context.user_data.pop("provider_promo_draft", None)
+        promo = get_provider_promo(promo_id)
+        await q.message.edit_text(
+            "✅ <b>PROMO BERHASIL DISIMPAN DAN DIAKTIFKAN</b>\n\n"
+            + provider_promo_detail_text(promo)
+            + "\n\nProvider akan muncul di PANEL PROMO grup hanya selama periode aktifnya.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📋 DAFTAR PROMO", callback_data="adminpromo:list")],
+                [InlineKeyboardButton("⬅️ KELOLA PROMO", callback_data="admin:promos")],
+            ])
+        )
+        return
+
+    if action == "cancel":
+        context.user_data.pop("provider_promo_draft", None)
+        await q.message.edit_text(
+            "Pembuatan/perubahan promo dibatalkan.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📋 DAFTAR PROMO", callback_data="adminpromo:list")],
+                [InlineKeyboardButton("⬅️ KELOLA PROMO", callback_data="admin:promos")],
+            ])
+        )
+        return
+
+
+async def receive_provider_promo_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    message = update.effective_message
+    user = update.effective_user
+    draft = context.user_data.get("provider_promo_draft")
+    if not message or not user or not draft:
+        return False
+    if user.id not in ADMIN_IDS or not message.chat or message.chat.type != "private":
+        context.user_data.pop("provider_promo_draft", None)
+        return False
+
+    raw = (message.text or "").strip()
+    mode = draft.get("mode")
+    step = draft.get("step")
+
+    if mode == "create":
+        if step == "price":
+            normalized = raw.replace(".","").replace(",","")
+            if not normalized.isdigit() or not (1 <= int(normalized) <= 10_000_000):
+                await message.reply_text("Harga tidak valid. Kirim angka Rp1 sampai Rp10.000.000, contoh 3500.")
+                return True
+            draft["price"] = int(normalized)
+            draft["step"] = "min_qty"
+            await message.reply_text("Kirim minimal jumlah PCS untuk promo ini. Contoh: 50.")
+            return True
+        if step == "min_qty":
+            if not raw.isdigit() or not (1 <= int(raw) <= 1_000_000):
+                await message.reply_text("Minimal PCS tidak valid. Kirim bilangan bulat 1 sampai 1.000.000.")
+                return True
+            draft["min_qty"] = int(raw)
+            draft["step"] = "starts_at"
+            await message.reply_text(
+                "Kirim waktu MULAI promo dengan format <code>DD-MM-YYYY HH:MM</code> WIB.\n"
+                "Contoh: <code>21-12-2026 08:00</code>",
+                parse_mode=ParseMode.HTML
+            )
+            return True
+        if step == "starts_at":
+            parsed = parse_provider_promo_datetime(raw)
+            if not parsed:
+                await message.reply_text("Format tanggal/jam salah. Gunakan DD-MM-YYYY HH:MM, contoh 21-12-2026 08:00.")
+                return True
+            draft["starts_at"] = parsed
+            draft["step"] = "ends_at"
+            await message.reply_text(
+                "Kirim waktu BERAKHIR promo dengan format <code>DD-MM-YYYY HH:MM</code> WIB.\n"
+                "Contoh: <code>25-12-2026 23:00</code>",
+                parse_mode=ParseMode.HTML
+            )
+            return True
+        if step == "ends_at":
+            parsed = parse_provider_promo_datetime(raw)
+            start = parse_jakarta_datetime(draft.get("starts_at"))
+            end = parse_jakarta_datetime(parsed) if parsed else None
+            if not end or not start or end <= start:
+                await message.reply_text("Waktu berakhir harus valid dan lebih lambat daripada waktu mulai. Kirim ulang DD-MM-YYYY HH:MM.")
+                return True
+            draft["ends_at"] = parsed
+            draft["step"] = "confirm"
+            provider_label = PROVIDERS[draft["provider_key"]][0]
+            preview = (
+                "🧾 <b>KONFIRMASI PROMO BARU</b>\n\n"
+                f"Provider: <b>{html.escape(provider_label)}</b>\n"
+                f"Harga: <b>Rp{int(draft['price']):,}/PCS</b>\n".replace(",", ".") +
+                f"Minimal: <b>{int(draft['min_qty'])} PCS</b>\n"
+                f"Mulai: {provider_promo_time_label(draft['starts_at'])}\n"
+                f"Berakhir: {provider_promo_time_label(draft['ends_at'])}\n\n"
+                "Tekan SIMPAN & AKTIFKAN untuk menerbitkan promo."
+            )
+            await message.reply_text(
+                preview, parse_mode=ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("✅ SIMPAN & AKTIFKAN", callback_data="adminpromo:save")],
+                    [InlineKeyboardButton("❌ BATAL", callback_data="adminpromo:cancel")],
+                ])
+            )
+            return True
+
+    if mode == "edit" and step == "value":
+        promo_id = int(draft.get("promo_id", 0))
+        field = str(draft.get("field", ""))
+        promo = get_provider_promo(promo_id)
+        if not promo:
+            context.user_data.pop("provider_promo_draft", None)
+            await message.reply_text("Promo tidak ditemukan. Silakan buka daftar promo kembali.")
+            return True
+        try:
+            if field == "price":
+                normalized = raw.replace(".","").replace(",","")
+                if not normalized.isdigit():
+                    raise ValueError("Harga harus berupa angka rupiah.")
+                value = int(normalized)
+            elif field == "min_qty":
+                if not raw.isdigit():
+                    raise ValueError("Minimal PCS harus berupa bilangan bulat.")
+                value = int(raw)
+            elif field in {"starts_at","ends_at"}:
+                value = parse_provider_promo_datetime(raw)
+                if not value:
+                    raise ValueError("Format tanggal/jam harus DD-MM-YYYY HH:MM.")
+            else:
+                raise ValueError("Kolom edit tidak dikenali.")
+            update_provider_promo_field(promo_id, field, value)
+        except ValueError as exc:
+            await message.reply_text(str(exc) + " Kirim ulang atau gunakan /batal.")
+            return True
+        context.user_data.pop("provider_promo_draft", None)
+        promo = get_provider_promo(promo_id)
+        await message.reply_text(
+            "✅ Promo berhasil diperbarui.\n\n" + provider_promo_detail_text(promo),
+            parse_mode=ParseMode.HTML,
+            reply_markup=provider_promo_detail_keyboard(promo)
+        )
+        return True
+    return False
 
 
 async def admin_price_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2379,6 +2983,8 @@ async def receive_special_promo_text(update: Update, context: ContextTypes.DEFAU
 
 
 async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if await receive_provider_promo_input(update, context):
+        return
     if await receive_special_promo_text(update, context):
         return
     if await receive_admin_rejection_text(update, context):
@@ -2535,14 +3141,51 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
             except Exception:
                 logger.info("Tidak dapat menghapus pesan penolakan/list; periksa izin Telegram.")
         return
+    promo_id = context.user_data.get("active_provider_promo_id")
+    promo_record = get_provider_promo(int(promo_id)) if promo_id else None
+    if promo_id and not provider_promo_is_current(promo_record):
+        context.user_data.pop("active_provider_promo_id", None)
+        context.user_data.pop("active_provider_promo_price", None)
+        context.user_data.pop("active_provider_promo_min_qty", None)
+        expired_text = "⚠️ <b>PROMO SUDAH TIDAK AKTIF</b>\n\nPromo berakhir atau dinonaktifkan sebelum LIST dikirim. Silakan pilih promo yang masih aktif dari PANEL PROMO grup."
+        if progress:
+            await progress.edit_text(expired_text, parse_mode=ParseMode.HTML)
+        else:
+            await message.reply_text(expired_text, parse_mode=ParseMode.HTML)
+        context.user_data["awaiting_number_list"] = False
+        return
+
     vip_applied = bool(context.user_data.get("vip_requested")) and qty_total >= 50
-    active_prices = {key: get_price(key, vip_applied) for key in selected}
+    if promo_record:
+        promo_provider = str(promo_record["provider_key"])
+        promo_min_qty = int(promo_record["min_qty"])
+        promo_qty = int(counts.get(promo_provider, 0))
+        if promo_qty < promo_min_qty:
+            rejection = await message.reply_text(
+                "🚫 <b>MINIMAL PROMO BELUM TERCAPAI</b>\n\n"
+                f"Jumlah {html.escape(PROVIDERS[promo_provider][0])}: <b>{promo_qty} PCS</b>\n"
+                f"Minimal promo: <b>{promo_min_qty} PCS</b>\n"
+                "Silakan kirim ulang LIST dengan jumlah yang memenuhi minimal promo.",
+                parse_mode=ParseMode.HTML, reply_markup=cancel_keyboard()
+            )
+            await asyncio.sleep(8)
+            try:
+                await rejection.delete()
+            except Exception:
+                pass
+            return
+        vip_applied = False
+        active_prices = {key: (int(promo_record["price"]) if key == promo_provider else get_price(key, False)) for key in selected}
+    else:
+        active_prices = {key: get_price(key, vip_applied) for key in selected}
     total = sum(counts[key] * active_prices[key] for key in counts)
     summary = "\n".join(
         f"• {PROVIDERS[key][0]}: <b>{counts[key]} nomor × Rp{active_prices[key]:,}/PCS</b>".replace(",", ".")
         for key in selected if counts[key]
     )
-    if context.user_data.get("vip_requested") and not vip_applied:
+    if promo_record:
+        summary += f"\n🎁 <b>HARGA PROMO AKTIF</b> — minimal {int(promo_record['min_qty'])} PCS"
+    elif context.user_data.get("vip_requested") and not vip_applied:
         summary += f"\n\n<i>Order baru {qty_total} PCS; minimal 50 PCS untuk harga VIP. Tarif normal digunakan.</i>"
 
     context.user_data["submitted_number_list"] = parsed
@@ -2566,10 +3209,16 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
         "vip": vip_applied,
         "prices": dict(active_prices),
         "quantity": qty_total,
+        "promo_id": int(promo_record["id"]) if promo_record else None,
+        "promo_provider": str(promo_record["provider_key"]) if promo_record else None,
+        "promo_min_qty": int(promo_record["min_qty"]) if promo_record else None,
         "order_ref": uuid.uuid4().hex,
         "source_message_id": int(message.message_id),
     }
     context.user_data["vip_requested"] = False
+    context.user_data.pop("active_provider_promo_id", None)
+    context.user_data.pop("active_provider_promo_price", None)
+    context.user_data.pop("active_provider_promo_min_qty", None)
     context.user_data["stage5_order"] = order_record
 
     review_text = (
@@ -2697,6 +3346,9 @@ async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: in
         "vip": bool(record.get("vip", False)),
         "prices": dict(record.get("prices", {})),
         "quantity": int(record.get("quantity", len(rows))),
+        "promo_id": record.get("promo_id"),
+        "promo_provider": record.get("promo_provider"),
+        "promo_min_qty": record.get("promo_min_qty"),
         "order_ref": str(record.get("order_ref") or uuid.uuid4().hex),
         "processing_notified": False,
         "status": "WAITING_ADMIN",
@@ -2720,6 +3372,7 @@ async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: in
         f"Provider: {provider_text}\n"
         f"Jumlah nomor: <b>{len(rows)}</b>\n" +
         ("👑 <b>HARGA VIP AKTIF</b>\n" if record.get("vip") else "") +
+        (f"🎁 <b>PROMO PROVIDER AKTIF</b> — {html.escape(PROVIDERS.get(record.get('promo_provider'), ('-',))[0])}\n" if record.get("promo_id") else "") +
         f"Total order: <b>Rp{total:,}</b>\n".replace(",", ".") +
         f"Saldo member saat pengajuan: <b>Rp{balance:,}</b>\n".replace(",", ".") +
         f"Sisa pembayaran: <b>Rp{remaining:,}</b>\n\n".replace(",", ".") +
@@ -3278,6 +3931,9 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
         "providers": context.user_data.get("selected_providers", []),
         "vip": bool(context.user_data.get("stage5_order", {}).get("vip", False)),
         "prices": dict(context.user_data.get("stage5_order", {}).get("prices", {})),
+        "promo_id": context.user_data.get("stage5_order", {}).get("promo_id"),
+        "promo_provider": context.user_data.get("stage5_order", {}).get("promo_provider"),
+        "promo_min_qty": context.user_data.get("stage5_order", {}).get("promo_min_qty"),
         "minimum_due": int(context.user_data.get("minimum_topup_required", 0) or 0),
         "quantity": len(context.user_data.get("submitted_number_list", [])),
         "kind": payment_kind,
@@ -3388,6 +4044,9 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             "vip": bool(record.get("vip", False)),
             "prices": dict(record.get("prices", {})),
             "quantity": int(record.get("quantity", len(record.get("number_list", [])))),
+            "promo_id": record.get("promo_id"),
+            "promo_provider": record.get("promo_provider"),
+            "promo_min_qty": record.get("promo_min_qty"),
             "order_ref": str(record.get("order_ref") or uuid.uuid4().hex),
         }
         remaining = max(0, int(record.get("total", 0)) - balance)
@@ -3443,7 +4102,7 @@ async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if update.effective_user.id not in ADMIN_IDS:
             await clear_member_notification(context, update.effective_user.id)
     collecting_mid = context.user_data.get("stage8_collect_member")
-    for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "awaiting_special_promo_text", "special_promo_input_mode", "reject_order_member", "reject_prompt_message_id"):
+    for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "awaiting_special_promo_text", "special_promo_input_mode", "provider_promo_draft", "active_provider_promo_id", "active_provider_promo_price", "active_provider_promo_min_qty", "reject_order_member", "reject_prompt_message_id"):
         context.user_data.pop(key, None)
     if collecting_mid is not None:
         PENDING_STAGE8_COLLECTING.discard(int(collecting_mid))
@@ -3621,13 +4280,14 @@ def main() -> None:
     app.add_handler(CommandHandler("catatmasuk", manual_income_command))
     app.add_handler(CommandHandler("menu", group_menu))
     app.add_handler(CommandHandler("ordergrup", group_order_command))
-    app.add_handler(CallbackQueryHandler(group_panel_callback, pattern=r"^gpanel:menu$"))
+    app.add_handler(CallbackQueryHandler(group_panel_callback, pattern=r"^gpanel:(menu|promo)$"))
     app.add_handler(CallbackQueryHandler(group_order_callback, pattern=r"^group:order$"))
     app.add_handler(CallbackQueryHandler(group_order_mode_callback, pattern=r"^gpanel:(normal|vip)$"))
     app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:"))
     app.add_handler(CallbackQueryHandler(order_panel_callback, pattern=r"^orderpanel:"))
     app.add_handler(CallbackQueryHandler(tutorial_done_callback, pattern=r"^tutorial:start$"))
     app.add_handler(CallbackQueryHandler(list_review_callback, pattern=r"^list:(edit|send|cancel)$"))
+    app.add_handler(CallbackQueryHandler(admin_provider_promo_callback, pattern=r"^adminpromo:"))
     app.add_handler(CallbackQueryHandler(admin_menu_callback, pattern=r"^admin:"))
     app.add_handler(CallbackQueryHandler(admin_provider_callback, pattern=r"^adminprov:toggle:(im3|3id|smartfren|xl_axis)$"))
     app.add_handler(CallbackQueryHandler(admin_price_callback, pattern=r"^adminprice:set:(im3|3id|smartfren|xl_axis):(normal|vip)$"))
