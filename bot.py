@@ -1783,7 +1783,36 @@ async def group_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     action = query.data.split(":", 1)[1]
     def private_url(name: str) -> str:
         return f"https://t.me/{BOT_USERNAME}?start=panel_{name}"
-    if action == "promo":
+    if action == "dpinfo":
+        await send_member_activity_reply(
+            query.message, query.from_user.id,
+            "💳 <b>KETENTUAN DP ORDER</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "• Member wajib memiliki saldo minimal <b>50% dari total biaya order</b>.\n"
+            "• Jika saldo belum cukup, bot akan menampilkan kekurangan top up.\n"
+            "• Order baru masuk antrean admin setelah syarat DP terpenuhi.\n"
+            "• Bukti pembayaran DP dikirim melalui chat pribadi bot dan diverifikasi admin.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("💰 CEK SALDO", url=f"https://t.me/{BOT_USERNAME}?start=panel_balance")],
+                [InlineKeyboardButton("⬅️ KEMBALI PANEL ORDER", callback_data="group:order")],
+            ]),
+        )
+    elif action == "listformat":
+        await send_member_activity_reply(
+            query.message, query.from_user.id,
+            "📋 <b>PANDUAN FORMAT LIST</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "Kirim satu nomor per baris dengan format: <b>nomor HP + spasi + 4 digit ICCID</b>.\n\n"
+            "<pre>6285712345678 1234\n6285712345679 5678\n6285712345680 9012</pre>"
+            "Kirim LIST hanya di chat pribadi bot, jangan di grup. Bot akan memeriksa format, nomor duplikat, jumlah PCS, dan biaya sebelum konfirmasi.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔐 BUKA CHAT PRIBADI BOT", url=f"https://t.me/{BOT_USERNAME}")],
+                [InlineKeyboardButton("⬅️ KEMBALI PANEL ORDER", callback_data="group:order")],
+            ]),
+        )
+    elif action == "promo":
         promos = get_current_provider_promos()
         rows = []
         for promo in promos:
@@ -1850,10 +1879,18 @@ async def group_order_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         [InlineKeyboardButton("⭐ NORMAL", callback_data="gpanel:normal"),
          InlineKeyboardButton("💎 VIP", callback_data="gpanel:vip")],
         [InlineKeyboardButton("🎁 PROMO", callback_data="gpanel:promo")],
+        [InlineKeyboardButton("💰 CEK SALDO", url=f"https://t.me/{BOT_USERNAME}?start=panel_balance"),
+         InlineKeyboardButton("🎫 CEK ANTRIAN", callback_data="gmenu:queue")],
+        [InlineKeyboardButton("📋 FORMAT LIST", callback_data="gpanel:listformat"),
+         InlineKeyboardButton("💳 INFO DP 50%", callback_data="gpanel:dpinfo")],
+        [InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")],
     ])
     await send_member_activity_reply(
         query.message, query.from_user.id,
-        "🟨 <b>PANEL ORDER BIOMETRIK DSE</b>\nPilih jenis pesanan:",
+        "🟨 <b>PANEL ORDER BIOMETRIK DSE</b>\n"
+        "Pilih NORMAL, VIP, atau PROMO. Harga provider ditampilkan pada pilihan berikutnya.\n\n"
+        "💳 Minimal saldo order: <b>50% dari total biaya</b>.\n"
+        "📋 Format LIST: nomor HP + spasi + 4 digit ICCID. Kirim data hanya di chat pribadi bot.",
         parse_mode=ParseMode.HTML, reply_markup=keyboard,
     )
 
@@ -6335,7 +6372,7 @@ def main() -> None:
     app.add_handler(CommandHandler("catatmasuk", manual_income_command))
     app.add_handler(CommandHandler("menu", group_menu))
     app.add_handler(CommandHandler("ordergrup", group_order_command))
-    app.add_handler(CallbackQueryHandler(group_panel_callback, pattern=r"^gpanel:(menu|promo)$"))
+    app.add_handler(CallbackQueryHandler(group_panel_callback, pattern=r"^gpanel:(menu|promo|dpinfo|listformat)$"))
     app.add_handler(CallbackQueryHandler(group_order_callback, pattern=r"^group:order$"))
     app.add_handler(CallbackQueryHandler(group_order_mode_callback, pattern=r"^gpanel:(normal|vip)$"))
     app.add_handler(CallbackQueryHandler(group_member_menu_callback, pattern=r"^gmenu:(topup|history|topup_history|queue|vip|stats|rewards|ranking|contact|service|notifications)$"))
