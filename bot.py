@@ -5873,7 +5873,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(group_panel_callback, pattern=r"^gpanel:(menu|promo)$"))
     app.add_handler(CallbackQueryHandler(group_order_callback, pattern=r"^group:order$"))
     app.add_handler(CallbackQueryHandler(group_order_mode_callback, pattern=r"^gpanel:(normal|vip)$"))
-    app.add_handler(CallbackQueryHandler(group_member_menu_callback, pattern=r"^gmenu:(topup|history|topup_history|queue|contact|service|notifications)$"))
+    app.add_handler(CallbackQueryHandler(group_member_menu_callback, pattern=r"^gmenu:(topup|history|topup_history|queue|vip|stats|rewards|ranking|contact|service|notifications)$"))
     app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:"))
     app.add_handler(CallbackQueryHandler(order_panel_callback, pattern=r"^orderpanel:"))
     app.add_handler(CallbackQueryHandler(tutorial_done_callback, pattern=r"^tutorial:start$"))
