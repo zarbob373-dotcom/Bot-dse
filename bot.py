@@ -177,6 +177,26 @@ def init_db() -> None:
             conn.execute('INSERT OR IGNORE INTO provider_prices(provider_key,mode,price) VALUES(?,?,?)',(key,'vip',price))
         for key in normal:
             conn.execute("INSERT OR IGNORE INTO provider_status(provider_key,status) VALUES(?,'normal')",(key,))
+        conn.execute("""CREATE TABLE IF NOT EXISTS member_reward_tiers (
+            tier_key TEXT PRIMARY KEY,
+            label TEXT NOT NULL,
+            target_success INTEGER NOT NULL CHECK(target_success > 0),
+            free_pcs INTEGER NOT NULL CHECK(free_pcs > 0),
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""")
+        default_reward_tiers = [
+            ("free_bronze", "🥉 BONUS 1 PCS", 10, 1),
+            ("free_silver", "🥈 BONUS 3 PCS", 25, 3),
+            ("free_gold", "🥇 BONUS 5 PCS", 50, 5),
+            ("free_platinum", "💎 BONUS 10 PCS", 100, 10),
+        ]
+        for tier in default_reward_tiers:
+            conn.execute(
+                "INSERT OR IGNORE INTO member_reward_tiers(tier_key,label,target_success,free_pcs,is_active) VALUES(?,?,?,?,1)",
+                tier,
+            )
 
 
 
@@ -551,6 +571,70 @@ MEMBER_REWARD_TIERS = [
 ]
 
 
+def get_member_reward_tiers(active_only: bool = True) -> list[tuple[str, str, int, int]]:
+    """Read admin-managed reward tiers from SQLite, ordered by success threshold."""
+    import sqlite3
+    where = "WHERE is_active=1" if active_only else ""
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute(
+            f"SELECT tier_key,label,target_success,free_pcs FROM member_reward_tiers {where} ORDER BY target_success ASC, created_at ASC"
+        ).fetchall()
+    return [(str(k), str(label), int(target), int(free_pcs)) for k,label,target,free_pcs in rows]
+
+
+def admin_reward_panel_text() -> str:
+    tiers = get_member_reward_tiers(active_only=False)
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute(
+            "SELECT tier_key,label,target_success,free_pcs,is_active FROM member_reward_tiers ORDER BY target_success ASC,created_at ASC"
+        ).fetchall()
+    lines = [
+        "🎁 <b>PENGELOLA HADIAH MEMBER</b>",
+        "━━━━━━━━━━━━━━━━━━",
+        "Atur target registrasi sukses dan bonus PCS gratis.",
+        "Pengaturan baru tidak menarik kembali bonus yang sudah masuk ke member.",
+        "",
+    ]
+    if not rows:
+        lines.append("Belum ada tingkatan hadiah.")
+    for _key,label,target,free_pcs,is_active in rows:
+        status = "🟢 AKTIF" if int(is_active) else "⏸ NONAKTIF"
+        lines.append(
+            f"{status} · <b>{html.escape(str(label))}</b>\n"
+            f"Target: <b>{int(target)} PCS sukses</b> → Bonus: <b>{int(free_pcs)} PCS gratis</b>"
+        )
+    lines += [
+        "",
+        "📌 Bonus hanya berlaku untuk registrasi sukses dan dipotong otomatis dari tagihan order berikutnya.",
+        "Member yang sudah menerima bonus tetap menyimpan kuota gratisnya.",
+    ]
+    return "\n".join(lines)
+
+
+def admin_reward_panel_keyboard() -> InlineKeyboardMarkup:
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute(
+            "SELECT tier_key,label,is_active FROM member_reward_tiers ORDER BY target_success ASC,created_at ASC"
+        ).fetchall()
+    buttons = []
+    for key,label,is_active in rows:
+        safe_key = str(key)
+        state = "⏸ NONAKTIFKAN" if int(is_active) else "▶️ AKTIFKAN"
+        buttons.append([InlineKeyboardButton(
+            f"✏️ EDIT {str(label)[:20]}",
+            callback_data=f"adminreward:edit:{safe_key}",
+        )])
+        buttons.append([
+            InlineKeyboardButton(state, callback_data=f"adminreward:toggle:{safe_key}"),
+            InlineKeyboardButton("🗑 HAPUS", callback_data=f"adminreward:delete:{safe_key}"),
+        ])
+    buttons.append([InlineKeyboardButton("➕ TAMBAH HADIAH", callback_data="adminreward:add")])
+    buttons.append([InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")])
+    return InlineKeyboardMarkup(buttons)
+
+
 def get_free_registration_balance(member_id: int) -> int:
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
@@ -575,7 +659,7 @@ def member_reward_progress(member_id: int) -> tuple[int, list[tuple[str, str, in
         ).fetchall()
     total = int(row[0] or 0)
     earned = {str(x[0]) for x in awards}
-    return total, MEMBER_REWARD_TIERS, sorted(earned)
+    return total, get_member_reward_tiers(active_only=True), sorted(earned)
 
 
 def member_reward_text(member_id: int) -> str:
@@ -592,7 +676,7 @@ def member_reward_text(member_id: int) -> str:
     ]
     for key, label, target, free_pcs in tiers:
         state = "✅ DIDAPATKAN" if key in earned or total >= target else "🔒 BELUM"
-        lines.append(f"{label} — {target} PCS sukses · {state}")
+        lines.append(f"{html.escape(label)} — {target} PCS sukses · {state}")
     if next_tier:
         lines.append(f"\n🎯 Target berikutnya: <b>{next_tier[3]} PCS GRATIS</b> setelah {next_tier[2]} PCS sukses (kurang {next_tier[2]-total} PCS).")
     else:
@@ -1792,7 +1876,7 @@ def admin_persistent_keyboard() -> ReplyKeyboardMarkup:
             [KeyboardButton("🧾 TAGIHAN MEMBER"), KeyboardButton("📊 LAPORAN KEUANGAN")],
             [KeyboardButton("📜 RIWAYAT TRANSAKSI"), KeyboardButton("⚙️ HARGA PROVIDER")],
             [KeyboardButton("🚦 STATUS PROVIDER"), KeyboardButton("🚨 MODE DARURAT")],
-            [KeyboardButton("🎁 KELOLA PROMO")],
+            [KeyboardButton("🎁 KELOLA PROMO"), KeyboardButton("🏅 KELOLA HADIAH")],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -1815,6 +1899,7 @@ def admin_main_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("🚦 STATUS PROVIDER", callback_data="admin:providers"),
          InlineKeyboardButton("🚨 MODE DARURAT", callback_data="admin:emergency")],
         [InlineKeyboardButton("🎁 KELOLA PROMO", callback_data="admin:promos")],
+        [InlineKeyboardButton("🏅 KELOLA HADIAH MEMBER", callback_data="admin:rewards")],
     ])
 
 
@@ -2481,6 +2566,7 @@ async def admin_reply_keyboard_handler(update: Update, context: ContextTypes.DEF
         "🚦 STATUS PROVIDER": "providers",
         "🚨 MODE DARURAT": "emergency",
         "🎁 KELOLA PROMO": "promos",
+        "🏅 KELOLA HADIAH": "rewards",
     }
     label = (message.text or "").strip()
     if label == "🧾 TAGIHAN MEMBER":
@@ -2954,6 +3040,12 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         )
     elif action == "home":
         await q.message.edit_text("⚙️ PANEL ADMIN", reply_markup=admin_main_keyboard())
+    elif action == "rewards":
+        await q.message.edit_text(
+            admin_reward_panel_text(),
+            parse_mode=ParseMode.HTML,
+            reply_markup=admin_reward_panel_keyboard(),
+        )
     elif action == "promos":
         await q.message.edit_text(
             "🎁 <b>KELOLA PROMO BIOMETRIK DSE</b>\n\n"
@@ -3018,6 +3110,193 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             parse_mode=ParseMode.HTML,
             reply_markup=cancel_keyboard(),
         )
+
+
+async def admin_reward_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not q or not q.data or not q.message:
+        return
+    if q.from_user.id not in ADMIN_IDS or q.message.chat.type != "private":
+        await q.answer("Pengelolaan hadiah hanya tersedia untuk admin di chat pribadi.", show_alert=True)
+        return
+    await q.answer()
+    parts = q.data.split(":")
+    action = parts[1] if len(parts) > 1 else "list"
+    import sqlite3
+
+    if action == "list":
+        await q.message.edit_text(
+            admin_reward_panel_text(), parse_mode=ParseMode.HTML,
+            reply_markup=admin_reward_panel_keyboard(),
+        )
+        return
+
+    if action in {"add", "edit"}:
+        draft = {"mode": action}
+        if action == "edit":
+            if len(parts) < 3:
+                await q.answer("Tingkatan hadiah tidak ditemukan.", show_alert=True)
+                return
+            tier_key = parts[2]
+            with sqlite3.connect(DB_PATH) as conn:
+                row = conn.execute(
+                    "SELECT label,target_success,free_pcs FROM member_reward_tiers WHERE tier_key=?",
+                    (tier_key,),
+                ).fetchone()
+            if not row:
+                await q.answer("Tingkatan hadiah sudah tidak tersedia.", show_alert=True)
+                return
+            draft.update({"tier_key":tier_key,"label":str(row[0]),"target":int(row[1]),"free_pcs":int(row[2])})
+            prompt = (
+                "✏️ <b>EDIT TINGKATAN HADIAH</b>\n\n"
+                f"Data saat ini: <b>{html.escape(str(row[0]))}</b> · target {int(row[1])} PCS · bonus {int(row[2])} PCS\n\n"
+            )
+        else:
+            prompt = "➕ <b>TAMBAH TINGKATAN HADIAH</b>\n\n"
+        context.user_data["member_reward_draft"] = draft
+        await q.message.reply_text(
+            prompt
+            + "Kirim dalam satu pesan dengan format:\n"
+            "<code>NAMA HADIAH | TARGET PCS SUKSES | BONUS PCS GRATIS</code>\n\n"
+            "Contoh: <code>🥇 BONUS 5 PCS | 50 | 5</code>\n"
+            "Target dan bonus harus berupa angka positif.\n"
+            "Ketik /batal untuk membatalkan.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=cancel_keyboard(),
+        )
+        return
+
+    if action == "toggle":
+        if len(parts) < 3:
+            await q.answer("Tingkatan hadiah tidak ditemukan.", show_alert=True)
+            return
+        tier_key = parts[2]
+        with sqlite3.connect(DB_PATH) as conn:
+            row = conn.execute(
+                "SELECT is_active FROM member_reward_tiers WHERE tier_key=?",
+                (tier_key,),
+            ).fetchone()
+            if not row:
+                await q.answer("Tingkatan hadiah tidak ditemukan.", show_alert=True)
+                return
+            new_state = 0 if int(row[0]) else 1
+            conn.execute(
+                "UPDATE member_reward_tiers SET is_active=?,updated_at=CURRENT_TIMESTAMP WHERE tier_key=?",
+                (new_state,tier_key),
+            )
+        await q.message.edit_text(
+            ("⏸ Hadiah dinonaktifkan." if not new_state else "▶️ Hadiah diaktifkan.")
+            + "\n\n" + admin_reward_panel_text(),
+            parse_mode=ParseMode.HTML,
+            reply_markup=admin_reward_panel_keyboard(),
+        )
+        return
+
+    if action == "delete":
+        if len(parts) < 3:
+            await q.answer("Tingkatan hadiah tidak ditemukan.", show_alert=True)
+            return
+        tier_key = parts[2]
+        with sqlite3.connect(DB_PATH) as conn:
+            row = conn.execute(
+                "SELECT label,target_success,free_pcs FROM member_reward_tiers WHERE tier_key=?",
+                (tier_key,),
+            ).fetchone()
+        if not row:
+            await q.answer("Tingkatan hadiah tidak ditemukan.", show_alert=True)
+            return
+        await q.message.edit_text(
+            "🗑 <b>HAPUS TINGKATAN HADIAH?</b>\n\n"
+            f"{html.escape(str(row[0]))}\nTarget: {int(row[1])} PCS sukses · Bonus: {int(row[2])} PCS gratis\n\n"
+            "Bonus yang sudah diberikan kepada member tidak akan ditarik kembali.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ YA, HAPUS", callback_data=f"adminreward:deleteyes:{tier_key}")],
+                [InlineKeyboardButton("❌ BATAL", callback_data="adminreward:list")],
+            ]),
+        )
+        return
+
+    if action == "deleteyes":
+        if len(parts) < 3:
+            await q.answer("Tingkatan hadiah tidak ditemukan.", show_alert=True)
+            return
+        tier_key = parts[2]
+        with sqlite3.connect(DB_PATH) as conn:
+            cur = conn.execute("DELETE FROM member_reward_tiers WHERE tier_key=?", (tier_key,))
+        await q.message.edit_text(
+            "✅ Tingkatan hadiah dihapus dari daftar aktif. Riwayat pemberian dan kuota gratis member tetap dipertahankan.\n\n"
+            + admin_reward_panel_text(),
+            parse_mode=ParseMode.HTML,
+            reply_markup=admin_reward_panel_keyboard(),
+        )
+        return
+
+
+async def receive_member_reward_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    message = update.effective_message
+    user = update.effective_user
+    draft = context.user_data.get("member_reward_draft")
+    if not draft:
+        return False
+    if not message or not user or user.id not in ADMIN_IDS or not message.chat or message.chat.type != "private":
+        return False
+    raw = (message.text or "").strip()
+    if raw.lower() in {"/batal", "batal", "cancel"}:
+        context.user_data.pop("member_reward_draft", None)
+        await message.reply_text("Pengaturan hadiah dibatalkan.")
+        return True
+    parts = [part.strip() for part in raw.split("|")]
+    if len(parts) != 3:
+        await message.reply_text(
+            "Format belum tepat. Gunakan: NAMA HADIAH | TARGET PCS SUKSES | BONUS PCS GRATIS\n"
+            "Contoh: 🥇 BONUS 5 PCS | 50 | 5, atau /batal."
+        )
+        return True
+    label, target_raw, bonus_raw = parts
+    if not label or len(label) > 40 or not target_raw.isdigit() or not bonus_raw.isdigit():
+        await message.reply_text("Data tidak valid. Nama maksimal 40 karakter; target dan bonus harus berupa angka positif.")
+        return True
+    target, bonus = int(target_raw), int(bonus_raw)
+    if not (1 <= target <= 1_000_000 and 1 <= bonus <= 100_000):
+        await message.reply_text("Batas target 1–1.000.000 PCS dan bonus 1–100.000 PCS.")
+        return True
+
+    import sqlite3
+    mode = draft.get("mode")
+    tier_key = str(draft.get("tier_key") or "")
+    with sqlite3.connect(DB_PATH) as conn:
+        duplicate = conn.execute(
+            "SELECT tier_key FROM member_reward_tiers WHERE target_success=? AND tier_key<>?",
+            (target, tier_key if mode == "edit" else ""),
+        ).fetchone()
+        if duplicate:
+            await message.reply_text("Target tersebut sudah dipakai tingkatan hadiah lain. Gunakan target PCS yang berbeda.")
+            return True
+        if mode == "edit":
+            cur = conn.execute(
+                "UPDATE member_reward_tiers SET label=?,target_success=?,free_pcs=?,updated_at=CURRENT_TIMESTAMP WHERE tier_key=?",
+                (label,target,bonus,tier_key),
+            )
+            if cur.rowcount == 0:
+                await message.reply_text("Tingkatan hadiah tidak ditemukan. Buka ulang panel hadiah.")
+                context.user_data.pop("member_reward_draft", None)
+                return True
+        else:
+            tier_key = "tier_" + uuid.uuid4().hex[:12]
+            conn.execute(
+                "INSERT INTO member_reward_tiers(tier_key,label,target_success,free_pcs,is_active) VALUES(?,?,?,?,1)",
+                (tier_key,label,target,bonus),
+            )
+    context.user_data.pop("member_reward_draft", None)
+    await message.reply_text(
+        "✅ <b>TINGKATAN HADIAH BERHASIL DISIMPAN</b>\n\n"
+        f"{html.escape(label)}\nTarget: <b>{target} PCS sukses</b>\nBonus: <b>{bonus} PCS gratis</b>\n\n"
+        "Bonus yang sudah pernah masuk ke member tetap aman.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=admin_reward_panel_keyboard(),
+    )
+    return True
 
 
 async def admin_provider_promo_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -4351,6 +4630,8 @@ async def receive_special_promo_photo(update: Update, context: ContextTypes.DEFA
 
 
 async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if await receive_member_reward_input(update, context):
+        return
     if await receive_emergency_reason(update, context):
         return
     if await receive_provider_status_note(update, context):
@@ -5671,7 +5952,7 @@ async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if update.effective_user.id not in ADMIN_IDS:
             await clear_member_notification(context, update.effective_user.id)
     collecting_mid = context.user_data.get("stage8_collect_member")
-    for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "awaiting_special_promo_text", "awaiting_special_promo_photo", "special_promo_input_mode", "provider_promo_draft", "active_provider_promo_id", "active_provider_promo_price", "active_provider_promo_min_qty", "reject_order_member", "reject_prompt_message_id", "emergency_pending", "provider_status_pending", "admin_wallet_adjust_step", "admin_wallet_adjust_draft"):
+    for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "awaiting_special_promo_text", "awaiting_special_promo_photo", "special_promo_input_mode", "provider_promo_draft", "active_provider_promo_id", "active_provider_promo_price", "active_provider_promo_min_qty", "reject_order_member", "reject_prompt_message_id", "emergency_pending", "provider_status_pending", "admin_wallet_adjust_step", "admin_wallet_adjust_draft", "member_reward_draft"):
         context.user_data.pop(key, None)
     if collecting_mid is not None:
         PENDING_STAGE8_COLLECTING.discard(int(collecting_mid))
@@ -5917,6 +6198,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(order_panel_callback, pattern=r"^orderpanel:"))
     app.add_handler(CallbackQueryHandler(tutorial_done_callback, pattern=r"^tutorial:start$"))
     app.add_handler(CallbackQueryHandler(list_review_callback, pattern=r"^list:(edit|send|cancel)$"))
+    app.add_handler(CallbackQueryHandler(admin_reward_callback, pattern=r"^adminreward:"))
     app.add_handler(CallbackQueryHandler(admin_provider_promo_callback, pattern=r"^adminpromo:"))
     app.add_handler(CallbackQueryHandler(admin_menu_callback, pattern=r"^admin:"))
     app.add_handler(CallbackQueryHandler(admin_transaction_history_callback, pattern=r"^adminhist:(all|today|yesterday|7days|month)$"))
@@ -5932,7 +6214,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:(0|[1-9][0-9]*|history)$"))
     app.add_handler(CallbackQueryHandler(stage8_paid_callback, pattern=r"^stage8:paid:\d+$"))
-    app.add_handler(MessageHandler(filters.Regex(r"^(📥 ORDER MASUK|💳 VERIFIKASI DP|👥 DATA MEMBER|💰 SALDO MEMBER|🧾 TAGIHAN MEMBER|📊 LAPORAN KEUANGAN|📜 RIWAYAT TRANSAKSI|⚙️ HARGA PROVIDER|🚦 STATUS PROVIDER|🚨 MODE DARURAT|🎁 KELOLA PROMO)$"), admin_reply_keyboard_handler))
+    app.add_handler(MessageHandler(filters.Regex(r"^(📥 ORDER MASUK|💳 VERIFIKASI DP|👥 DATA MEMBER|💰 SALDO MEMBER|🧾 TAGIHAN MEMBER|📊 LAPORAN KEUANGAN|📜 RIWAYAT TRANSAKSI|⚙️ HARGA PROVIDER|🚦 STATUS PROVIDER|🚨 MODE DARURAT|🎁 KELOLA PROMO|🏅 KELOLA HADIAH)$"), admin_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.Regex(r"^(🟦 PANEL MENU|🟨 PANEL ORDER)$"), member_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
     app.add_handler(MessageHandler(filters.Document.ALL, receive_number_list))
