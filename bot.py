@@ -756,20 +756,6 @@ async def process_member_reward_milestones(bot, member_id: int) -> None:
     if not newly_awarded:
         return
     for label, target, free_pcs in newly_awarded:
-        try:
-            await bot.send_message(
-                chat_id=int(member_id),
-                text=(
-                    f"🎉 <b>HADIAH GRATIS REGISTRASI DIDAPATKAN!</b>\n\n"
-                    f"Anda mencapai {target} PCS registrasi sukses dan memperoleh "
-                    f"<b>{free_pcs} PCS GRATIS REGISTRASI</b>.\n"
-                    "Bonus sudah masuk ke kuota gratis dan otomatis dipakai pada order berikutnya.\n"
-                    "Terima kasih telah menggunakan BIOMETRIK DSE!"
-                ),
-                parse_mode=ParseMode.HTML,
-            )
-        except Exception:
-            logger.info("Notifikasi hadiah pribadi belum terkirim ke member %s.", member_id)
         if PROMO_GROUP_ID:
             try:
                 await bot.send_message(
@@ -997,8 +983,7 @@ async def admin_wallet_adjust_callback(update: Update, context: ContextTypes.DEF
         context.user_data.pop("admin_wallet_adjust_step",None); context.user_data.pop("admin_wallet_adjust_draft",None)
         await q.message.edit_text(f"✅ SALDO BERHASIL DIUBAH\nMember: {draft['member_id']}\nSaldo lama: {rupiah(before)}\nSaldo baru: {rupiah(after)}\nAlasan: {html.escape(draft['note'])}\nMutasi tersimpan permanen.",
             parse_mode=ParseMode.HTML,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💰 SALDO MEMBER",callback_data="admin:balance")],[InlineKeyboardButton("🔙 PANEL ADMIN",callback_data="admin:home")]]))
-        try: await context.bot.send_message(chat_id=int(draft["member_id"]),text=f"ℹ️ Saldo Anda diperbarui. Saldo sebelumnya {rupiah(before)}, saldo sekarang {rupiah(after)}.")
-        except Exception: logger.info("Gagal mengirim notifikasi perubahan saldo ke %s",draft["member_id"])
+        logger.info("Perubahan saldo member %s tercatat; tidak mengirim notifikasi pribadi.", draft["member_id"])
 
 def get_setting(key: str, default: str = "") -> str:
     import sqlite3
@@ -1736,7 +1721,7 @@ async def track_member_panel_activity(update: Update, context: ContextTypes.DEFA
     chat = update.effective_chat
     if chat is not None and chat.type in ("group", "supergroup"):
         await clear_member_activity_messages(context.bot, user.id, chat.id)
-    if chat is None or chat.type in ("group", "supergroup", "private"):
+    if chat is not None and chat.type in ("group", "supergroup"):
         await clear_group_animation_notice(context.bot)
         reset_group_panel_idle_timer(context, int(PROMO_GROUP_ID))
 
@@ -2128,32 +2113,10 @@ async def _delete_member_promo_later(bot, data: dict, delay: int = 600) -> None:
 
 
 async def send_member_promo_notice(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> None:
-    """Kirim hanya pemberitahuan PROMO kepada member yang pernah memilih provider."""
-    import sqlite3
-    await clear_all_member_notices(context, user_id)
-    animation = make_promo_animation(
-        "PROMO BARU TELAH TERSEDIA", "BIOMETRIK DSE", "Lihat menu INFO & PROMO"
-    )
-    caption = (
-        "📢 <b>INFO PROMO BARU BIOMETRIK DSE</b>\n\n"
-        "Detail promo tersedia melalui menu <b>INFO & PROMO</b> pada PANEL MEMBER.\n\n"
-        "🔒 Jaga keamanan akun. Jangan pernah membagikan PIN, kata sandi, atau kode OTP."
-    )
-    keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")
-    ]])
-    sent = await context.bot.send_animation(
-        chat_id=int(user_id), animation=animation, caption=caption,
-        parse_mode=ParseMode.HTML, reply_markup=keyboard,
-    )
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            "INSERT INTO member_notifications(user_id,chat_id,message_id) VALUES(?,?,?) "
-            "ON CONFLICT(user_id) DO UPDATE SET chat_id=excluded.chat_id,"
-            "message_id=excluded.message_id,created_at=CURRENT_TIMESTAMP",
-            (int(user_id), int(sent.chat_id), int(sent.message_id)),
-        )
-    # Notifikasi promo pribadi tetap tampil sampai diganti notifikasi berikutnya.
+    """Notifikasi promo hanya dipublikasikan ke grup; tidak pernah dikirim ke chat pribadi."""
+    logger.info("Notifikasi promo pribadi dilewati untuk member %s; kanal resmi hanya grup.", user_id)
+    return
+
 
 
 def build_scrolling_rules_gif() -> io.BytesIO:
@@ -5076,11 +5039,15 @@ async def list_review_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def send_processing_status(bot, member_id: int, remaining: int | None = None) -> None:
-    """Kirim notifikasi proses secara langsung dan tanpa bergantung pada tugas admin."""
-    text = "⏳ <b>ORDERAN ANDA SEDANG DIPROSES</b>\n\nMohon tunggu. Admin sedang memproses pesanan Anda. 🙏"
-    if remaining is not None:
-        text += f"\n\nSisa pembayaran: <b>Rp{remaining:,}</b>".replace(",", ".")
-    await bot.send_message(chat_id=member_id, text=text, parse_mode=ParseMode.HTML)
+    """Umumkan aktivitas proses secara umum di grup; jangan kirim notifikasi pribadi."""
+    if not PROMO_GROUP_ID:
+        logger.warning("Status proses tidak diumumkan: PROMO_GROUP_ID belum diatur.")
+        return
+    await bot.send_message(
+        chat_id=int(PROMO_GROUP_ID),
+        text="⏳ <b>PEMBARUAN ANTREAN BIOMETRIK DSE</b>\n\nAdmin sedang memproses pesanan member. Silakan cek antrean melalui PANEL MENU.",
+        parse_mode=ParseMode.HTML,
+    )
 
 async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: int, total: int, remaining: int) -> bool:
     """Kirim rekap dan seluruh list ke admin; saldo belum dipotong di tahap ini."""
