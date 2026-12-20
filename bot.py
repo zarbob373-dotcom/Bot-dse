@@ -774,7 +774,7 @@ async def publish_member_rewards_campaign(bot) -> None:
         "Buka <b>PANEL MENU</b> → 🎁 <b>HADIAH MEMBER</b>",
         "🔥 Terus tingkatkan registrasi suksesmu dan kumpulkan PCS gratis!",
     ]
-    campaign = "\\n".join(campaign_lines)
+    campaign = "\n".join(campaign_lines)
     message_id = get_setting("member_free_registration_campaign_message_id", "")
     try:
         if message_id:
@@ -3196,6 +3196,7 @@ async def admin_reward_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 "UPDATE member_reward_tiers SET is_active=?,updated_at=CURRENT_TIMESTAMP WHERE tier_key=?",
                 (new_state,tier_key),
             )
+        await publish_member_rewards_campaign(context.bot)
         await q.message.edit_text(
             ("⏸ Hadiah dinonaktifkan." if not new_state else "▶️ Hadiah diaktifkan.")
             + "\n\n" + admin_reward_panel_text(),
@@ -3236,6 +3237,7 @@ async def admin_reward_callback(update: Update, context: ContextTypes.DEFAULT_TY
         tier_key = parts[2]
         with sqlite3.connect(DB_PATH) as conn:
             cur = conn.execute("DELETE FROM member_reward_tiers WHERE tier_key=?", (tier_key,))
+        await publish_member_rewards_campaign(context.bot)
         await q.message.edit_text(
             "✅ Tingkatan hadiah dihapus dari daftar aktif. Riwayat pemberian dan kuota gratis member tetap dipertahankan.\n\n"
             + admin_reward_panel_text(),
