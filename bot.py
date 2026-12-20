@@ -585,7 +585,7 @@ def group_order_keyboards() -> tuple[InlineKeyboardMarkup, InlineKeyboardMarkup]
     return InlineKeyboardMarkup(normal_rows), InlineKeyboardMarkup(vip_rows)
 
 def build_typewriter_notice_gif() -> io.BytesIO:
-    """Buat GIF poster gold dengan pita pesan yang benar-benar melintasi layar."""
+    """GIF satu kanvas penuh poster gold dengan daftar harga provider bergerak."""
     from PIL import Image, ImageDraw, ImageFont
     import math
 
@@ -597,66 +597,77 @@ def build_typewriter_notice_gif() -> io.BytesIO:
             (12, 12, 708, 888), radius=28, outline="#C9A227", width=5
         )
 
+    # Pertahankan rasio poster asli; animasi memakai seluruh bidang gambar.
     width = 720
-    height = max(480, int(background.height * width / background.width))
+    height = max(640, int(background.height * width / background.width))
     background = background.resize((width, height), Image.Resampling.LANCZOS)
+    font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
     try:
-        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 27)
+        title_font = ImageFont.truetype(font_path, 36)
+        row_font = ImageFont.truetype(font_path, 32)
+        footer_font = ImageFont.truetype(font_path, 23)
     except OSError:
-        try:
-            font = ImageFont.truetype("DejaVuSans-Bold.ttf", 27)
-        except OSError:
-            font = ImageFont.load_default()
+        title_font = row_font = footer_font = ImageFont.load_default()
 
-    # Ambil harga langsung dari tabel harga bot agar angka yang tampil selalu sesuai panel admin.
-    provider_labels = [
+    providers = [
         ("IM3", "im3"), ("3ID", "3id"),
         ("SMARTFREN", "smartfren"), ("XL / AXIS", "xl_axis"),
     ]
-    price_items = []
-    for label, key in provider_labels:
-        normal_price = get_price(key, vip=False)
-        vip_price = get_price(key, vip=True)
-        price_items.append(
-            f"{label} NORMAL Rp{normal_price:,}".replace(",", ".")
-            + f"  •  VIP Rp{vip_price:,}".replace(",", ".")
-        )
-    price_ticker = "     ✦     ".join(price_items)
-    message = (
-        "✦ HARGA PROVIDER BIOMETRIK DSE   ✦   "
-        + price_ticker
-        + "     ✦     ORDER NORMAL/VIP   ✦   "
-        "KIRIM LIST HANYA DI CHAT PRIBADI BOT   ✦   "
-        "JAGA PIN, PASSWORD & OTP   ✦   HUBUNGI ADMIN   ✦   "
-    )
-    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
-    text_width = probe.textbbox((0, 0), message, font=font)[2]
-    band_height = 76
-    band_top = height - band_height - 24
-    speed = 32
-    # Pastikan teks bergerak dari luar kanan sampai seluruhnya keluar di kiri.
-    frame_count = max(48, math.ceil((width + text_width) / speed))
+    price_lines = []
+    for label, key in providers:
+        normal_price = f"Rp{get_price(key, vip=False):,}".replace(",", ".")
+        vip_price = f"Rp{get_price(key, vip=True):,}".replace(",", ".")
+        price_lines.append(f"{label}     NORMAL  {normal_price}     |     VIP  {vip_price}")
 
+    # Panel besar mengisi hampir seluruh poster, bukan pita kecil di tepi bawah.
+    panel_left, panel_right = 24, width - 24
+    panel_top, panel_bottom = int(height * 0.14), int(height * 0.88)
+    panel_h = panel_bottom - panel_top
+    row_h = max(88, int(panel_h * 0.17))
+    title_y = panel_top + 34
+    first_row_y = panel_top + 112
+    gap = max(18, int(row_h * 0.16))
+    travel = panel_h + row_h
+    frame_count = 48
     frames = []
+
     for frame_index in range(frame_count):
         frame = background.copy().convert("RGBA")
         overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         draw = ImageDraw.Draw(overlay)
         draw.rounded_rectangle(
-            (14, band_top, width - 14, height - 18),
-            radius=18, fill=(5, 5, 5, 232), outline=(201, 162, 39, 255), width=3
+            (panel_left, panel_top, panel_right, panel_bottom),
+            radius=28, fill=(3, 3, 3, 238), outline=(201, 162, 39, 255), width=5
         )
-        x = width - frame_index * speed
-        draw.text((x, band_top + 20), message, font=font, fill=(255, 224, 135, 255))
+        draw.text((width // 2, title_y), "HARGA PROVIDER BIOMETRIK DSE",
+                  font=title_font, fill=(255, 218, 112, 255), anchor="mm")
+        draw.line((panel_left + 30, panel_top + 78, panel_right - 30, panel_top + 78),
+                  fill=(201, 162, 39, 255), width=3)
+
+        # Empat baris harga bergerak naik melintasi bidang panel penuh.
+        offset = (frame_index * 9) % travel
+        for row_index, line in enumerate(price_lines):
+            y = first_row_y + row_index * (row_h + gap) - offset
+            if panel_top + 88 <= y <= panel_bottom - 24:
+                draw.rounded_rectangle(
+                    (panel_left + 20, y - 30, panel_right - 20, y + 34),
+                    radius=14, fill=(28, 23, 10, 255), outline=(155, 119, 35, 255), width=2
+                )
+                draw.text((width // 2, y + 2), line, font=row_font,
+                          fill=(255, 239, 190, 255), anchor="mm")
+
+        draw.text((width // 2, panel_bottom - 42),
+                  "ORDER • NORMAL / VIP • HUBUNGI ADMIN",
+                  font=footer_font, fill=(255, 211, 91, 255), anchor="mm")
         frames.append(Image.alpha_composite(frame, overlay).convert("RGB"))
 
     output = io.BytesIO()
     frames[0].save(
         output, format="GIF", save_all=True, append_images=frames[1:],
-        duration=65, loop=0, optimize=True, disposal=2,
+        duration=75, loop=0, optimize=True, disposal=2,
     )
     output.seek(0)
-    output.name = "biometrik_dse_poster_gold_marquee.gif"
+    output.name = "biometrik_dse_poster_gold_fullscreen_prices.gif"
     return output
 
 
