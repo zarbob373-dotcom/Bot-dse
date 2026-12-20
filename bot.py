@@ -739,15 +739,42 @@ def group_order_keyboards() -> tuple[InlineKeyboardMarkup, InlineKeyboardMarkup]
         return InlineKeyboardMarkup(unavailable), InlineKeyboardMarkup(unavailable)
     return InlineKeyboardMarkup(normal_rows), InlineKeyboardMarkup(vip_rows)
 
-def build_typewriter_notice_gif() -> io.BytesIO:
-    """Kirim GIF harga NORMAL asli dari repository tanpa mengubah byte apa pun."""
-    gif_path = BASE_DIR / "HARGA GIF.gif"
+def build_scrolling_group_poster_gif() -> io.BytesIO:
+    """Tampilkan POTO GRUP.gif sebagai poster grup yang bergerak perlahan dari bawah ke atas."""
+    from PIL import ImageSequence
+
+    gif_path = BASE_DIR / "POTO GRUP.gif"
     if not gif_path.is_file():
-        raise FileNotFoundError(f"File GIF harga NORMAL tidak ditemukan: {gif_path.name}")
-    with gif_path.open("rb") as source:
-        output = io.BytesIO(source.read())
+        raise FileNotFoundError(f"Poster grup tidak ditemukan: {gif_path.name}")
+
+    with Image.open(gif_path) as source:
+        width, height = source.size
+        source_frames = [frame.convert("RGBA").copy() for frame in ImageSequence.Iterator(source)]
+        if not source_frames:
+            raise ValueError("POTO GRUP.gif tidak memiliki frame.")
+
+        # 72 langkah membuat gerakan vertikal halus; frame asli tetap dipakai bergantian.
+        frame_count = 72
+        frames = []
+        for index in range(frame_count):
+            source_index = int(index * len(source_frames) / frame_count) % len(source_frames)
+            poster_frame = source_frames[source_index]
+            if poster_frame.size != (width, height):
+                poster_frame = poster_frame.resize((width, height), Image.Resampling.LANCZOS)
+
+            offset = int(index * height / frame_count)
+            canvas = Image.new("RGBA", (width, height), (0, 0, 0, 255))
+            canvas.alpha_composite(poster_frame, (0, height - offset))
+            canvas.alpha_composite(poster_frame, (0, -offset))
+            frames.append(canvas.convert("P", palette=Image.Palette.ADAPTIVE))
+
+    output = io.BytesIO()
+    frames[0].save(
+        output, format="GIF", save_all=True, append_images=frames[1:],
+        duration=100, loop=0, optimize=True, disposal=2,
+    )
     output.seek(0)
-    output.name = "HARGA GIF.gif"
+    output.name = "POTO_GRUP_berjalan.gif"
     return output
 
 
@@ -776,7 +803,7 @@ async def upsert_group_announcement(
             logger.info("Panel grup lama %s tidak dapat dihapus; melanjutkan pembaruan.", previous_id)
 
     reply_to = getattr(message, "message_id", None) if message is not None else None
-    animation = build_typewriter_notice_gif()
+    animation = build_scrolling_group_poster_gif()
     sent = await context.bot.send_animation(
         chat_id=chat_id,
         animation=animation,
