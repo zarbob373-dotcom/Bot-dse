@@ -2684,16 +2684,16 @@ async def group_member_menu_callback(update: Update, context: ContextTypes.DEFAU
             ).fetchone()[0] or 0) if own_success > 0 else 0
         if own_success > 0:
             rank_text = (
-                f"🏅 Posisi Anda: <b>#{members_ahead + 1} dari {total_members} member</b>\\n"
+                f"🏅 Posisi Anda: <b>#{members_ahead + 1} dari {total_members} member</b>\n"
                 f"✅ Total registrasi sukses: <b>{own_success} PCS</b>"
             )
         else:
             rank_text = "Anda belum masuk peringkat. Selesaikan registrasi hingga ada PCS sukses untuk mulai dihitung."
         await q.message.reply_text(
-            "🏆 <b>PERINGKAT MEMBER</b>\\n"
-            "━━━━━━━━━━━━━━━━━━\\n"
+            "🏆 <b>PERINGKAT MEMBER</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
             + rank_text
-            + "\\n\\nPeringkat dihitung dari akumulasi PCS sukses. Nama dan data member lain tidak ditampilkan.",
+            + "\n\nPeringkat dihitung dari akumulasi PCS sukses. Nama dan data member lain tidak ditampilkan.",
             parse_mode=ParseMode.HTML,
         )
     elif action == "vip":
