@@ -186,6 +186,9 @@ def init_db() -> None:
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )""")
+        reward_tier_columns = {row[1] for row in conn.execute("PRAGMA table_info(member_reward_tiers)").fetchall()}
+        if "effective_after_recap_id" not in reward_tier_columns:
+            conn.execute("ALTER TABLE member_reward_tiers ADD COLUMN effective_after_recap_id INTEGER NOT NULL DEFAULT 0")
         default_reward_tiers = [
             ("free_bronze", "🥉 BONUS 1 PCS", 10, 1),
             ("free_silver", "🥈 BONUS 3 PCS", 25, 3),
@@ -578,15 +581,27 @@ MEMBER_REWARD_TIERS = [
 ]
 
 
-def get_member_reward_tiers(active_only: bool = True) -> list[tuple[str, str, int, int]]:
-    """Read admin-managed reward tiers from SQLite, ordered by success threshold."""
+def get_member_reward_tiers(active_only: bool = True) -> list[tuple[str, str, int, int, int]]:
+    """Read admin-managed reward tiers and their recap baseline."""
     import sqlite3
     where = "WHERE is_active=1" if active_only else ""
     with sqlite3.connect(DB_PATH) as conn:
         rows = conn.execute(
-            f"SELECT tier_key,label,target_success,free_pcs FROM member_reward_tiers {where} ORDER BY target_success ASC, created_at ASC"
+            f"SELECT tier_key,label,target_success,free_pcs,effective_after_recap_id FROM member_reward_tiers {where} ORDER BY target_success ASC, created_at ASC"
         ).fetchall()
-    return [(str(k), str(label), int(target), int(free_pcs)) for k,label,target,free_pcs in rows]
+    return [(str(k), str(label), int(target), int(free_pcs), int(baseline or 0))
+            for k,label,target,free_pcs,baseline in rows]
+
+
+def get_member_reward_tier_progress(member_id: int, baseline_recap_id: int) -> int:
+    """Count only successful PCS from recaps completed after this tier was configured."""
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(success_count),0) FROM stage8_recap WHERE member_id=? AND id>?",
+            (int(member_id), int(baseline_recap_id)),
+        ).fetchone()
+    return int(row[0] or 0)
 
 
 def admin_reward_panel_text() -> str:
@@ -671,24 +686,40 @@ def member_reward_progress(member_id: int) -> tuple[int, list[tuple[str, str, in
 
 def member_reward_text(member_id: int) -> str:
     total, tiers, earned = member_reward_progress(member_id)
-    next_tier = next((item for item in tiers if total < item[2]), None)
     total_free = get_free_registration_balance(member_id)
     lines = [
         "🎁 <b>HADIAH GRATIS REGISTRASI DSE</b>",
         "━━━━━━━━━━━━━━━━━━",
-        f"📊 Total registrasi sukses: <b>{total} PCS</b>",
+        f"📊 Total registrasi sukses sepanjang waktu: <b>{total} PCS</b>",
         f"🎟️ Sisa bonus gratis tersedia: <b>{total_free} PCS</b>",
         "",
-        "🎁 <b>HADIAH BERDASARKAN AKUMULASI PCS SUKSES</b>",
+        "🎁 <b>PROGRES HADIAH AKTIF</b>",
     ]
-    for key, label, target, free_pcs in tiers:
-        state = "✅ DIDAPATKAN" if key in earned or total >= target else "🔒 BELUM"
-        lines.append(f"{html.escape(label)} — {target} PCS sukses · {state}")
+    progress_rows = []
+    for key, label, target, free_pcs, baseline in tiers:
+        progress = get_member_reward_tier_progress(member_id, baseline)
+        progress_rows.append((key, label, target, free_pcs, progress))
+        if key in earned:
+            state = "✅ SUDAH DITERIMA"
+        elif progress >= target:
+            state = "🎯 TARGET TERCAPAI"
+        else:
+            state = "🔒 BELUM"
+        lines.append(
+            f"{html.escape(label)} — <b>{progress}/{target} PCS</b> sejak hadiah diatur · {state}"
+        )
+    next_tier = next((row for row in progress_rows if row[0] not in earned and row[4] < row[2]), None)
     if next_tier:
-        lines.append(f"\n🎯 Target berikutnya: <b>{next_tier[3]} PCS GRATIS</b> setelah {next_tier[2]} PCS sukses (kurang {next_tier[2]-total} PCS).")
+        remaining = next_tier[2] - next_tier[4]
+        lines.append(
+            f"\n🎯 Target berikutnya: <b>{next_tier[3]} PCS GRATIS</b> "
+            f"(kurang {remaining} PCS sukses sejak hadiah diatur)."
+        )
+    elif progress_rows:
+        lines.append("\n🎉 Semua tingkatan hadiah aktif sudah dicapai atau diterima!")
     else:
-        lines.append("\n🎉 Semua tingkatan hadiah telah dicapai!")
-    lines.append("\n🤖 Bonus otomatis dipakai pada order berikutnya untuk mengurangi biaya PCS sukses. PCS gagal tidak memakai bonus.")
+        lines.append("\n⏸ Saat ini tidak ada tingkatan hadiah aktif.")
+    lines.append("\n🤖 Bonus otomatis mengurangi tagihan order berikutnya. PCS gagal tidak dihitung dan tidak memakai bonus.")
     return "\n".join(lines)
 
 
@@ -698,8 +729,9 @@ async def process_member_reward_milestones(bot, member_id: int) -> None:
     total, tiers, _earned = member_reward_progress(member_id)
     newly_awarded = []
     with sqlite3.connect(DB_PATH, timeout=30) as conn:
-        for key, label, target, free_pcs in tiers:
-            if total >= target:
+        for key, label, target, free_pcs, baseline in tiers:
+            tier_progress = get_member_reward_tier_progress(member_id, baseline)
+            if tier_progress >= target:
                 cur = conn.execute(
                     "INSERT OR IGNORE INTO member_reward_awards(member_id,tier_key) VALUES(?,?)",
                     (int(member_id), key),
@@ -760,7 +792,7 @@ async def publish_member_rewards_campaign(bot) -> None:
         "🏅 <b>DAFTAR HADIAH MEMBER</b>",
     ]
     if tiers:
-        for _key, label, target, free_pcs in tiers:
+        for _key, label, target, free_pcs, _baseline in tiers:
             campaign_lines.append(
                 f"{html.escape(label)} · {target} PCS sukses → <b>GRATIS {free_pcs} PCS</b>"
             )
@@ -3199,10 +3231,17 @@ async def admin_reward_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 await q.answer("Tingkatan hadiah tidak ditemukan.", show_alert=True)
                 return
             new_state = 0 if int(row[0]) else 1
-            conn.execute(
-                "UPDATE member_reward_tiers SET is_active=?,updated_at=CURRENT_TIMESTAMP WHERE tier_key=?",
-                (new_state,tier_key),
-            )
+            if new_state:
+                baseline = int(conn.execute("SELECT COALESCE(MAX(id),0) FROM stage8_recap").fetchone()[0] or 0)
+                conn.execute(
+                    "UPDATE member_reward_tiers SET is_active=1,effective_after_recap_id=?,updated_at=CURRENT_TIMESTAMP WHERE tier_key=?",
+                    (baseline,tier_key),
+                )
+            else:
+                conn.execute(
+                    "UPDATE member_reward_tiers SET is_active=0,updated_at=CURRENT_TIMESTAMP WHERE tier_key=?",
+                    (tier_key,),
+                )
         await publish_member_rewards_campaign(context.bot)
         await q.message.edit_text(
             ("⏸ Hadiah dinonaktifkan." if not new_state else "▶️ Hadiah diaktifkan.")
@@ -3295,9 +3334,10 @@ async def receive_member_reward_input(update: Update, context: ContextTypes.DEFA
             await message.reply_text("Target tersebut sudah dipakai tingkatan hadiah lain. Gunakan target PCS yang berbeda.")
             return True
         if mode == "edit":
+            baseline = int(conn.execute("SELECT COALESCE(MAX(id),0) FROM stage8_recap").fetchone()[0] or 0)
             cur = conn.execute(
-                "UPDATE member_reward_tiers SET label=?,target_success=?,free_pcs=?,updated_at=CURRENT_TIMESTAMP WHERE tier_key=?",
-                (label,target,bonus,tier_key),
+                "UPDATE member_reward_tiers SET label=?,target_success=?,free_pcs=?,effective_after_recap_id=?,updated_at=CURRENT_TIMESTAMP WHERE tier_key=?",
+                (label,target,bonus,baseline,tier_key),
             )
             if cur.rowcount == 0:
                 await message.reply_text("Tingkatan hadiah tidak ditemukan. Buka ulang panel hadiah.")
@@ -3305,9 +3345,10 @@ async def receive_member_reward_input(update: Update, context: ContextTypes.DEFA
                 return True
         else:
             tier_key = "tier_" + uuid.uuid4().hex[:12]
+            baseline = int(conn.execute("SELECT COALESCE(MAX(id),0) FROM stage8_recap").fetchone()[0] or 0)
             conn.execute(
-                "INSERT INTO member_reward_tiers(tier_key,label,target_success,free_pcs,is_active) VALUES(?,?,?,?,1)",
-                (tier_key,label,target,bonus),
+                "INSERT INTO member_reward_tiers(tier_key,label,target_success,free_pcs,is_active,effective_after_recap_id) VALUES(?,?,?,?,1,?)",
+                (tier_key,label,target,bonus,baseline),
             )
     context.user_data.pop("member_reward_draft", None)
     await publish_member_rewards_campaign(context.bot)
