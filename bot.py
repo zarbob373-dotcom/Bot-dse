@@ -63,6 +63,8 @@ def init_db() -> None:
             member_id INTEGER NOT NULL, tier_key TEXT NOT NULL,
             awarded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY(member_id,tier_key))""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS member_free_registration_wallet (
+            member_id INTEGER PRIMARY KEY, balance_pcs INTEGER NOT NULL DEFAULT 0 CHECK(balance_pcs >= 0))""")
         conn.execute("""CREATE TABLE IF NOT EXISTS stage8_recap (
             id INTEGER PRIMARY KEY AUTOINCREMENT, member_id INTEGER NOT NULL,
             member_name TEXT, total_charge INTEGER NOT NULL, wallet_used INTEGER NOT NULL,
@@ -549,6 +551,16 @@ MEMBER_REWARD_TIERS = [
 ]
 
 
+def get_free_registration_balance(member_id: int) -> int:
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute(
+            "SELECT balance_pcs FROM member_free_registration_wallet WHERE member_id=?",
+            (int(member_id),),
+        ).fetchone()
+    return int(row[0]) if row else 0
+
+
 def member_reward_progress(member_id: int) -> tuple[int, list[tuple[str, str, int, int]], list[str]]:
     """Count completed successful registrations and return earned free-PCS milestones."""
     import sqlite3
@@ -569,12 +581,12 @@ def member_reward_progress(member_id: int) -> tuple[int, list[tuple[str, str, in
 def member_reward_text(member_id: int) -> str:
     total, tiers, earned = member_reward_progress(member_id)
     next_tier = next((item for item in tiers if total < item[2]), None)
-    total_free = sum(item[3] for item in tiers if item[0] in earned)
+    total_free = get_free_registration_balance(member_id)
     lines = [
         "🎁 <b>HADIAH GRATIS REGISTRASI DSE</b>",
         "━━━━━━━━━━━━━━━━━━",
         f"📊 Total registrasi sukses: <b>{total} PCS</b>",
-        f"🎟️ Total bonus gratis tercatat: <b>{total_free} PCS</b>",
+        f"🎟️ Sisa bonus gratis tersedia: <b>{total_free} PCS</b>",
         "",
         "🎁 <b>HADIAH BERDASARKAN AKUMULASI PCS SUKSES</b>",
     ]
@@ -585,7 +597,7 @@ def member_reward_text(member_id: int) -> str:
         lines.append(f"\n🎯 Target berikutnya: <b>{next_tier[3]} PCS GRATIS</b> setelah {next_tier[2]} PCS sukses (kurang {next_tier[2]-total} PCS).")
     else:
         lines.append("\n🎉 Semua tingkatan hadiah telah dicapai!")
-    lines.append("\nℹ️ Hanya registrasi sukses yang dihitung. PCS gagal/tidak selesai tidak masuk hitungan. Bonus berupa gratis registrasi, bukan saldo atau uang tunai. Hubungi admin untuk menggunakan bonus.")
+    lines.append("\n🤖 Bonus otomatis dipakai pada order berikutnya untuk mengurangi biaya PCS sukses. PCS gagal tidak memakai bonus.")
     return "\n".join(lines)
 
 
@@ -602,6 +614,11 @@ async def process_member_reward_milestones(bot, member_id: int) -> None:
                     (int(member_id), key),
                 )
                 if cur.rowcount:
+                    conn.execute(
+                        "INSERT INTO member_free_registration_wallet(member_id,balance_pcs) VALUES(?,?) "
+                        "ON CONFLICT(member_id) DO UPDATE SET balance_pcs=balance_pcs+excluded.balance_pcs",
+                        (int(member_id), int(free_pcs)),
+                    )
                     newly_awarded.append((label, target, free_pcs))
     if not newly_awarded:
         return
@@ -613,7 +630,7 @@ async def process_member_reward_milestones(bot, member_id: int) -> None:
                     f"🎉 <b>HADIAH GRATIS REGISTRASI DIDAPATKAN!</b>\n\n"
                     f"Anda mencapai {target} PCS registrasi sukses dan memperoleh "
                     f"<b>{free_pcs} PCS GRATIS REGISTRASI</b>.\n"
-                    "Bonus tercatat otomatis. Hubungi admin untuk menggunakan bonus ini.\n"
+                    "Bonus sudah masuk ke kuota gratis dan otomatis dipakai pada order berikutnya.\n"
                     "Terima kasih telah menggunakan BIOMETRIK DSE!"
                 ),
                 parse_mode=ParseMode.HTML,
@@ -665,10 +682,11 @@ async def publish_member_rewards_campaign(bot) -> None:
         logger.exception("Gagal mempublikasikan promosi gratis registrasi per PCS di grup.")
 
 
-def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple) -> tuple[int, bool]:
+def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple,
+                        free_pcs_used: int = 0) -> tuple[int, bool]:
     """Atomically debit wallet and store the recap exactly once per order."""
-    if wallet_amount < 0:
-        raise ValueError("Debit tidak boleh negatif")
+    if wallet_amount < 0 or free_pcs_used < 0:
+        raise ValueError("Debit atau pemakaian bonus tidak boleh negatif")
     import sqlite3
     with sqlite3.connect(DB_PATH, timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -679,11 +697,24 @@ def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple
             return (int(row[0]) if row else 0), False
         row = conn.execute("SELECT balance FROM member_balances WHERE user_id=?", (user_id,)).fetchone()
         balance = int(row[0]) if row else 0
+        free_row = conn.execute(
+            "SELECT balance_pcs FROM member_free_registration_wallet WHERE member_id=?",
+            (int(user_id),),
+        ).fetchone()
+        free_balance = int(free_row[0]) if free_row else 0
         if wallet_amount > balance:
             conn.rollback()
             raise ValueError("Saldo tidak mencukupi untuk debit")
+        if free_pcs_used > free_balance:
+            conn.rollback()
+            raise ValueError("Kuota gratis registrasi berubah dan tidak mencukupi")
         if wallet_amount:
             conn.execute("UPDATE member_balances SET balance=balance-? WHERE user_id=?", (wallet_amount, user_id))
+        if free_pcs_used:
+            conn.execute(
+                "UPDATE member_free_registration_wallet SET balance_pcs=balance_pcs-? WHERE member_id=?",
+                (int(free_pcs_used), int(user_id)),
+            )
         after = balance - int(wallet_amount)
         conn.execute("INSERT INTO wallet_debit_ledger(ref,user_id,amount) VALUES(?,?,?)", (ref,user_id,wallet_amount))
         conn.execute("INSERT OR IGNORE INTO wallet_transactions(ref,user_id,kind,amount,balance_before,balance_after,note) VALUES(?,?,?,?,?,?,?)", (f"debit:{ref}",user_id,"ORDER_DEBIT",int(wallet_amount),balance,after,"Biaya nomor sukses"))
@@ -4911,11 +4942,21 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     phone_provider = {}
     for phone, iccid in order["number_list"]:
         phone_provider[phone] = next((k for k in order["providers"] if phone.startswith(PROVIDER_PREFIXES.get(k, ()))), None)
-    charge = sum(price_map.get(phone_provider.get((stage8_order_key(item) or " ").split()[0]), 0) for item in success)
+    raw_charge = sum(price_map.get(phone_provider.get((stage8_order_key(item) or " ").split()[0]), 0) for item in success)
+    free_available = get_free_registration_balance(member_id)
+    free_pcs_used = min(free_available, len(success))
+    free_discount = 0
+    for item in success[:free_pcs_used]:
+        phone = (stage8_order_key(item) or " ").split()[0]
+        provider_key = phone_provider.get(phone)
+        free_discount += int(price_map.get(provider_key, 0))
+    charge = max(0, raw_charge - free_discount)
     bal = get_balance(member_id)
     wallet_used = min(bal, charge)
     due = charge - wallet_used
     details = "SUKSES\n" + "\n".join(success) + "\nGAGAL\n" + "\n".join(failed)
+    if free_pcs_used:
+        details += f"\nBONUS_GRATIS_DIPAKAI={free_pcs_used} PCS; POTONGAN={free_discount}"
     if success and not failed:
         result_message = (
             "🎉 SELURUH NOMOR BERHASIL DIPROSES.\n"
@@ -4950,7 +4991,10 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         f"❌ <b>GAGAL ({len(failed)})</b>\n{failed_list}\n"
         "━━━━━━━━━━━━━━━━━━\n"
         "💳 <b>RINCIAN PEMBAYARAN</b>\n"
-        f"Biaya sukses: {format_rupiah(charge)}\n"
+        f"Biaya normal PCS sukses: {format_rupiah(raw_charge)}\n"
+        f"Bonus gratis dipakai: {free_pcs_used} PCS\n"
+        f"Potongan bonus: {format_rupiah(free_discount)}\n"
+        f"Biaya setelah bonus: {format_rupiah(charge)}\n"
         f"Saldo terpakai: {format_rupiah(wallet_used)}\n"
         f"Sisa pembayaran: {format_rupiah(due)}\n"
         f"💰 Sisa saldo: <b>{format_rupiah(remaining_balance)}</b>\n"
@@ -4984,6 +5028,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         _new_balance, finalized = finalize_order_once(
             f"debit:{order_ref}", member_id, wallet_used,
             (member_id, order["name"], charge, wallet_used, due, len(success), len(failed), details, int(due == 0)),
+            free_pcs_used=free_pcs_used,
         )
     except ValueError:
         await q.message.reply_text("❌ Saldo berubah dan tidak mencukupi. Rekap tidak diselesaikan; periksa saldo dan hubungi admin.")
