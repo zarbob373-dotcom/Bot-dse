@@ -584,32 +584,92 @@ def group_order_keyboards() -> tuple[InlineKeyboardMarkup, InlineKeyboardMarkup]
         return InlineKeyboardMarkup(unavailable), InlineKeyboardMarkup(unavailable)
     return InlineKeyboardMarkup(normal_rows), InlineKeyboardMarkup(vip_rows)
 
+def build_typewriter_notice_gif() -> io.BytesIO:
+    """Render seluruh teks panel utama sebagai GIF typewriter yang berulang."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    lines = [
+        "🤖 BIOMETRIK DSE",
+        "━━━━━━━━━━━━━━━━━━",
+        "👑 PANEL LAYANAN MEMBER",
+        "",
+        "Pilih layanan melalui tombol di bawah pesan ini.",
+        "",
+        "🛒 ORDER: pilih provider dan mode NORMAL/VIP melalui grup, lalu lanjutkan pengiriman LIST di chat pribadi bot.",
+        "",
+        "🔐 PRIVASI & KEAMANAN",
+        "Dilarang mengirim nomor telepon atau LIST di grup. Jangan pernah membagikan PIN, kata sandi, atau kode OTP.",
+        "━━━━━━━━━━━━━━━━━━",
+    ]
+    full_text = "\n".join(lines)
+    width, padding = 720, 34
+    try:
+        font = ImageFont.truetype("DejaVuSans.ttf", 27)
+        title_font = ImageFont.truetype("DejaVuSans-Bold.ttf", 30)
+    except OSError:
+        font = ImageFont.load_default()
+        title_font = font
+
+    # Bungkus baris sesuai lebar kanvas agar tetap terbaca di ponsel.
+    probe = Image.new("RGB", (width, 100), "#080808")
+    probe_draw = ImageDraw.Draw(probe)
+    wrapped = []
+    for paragraph in lines:
+        if not paragraph:
+            wrapped.append("")
+            continue
+        words = paragraph.split(" ")
+        current = ""
+        for word in words:
+            candidate = word if not current else current + " " + word
+            if probe_draw.textbbox((0, 0), candidate, font=font)[2] <= width - 2 * padding:
+                current = candidate
+            else:
+                if current:
+                    wrapped.append(current)
+                current = word
+        if current:
+            wrapped.append(current)
+
+    full_text = "\n".join(wrapped)
+    line_height = 43
+    height = max(360, padding * 2 + len(wrapped) * line_height)
+    frames = []
+    # Satu frame untuk setiap tambahan karakter: efek ketikan huruf/angka satu per satu.
+    for index in range(1, len(full_text) + 1):
+        canvas = Image.new("RGB", (width, height), "#080808")
+        draw = ImageDraw.Draw(canvas)
+        draw.rounded_rectangle((12, 12, width - 12, height - 12), radius=24, outline="#C9A227", width=3)
+        visible = full_text[:index]
+        y = padding
+        for line_no, line in enumerate(visible.split("\n")):
+            use_font = title_font if line_no in (0, 2) else font
+            color = "#E5C45A" if line_no in (0, 2) else "#F5F1E5"
+            draw.text((padding, y), line, font=use_font, fill=color)
+            y += line_height
+        frames.append(canvas)
+    # Tahan frame akhir sebentar, lalu ulangi dari awal.
+    frames.extend([frames[-1]] * 18)
+    output = io.BytesIO()
+    frames[0].save(
+        output, format="GIF", save_all=True, append_images=frames[1:],
+        duration=55, loop=0, optimize=True, disposal=2,
+    )
+    output.seek(0)
+    output.name = "notifikasi_utama_typewriter.gif"
+    return output
+
+
 async def upsert_group_announcement(
     message, context: ContextTypes.DEFAULT_TYPE, chat_id_override: int | None = None
 ) -> None:
-    """Keep one reusable group announcement per chat instead of stacking replies."""
+    """Kirim panel utama sebagai GIF ketikan dengan tombol layanan tetap terpasang."""
     chat_id = int(chat_id_override if chat_id_override is not None else message.chat_id)
     key = f"group_announcement_message:{chat_id}"
+
     def private_panel_url(action: str) -> str:
         return f"https://t.me/{BOT_USERNAME}?start=panel_{action}"
 
-    text = (
-        "<i>" +
-
-        "🤖 <b>BIOMETRIK DSE</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        "👑 <b>PANEL LAYANAN MEMBER</b>\n\n"
-        "Pilih layanan melalui tombol di bawah pesan ini.\n\n"
-        "🛒 <b>ORDER:</b> pilih provider dan mode NORMAL/VIP melalui grup, "
-        "lalu lanjutkan pengiriman LIST di chat pribadi bot.\n\n"
-        "🔐 <b>PRIVASI &amp; KEAMANAN</b>\n"
-        "Dilarang mengirim nomor telepon atau LIST di grup. "
-        "Jangan pernah membagikan PIN, kata sandi, atau kode OTP.\n"
-        "━━━━━━━━━━━━━━━━━━" +
-        "</i>"
-    )
-    # Telegram tidak menyediakan warna emas kustom untuk tombol inline.
-    # Biarkan gaya tombol mengikuti tema Telegram; identitas emas ada pada poster panel.
     keyboard = InlineKeyboardMarkup([
         [
             InlineKeyboardButton("🛒 ORDER", callback_data="group:order"),
@@ -634,33 +694,17 @@ async def upsert_group_announcement(
         try:
             await context.bot.delete_message(chat_id=chat_id, message_id=int(previous_id))
         except Exception:
-            logger.info("Pengumuman grup lama %s tidak dapat dihapus; melanjutkan pembaruan.", previous_id)
+            logger.info("Panel grup lama %s tidak dapat dihapus; melanjutkan pembaruan.", previous_id)
 
     reply_to = getattr(message, "message_id", None) if message is not None else None
-    try:
-        if not POSTER_PATH.is_file():
-            raise FileNotFoundError(f"Poster menu tidak ditemukan: {POSTER_PATH.name}")
-        with POSTER_PATH.open("rb") as poster:
-            sent = await context.bot.send_photo(
-                chat_id=chat_id,
-                photo=poster,
-                caption=text,
-                parse_mode=ParseMode.HTML,
-                reply_markup=keyboard,
-                reply_to_message_id=reply_to,
-                allow_sending_without_reply=True,
-            )
-    except Exception:
-        logger.warning("Poster menu grup tidak tersedia; memakai panel teks.", exc_info=True)
-        sent = await context.bot.send_message(
-            chat_id=chat_id,
-            text=text,
-            parse_mode=ParseMode.HTML,
-            reply_markup=keyboard,
-            disable_web_page_preview=True,
-            reply_to_message_id=reply_to,
-            allow_sending_without_reply=True,
-        )
+    animation = build_typewriter_notice_gif()
+    sent = await context.bot.send_animation(
+        chat_id=chat_id,
+        animation=animation,
+        reply_markup=keyboard,
+        reply_to_message_id=reply_to,
+        allow_sending_without_reply=True,
+    )
     set_setting(key, str(sent.message_id))
 
 
