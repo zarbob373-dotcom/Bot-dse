@@ -2187,7 +2187,10 @@ async def notify_members_new_promo(
     if not PROMO_GROUP_ID:
         logger.warning("Notifikasi animasi grup tidak dikirim: PROMO_GROUP_ID belum diatur.")
         return
-    bot = context if hasattr(context, "send_animation") else context.bot
+    bot = context.bot if hasattr(context, "bot") else context
+    job_queue = getattr(context, "job_queue", None) or getattr(
+        getattr(context, "application", None), "job_queue", None
+    )
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
         previous = conn.execute("SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1").fetchone()
@@ -2219,23 +2222,22 @@ async def notify_members_new_promo(
         chat_id=int(PROMO_GROUP_ID), animation=animation, caption=caption,
         parse_mode=ParseMode.HTML, reply_markup=keyboard,
     )
-    if hasattr(bot, "job_queue") and bot.job_queue:
-        bot.job_queue.run_once(
+    if job_queue:
+        job_queue.run_once(
             delete_group_animation_notice, when=60,
             data={"chat_id": int(sent.chat_id), "message_id": int(sent.message_id)},
             name=f"delete_group_animation_{sent.message_id}",
         )
-    elif hasattr(bot, "application") and bot.application and bot.application.job_queue:
-        bot.application.job_queue.run_once(
-            delete_group_animation_notice, when=60,
-            data={"chat_id": int(sent.chat_id), "message_id": int(sent.message_id)},
-            name=f"delete_group_animation_{sent.message_id}",
-        )
+    else:
+        logger.error("Penghapusan GIF grup tidak terjadwal: JobQueue tidak tersedia.")
     if previous and (int(previous[0]), int(previous[1])) != (int(sent.chat_id), int(sent.message_id)):
         try:
             await bot.delete_message(chat_id=int(previous[0]), message_id=int(previous[1]))
-        except Exception:
-            logger.warning("Notifikasi lama tidak dapat dihapus.", exc_info=True)
+        except Exception as exc:
+            if "Message to delete not found" in str(exc):
+                logger.info("Notifikasi lama sudah terhapus sebelum penggantian.")
+            else:
+                logger.warning("Notifikasi lama tidak dapat dihapus.", exc_info=True)
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute(
             "INSERT INTO group_animation_notice(slot,chat_id,message_id) VALUES(1,?,?) "
