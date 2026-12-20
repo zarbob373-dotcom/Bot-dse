@@ -2644,12 +2644,16 @@ async def admin_reply_keyboard_handler(update: Update, context: ContextTypes.DEF
     if not action:
         return
     class _Query:
-        data = "admin:" + action
-        from_user = user
-        message = message
+        def __init__(self, data, from_user, message):
+            self.data = data
+            self.from_user = from_user
+            self.message = message
+
         async def answer(self):
             return None
-    await admin_menu_callback(type("AdminMenuUpdate", (), {"callback_query": _Query()})(), context)
+
+    query = _Query("admin:" + action, user, message)
+    await admin_menu_callback(type("AdminMenuUpdate", (), {"callback_query": query})(), context)
 
 
 async def member_reply_keyboard_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
