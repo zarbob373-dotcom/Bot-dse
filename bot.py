@@ -2634,14 +2634,16 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         else "⚠️ SEGERA LUNASI PEMBAYARAN ANDA."
     )
     format_rupiah = lambda amount: f"Rp{int(amount):,}".replace(",", ".")
+    remaining_balance = max(0, bal - wallet_used)
     text = (
         "📋 <b>REKAP ORDER BIOMETRIK DSE</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
         f"✅ Sukses: <b>{len(success)}</b> | ❌ Gagal: <b>{len(failed)}</b>\n\n"
-        "💳 <b>PEMBAYARAN</b>\n"
+        "💳 <b>RINCIAN PEMBAYARAN</b>\n"
         f"Biaya sukses: {format_rupiah(charge)}\n"
         f"Saldo terpakai: {format_rupiah(wallet_used)}\n"
-        f"Sisa bayar: {format_rupiah(due)}\n"
+        f"Sisa pembayaran: {format_rupiah(due)}\n"
+        f"💰 Sisa saldo: <b>{format_rupiah(remaining_balance)}</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
         + payment_message
     )
