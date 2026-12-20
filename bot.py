@@ -65,6 +65,10 @@ def init_db() -> None:
             remaining_due INTEGER NOT NULL, success_count INTEGER NOT NULL,
             failed_count INTEGER NOT NULL, details TEXT NOT NULL, is_paid INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS stage8_dues_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, recap_id INTEGER NOT NULL UNIQUE,
+            member_id INTEGER NOT NULL, amount INTEGER NOT NULL, admin_id INTEGER NOT NULL,
+            paid_at TEXT NOT NULL)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS finance_income (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             ref TEXT NOT NULL UNIQUE,
@@ -4490,22 +4494,128 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     persist_pending("order", member_id, None)
 
 
+def stage8_dues_keyboard(rows: list[tuple], page: int = 0) -> InlineKeyboardMarkup:
+    page_size = 6
+    start = page * page_size
+    current = rows[start:start + page_size]
+    buttons = []
+    for rid, member_id, name, due, created_at in current:
+        label = (name or f"Member {member_id}")[:18]
+        buttons.append([InlineKeyboardButton(
+            f"🧾 {label} · {format_rupiah(int(due))}",
+            callback_data=f"stage8:paid:{rid}",
+        )])
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton("⬅️ Sebelumnya", callback_data=f"stage8:dues:{page-1}"))
+    if start + page_size < len(rows):
+        nav.append(InlineKeyboardButton("Berikutnya ➡️", callback_data=f"stage8:dues:{page+1}"))
+    if nav:
+        buttons.append(nav)
+    buttons.append([InlineKeyboardButton("📜 RIWAYAT PELUNASAN", callback_data="stage8:dues:history")])
+    buttons.append([InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")])
+    return InlineKeyboardMarkup(buttons)
+
+
 async def stage8_dues_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
-    if not q:
+    if not q or not q.data or not q.message:
         return
-    if q.from_user.id not in ADMIN_IDS:
-        await q.answer("Khusus admin.", show_alert=True); return
+    if q.from_user.id not in ADMIN_IDS or q.message.chat.type != "private":
+        await q.answer("Khusus admin melalui chat pribadi.", show_alert=True)
+        return
     await q.answer()
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
-        rows = conn.execute("SELECT id,member_id,member_name,remaining_due FROM stage8_recap WHERE is_paid=0 ORDER BY id").fetchall()
-    if not rows:
-        await q.message.reply_text("Tidak ada sisa pembayaran.")
+    action = q.data.split(":")[2] if len(q.data.split(":")) > 2 else "0"
+    if action == "history":
+        with sqlite3.connect(DB_PATH) as conn:
+            rows = conn.execute(
+                "SELECT recap_id,member_id,amount,admin_id,paid_at FROM stage8_dues_payments ORDER BY id DESC LIMIT 30"
+            ).fetchall()
+        lines = ["📜 RIWAYAT PELUNASAN TAGIHAN", "━━━━━━━━━━━━━━━━━━"]
+        if not rows:
+            lines.append("Belum ada pelunasan yang tercatat.")
+        for recap_id, member_id, amount, admin_id, paid_at in rows:
+            lines.append(
+                f"\n✅ Rekap #{recap_id} · Member {member_id}"
+                f"\nNominal: {format_rupiah(int(amount))}"
+                f"\nWaktu: {paid_at} WIB"
+                f"\nAdmin: {admin_id}"
+            )
+        await q.message.edit_text(
+            "\n".join(lines),
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("⬅️ KEMBALI KE TAGIHAN", callback_data="stage8:dues:0")],
+                [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+            ]),
+        )
         return
-    for rid, mid, name, due in rows:
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("✅ TANDAI LUNAS", callback_data=f"stage8:paid:{rid}")]])
-        await q.message.reply_text(f"{name} ({mid})\nSisa bayar: Rp{due:,}".replace(",", "."), reply_markup=kb)
+    try:
+        page = max(0, int(action))
+    except ValueError:
+        page = 0
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute(
+            "SELECT id,member_id,member_name,remaining_due,created_at FROM stage8_recap "
+            "WHERE is_paid=0 AND remaining_due>0 ORDER BY id DESC"
+        ).fetchall()
+        total_due = sum(int(row[3] or 0) for row in rows)
+    if not rows:
+        await q.message.edit_text(
+            "🧾 TAGIHAN MEMBER\n━━━━━━━━━━━━━━━━━━\n"
+            "✅ Tidak ada tagihan yang belum lunas.\n\n"
+            "Semua pembayaran yang tercatat sudah diselesaikan.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📜 RIWAYAT PELUNASAN", callback_data="stage8:dues:history")],
+                [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+            ]),
+        )
+        return
+    page_size = 6
+    page = min(page, max(0, (len(rows)-1)//page_size))
+    lines = [
+        "🧾 TAGIHAN MEMBER",
+        "━━━━━━━━━━━━━━━━━━",
+        f"Belum lunas: {len(rows)} tagihan",
+        f"Total sisa tagihan: {format_rupiah(total_due)}",
+        "",
+        "Pilih tagihan di bawah untuk memproses pelunasan:",
+    ]
+    for rid, member_id, name, due, created_at in rows[page*page_size:(page+1)*page_size]:
+        lines.append(
+            f"\n👤 {name or 'Member'} · ID {member_id}"
+            f"\n🧾 Rekap #{rid} · {created_at}"
+            f"\n💳 Sisa: {format_rupiah(int(due))}"
+        )
+    lines.append(f"\nHalaman {page+1} · Total {len(rows)} tagihan")
+    await q.message.edit_text(
+        "\n".join(lines),
+        reply_markup=stage8_dues_keyboard(rows, page),
+    )
+
+
+async def stage8_dues_callback_refresh(q, context) -> None:
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute(
+            "SELECT id,member_id,member_name,remaining_due,created_at FROM stage8_recap "
+            "WHERE is_paid=0 AND remaining_due>0 ORDER BY id DESC"
+        ).fetchall()
+        total_due = sum(int(row[3] or 0) for row in rows)
+    if not rows:
+        await q.message.reply_text(
+            "🧾 TAGIHAN MEMBER\n━━━━━━━━━━━━━━━━━━\n"
+            "✅ Tidak ada tagihan yang belum lunas.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📜 RIWAYAT PELUNASAN", callback_data="stage8:dues:history")],
+                [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+            ]),
+        )
+        return
+    await q.message.reply_text(
+        f"🧾 TAGIHAN MEMBER\nBelum lunas: {len(rows)}\nTotal: {format_rupiah(total_due)}",
+        reply_markup=stage8_dues_keyboard(rows, 0),
+    )
 
 
 async def stage8_paid_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -4526,11 +4636,16 @@ async def stage8_paid_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         paid_amount = int(row[2] or 0)
         conn.execute("UPDATE stage8_recap SET is_paid=1,remaining_due=0 WHERE id=? AND is_paid=0", (rid,))
         if paid_amount > 0:
+            conn.execute(
+                "INSERT OR IGNORE INTO stage8_dues_payments(recap_id,member_id,amount,admin_id,paid_at) VALUES(?,?,?,?,?)",
+                (rid, int(row[0]), paid_amount, int(q.from_user.id), now_jakarta_iso()),
+            )
             conn.execute("INSERT OR IGNORE INTO finance_income(ref,member_id,member_name,amount,category,note) VALUES(?,?,?,?,?,?)",
                          (f"dues:{rid}", int(row[0]), row[3] or "Member", paid_amount, "PELUNASAN ORDER", f"Pelunasan rekap #{rid}"))
         conn.commit()
     await context.bot.send_message(chat_id=row[0], text="✅ PEMBAYARAN DITERIMA.\nTERIMA KASIH TELAH BERLANGGANAN 🙏")
-    await q.message.reply_text(f"Member {row[0]} ditandai LUNAS. Pemasukan tercatat Rp{paid_amount:,}.".replace(",", "."))
+    await q.message.reply_text(f"Member {row[0]} ditandai LUNAS. Pemasukan tercatat {format_rupiah(paid_amount)}.".replace(",", "."))
+    await stage8_dues_callback_refresh(q, context)
 
 
 def extract_ocr_amount(text: str) -> int | None:
@@ -5101,7 +5216,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(stage6_admin_callback, pattern=r"^stage6:(amount|approve|reject):\d+$"))
     app.add_handler(CallbackQueryHandler(stage5_admin_callback, pattern=r"^stage5:(copy|process|cancel|reject):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail):\d+$"))
-    app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:0$"))
+    app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:(0|[1-9][0-9]*|history)$"))
     app.add_handler(CallbackQueryHandler(stage8_paid_callback, pattern=r"^stage8:paid:\d+$"))
     app.add_handler(MessageHandler(filters.Regex(r"^(🟦 PANEL MENU|🟨 PANEL ORDER)$"), member_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
