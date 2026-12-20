@@ -2635,20 +2635,15 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     )
     format_rupiah = lambda amount: f"Rp{int(amount):,}".replace(",", ".")
     text = (
-        "📋 REKAP ORDER BIOMETRIK DSE\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        f"✅ BERHASIL ({len(success)} nomor)\n"
-        + ("\n".join(success) if success else "Tidak ada nomor berhasil")
-        + "\n\n"
-        + f"❌ GAGAL ({len(failed)} nomor)\n"
-        + ("\n".join(failed) if failed else "Tidak ada nomor gagal")
-        + "\n\n━━━━━━━━━━━━━━━━━━\n"
-        + "💳 RINCIAN PEMBAYARAN\n"
-        + f"Biaya nomor sukses : {format_rupiah(charge)}\n"
-        + f"Saldo terpakai      : {format_rupiah(wallet_used)}\n"
-        + f"Sisa pembayaran    : {format_rupiah(due)}\n"
-        + "━━━━━━━━━━━━━━━━━━\n\n"
-        + result_message + "\n\n" + payment_message
+        "📋 <b>REKAP ORDER BIOMETRIK DSE</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"✅ Sukses: <b>{len(success)}</b> | ❌ Gagal: <b>{len(failed)}</b>\n\n"
+        "💳 <b>PEMBAYARAN</b>\n"
+        f"Biaya sukses: {format_rupiah(charge)}\n"
+        f"Saldo terpakai: {format_rupiah(wallet_used)}\n"
+        f"Sisa bayar: {format_rupiah(due)}\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        + payment_message
     )
     # Jangan potong saldo sebelum Telegram mengonfirmasi rekap terkirim.
     if member_id in STAGE8_SENDING:
@@ -2656,7 +2651,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
     STAGE8_SENDING.add(member_id)
     try:
-        await safe_send_message(context.bot, chat_id=member_id, text=text)
+        await safe_send_message(context.bot, chat_id=member_id, text=text, parse_mode=ParseMode.HTML)
     except Exception as exc:
         logger.exception("Gagal mengirim rekap ke member %s", member_id)
         await q.message.reply_text(
