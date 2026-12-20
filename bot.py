@@ -608,9 +608,12 @@ def toggle_provider_promo(promo_id: int) -> bool:
 
 def parse_provider_promo_datetime(raw: str) -> str | None:
     try:
-        parsed = dt_datetime.strptime(raw.strip(), "%d-%m-%Y %H:%M").replace(tzinfo=JAKARTA_TZ)
+        # Telegram/mobile keyboards may insert spaces around '-' and ':'.
+        # Normalize those spaces before strict date-time validation.
+        normalized = re.sub(r"\\s*([-:])\\s*", r"\\1", str(raw or "").strip())
+        parsed = dt_datetime.strptime(normalized, "%d-%m-%Y %H:%M").replace(tzinfo=JAKARTA_TZ)
         return parsed.isoformat(timespec="minutes")
-    except ValueError:
+    except (TypeError, ValueError):
         return None
 
 
