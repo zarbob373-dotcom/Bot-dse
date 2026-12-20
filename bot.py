@@ -739,31 +739,42 @@ async def process_member_reward_milestones(bot, member_id: int) -> None:
 
 
 async def publish_member_rewards_campaign(bot) -> None:
-    """Keep one rewards campaign message visible and refresh its content every 2 hours."""
+    """Publish the current admin-managed reward tiers to the group."""
     if not PROMO_GROUP_ID:
         return
-    campaign = (
-        "🎁 <b>HADIAH MEMBER BIOMETRIK DSE</b>\n"
-        "✨ <b>GRATIS REGISTRASI PCS!</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        "Semakin banyak registrasi sukses, semakin besar hadiah PCS gratis yang bisa kamu dapatkan!\n\n"
-        "🏅 <b>DAFTAR HADIAH MEMBER</b>\n"
-        "🥉 10 PCS sukses → <b>GRATIS 1 PCS</b>\n"
-        "🥈 25 PCS sukses → <b>GRATIS 3 PCS</b>\n"
-        "🥇 50 PCS sukses → <b>GRATIS 5 PCS</b>\n"
-        "💎 100 PCS sukses → <b>GRATIS 10 PCS</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        "📌 <b>KETENTUAN HADIAH</b>\n"
-        "✅ Hanya registrasi yang berhasil dihitung.\n"
-        "🤖 Hadiah dicatat otomatis setelah rekap order selesai.\n"
-        "🎯 Setiap tingkatan hadiah diberikan satu kali.\n"
-        "🎁 Hadiah berupa PCS gratis registrasi, bukan uang atau saldo.\n"
-        "💰 Bonus otomatis mengurangi tagihan order berikutnya.\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        "📲 <b>CEK PROGRES HADIAH</b>\n"
-        "Buka <b>PANEL MENU</b> → 🎁 <b>HADIAH MEMBER</b>\n"
-        "🔥 Terus tingkatkan registrasi suksesmu dan kumpulkan PCS gratis!"
-    )
+    tiers = get_member_reward_tiers(active_only=True)
+    campaign_lines = [
+        "🎁 <b>HADIAH MEMBER BIOMETRIK DSE</b>",
+        "✨ <b>GRATIS REGISTRASI PCS!</b>",
+        "━━━━━━━━━━━━━━━━━━",
+        "",
+        "Semakin banyak registrasi sukses, semakin besar hadiah PCS gratis yang bisa kamu dapatkan!",
+        "",
+        "🏅 <b>DAFTAR HADIAH MEMBER</b>",
+    ]
+    if tiers:
+        for _key, label, target, free_pcs in tiers:
+            campaign_lines.append(
+                f"{html.escape(label)} · {target} PCS sukses → <b>GRATIS {free_pcs} PCS</b>"
+            )
+    else:
+        campaign_lines.append("Saat ini belum ada tingkatan hadiah yang aktif.")
+    campaign_lines += [
+        "━━━━━━━━━━━━━━━━━━",
+        "",
+        "📌 <b>KETENTUAN HADIAH</b>",
+        "✅ Hanya registrasi yang berhasil dihitung.",
+        "🤖 Hadiah dicatat otomatis setelah rekap order selesai.",
+        "🎯 Setiap tingkatan hadiah diberikan satu kali.",
+        "🎁 Hadiah berupa PCS gratis registrasi, bukan uang atau saldo.",
+        "💰 Bonus otomatis mengurangi tagihan order berikutnya.",
+        "━━━━━━━━━━━━━━━━━━",
+        "",
+        "📲 <b>CEK PROGRES HADIAH</b>",
+        "Buka <b>PANEL MENU</b> → 🎁 <b>HADIAH MEMBER</b>",
+        "🔥 Terus tingkatkan registrasi suksesmu dan kumpulkan PCS gratis!",
+    ]
+    campaign = "\\n".join(campaign_lines)
     message_id = get_setting("member_free_registration_campaign_message_id", "")
     try:
         if message_id:
@@ -772,7 +783,7 @@ async def publish_member_rewards_campaign(bot) -> None:
                     chat_id=int(PROMO_GROUP_ID), message_id=int(message_id),
                     text=campaign, parse_mode=ParseMode.HTML,
                 )
-                logger.info("Promosi hadiah member grup diperbarui.")
+                logger.info("Promosi hadiah member grup diperbarui sesuai pengaturan admin.")
                 return
             except Exception:
                 logger.info("Pesan promosi hadiah lama tidak dapat diedit; mengirim pesan baru.")
@@ -780,9 +791,10 @@ async def publish_member_rewards_campaign(bot) -> None:
             chat_id=int(PROMO_GROUP_ID), text=campaign, parse_mode=ParseMode.HTML
         )
         set_setting("member_free_registration_campaign_message_id", str(sent.message_id))
-        logger.info("Promosi hadiah member dipublikasikan di grup.")
+        logger.info("Promosi hadiah member dipublikasikan di grup sesuai pengaturan admin.")
     except Exception:
         logger.exception("Gagal memperbarui promosi hadiah member di grup.")
+
 
 
 
@@ -3289,6 +3301,7 @@ async def receive_member_reward_input(update: Update, context: ContextTypes.DEFA
                 (tier_key,label,target,bonus),
             )
     context.user_data.pop("member_reward_draft", None)
+    await publish_member_rewards_campaign(context.bot)
     await message.reply_text(
         "✅ <b>TINGKATAN HADIAH BERHASIL DISIMPAN</b>\n\n"
         f"{html.escape(label)}\nTarget: <b>{target} PCS sukses</b>\nBonus: <b>{bonus} PCS gratis</b>\n\n"
