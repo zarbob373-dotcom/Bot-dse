@@ -1976,10 +1976,10 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         context.user_data["special_promo_input_mode"] = "create" if action == "promo_create" else "edit"
         title = "BUAT PROMO BARU" if action == "promo_create" else "EDIT PROMO AKTIF"
         await q.message.reply_text(
-            f"🎁 <b>{title}</b>\\n\\n"
-            "Kirim teks/caption promo yang ingin ditampilkan di grup. Maksimal 900 karakter.\\n"
-            "Promo akan diposting setelah disimpan, lalu otomatis dihapus dari grup setelah 10 menit.\\n"
-            "Jadwal promo dasar setiap 2 jam tetap berjalan dan tidak berubah.\\n\\n"
+            f"🎁 <b>{title}</b>\n\n"
+            "Kirim teks/caption promo yang ingin ditampilkan di grup. Maksimal 900 karakter.\n"
+            "Promo akan diposting setelah disimpan, lalu otomatis dihapus dari grup setelah 10 menit.\n"
+            "Jadwal promo dasar setiap 2 jam tetap berjalan dan tidak berubah.\n\n"
             "Ketik /batal untuk membatalkan.",
             parse_mode=ParseMode.HTML,
             reply_markup=cancel_keyboard(),
@@ -2370,8 +2370,8 @@ async def receive_special_promo_text(update: Update, context: ContextTypes.DEFAU
     await post_special_group_promo(context)
     action_label = "dibuat dan dikirim ke grup" if input_mode == "create" else "diperbarui dan diposting ulang ke grup"
     await message.reply_text(
-        f"✅ Promo khusus berhasil {action_label}.\\n"
-        "Pesan promo grup dijadwalkan terhapus otomatis setelah 10 menit.\\n"
+        f"✅ Promo khusus berhasil {action_label}.\n"
+        "Pesan promo grup dijadwalkan terhapus otomatis setelah 10 menit.\n"
         "Jadwal promo dasar setiap 2 jam tetap berjalan tanpa perubahan.",
         reply_markup=admin_main_keyboard(),
     )
