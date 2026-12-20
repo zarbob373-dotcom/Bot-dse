@@ -585,78 +585,62 @@ def group_order_keyboards() -> tuple[InlineKeyboardMarkup, InlineKeyboardMarkup]
     return InlineKeyboardMarkup(normal_rows), InlineKeyboardMarkup(vip_rows)
 
 def build_typewriter_notice_gif() -> io.BytesIO:
-    """Render seluruh teks panel utama sebagai GIF typewriter yang berulang."""
+    """Buat GIF dari poster menu gold dengan teks marquee yang berjalan."""
     from PIL import Image, ImageDraw, ImageFont
 
-    lines = [
-        "🤖 BIOMETRIK DSE",
-        "━━━━━━━━━━━━━━━━━━",
-        "👑 PANEL LAYANAN MEMBER",
-        "",
-        "Pilih layanan melalui tombol di bawah pesan ini.",
-        "",
-        "🛒 ORDER: pilih provider dan mode NORMAL/VIP melalui grup, lalu lanjutkan pengiriman LIST di chat pribadi bot.",
-        "",
-        "🔐 PRIVASI & KEAMANAN",
-        "Dilarang mengirim nomor telepon atau LIST di grup. Jangan pernah membagikan PIN, kata sandi, atau kode OTP.",
-        "━━━━━━━━━━━━━━━━━━",
-    ]
-    full_text = "\n".join(lines)
-    width, padding = 720, 38
+    # Poster asli tetap menjadi latar; animasi hanya berupa pita pesan berjalan.
+    if POSTER_PATH.is_file():
+        background = Image.open(POSTER_PATH).convert("RGB")
+    else:
+        background = Image.new("RGB", (720, 900), "#080808")
+        fallback_draw = ImageDraw.Draw(background)
+        fallback_draw.rounded_rectangle((12, 12, 708, 888), radius=28, outline="#C9A227", width=5)
+        fallback_draw.text((360, 300), "BIOMETRIK DSE", fill="#E5C45A", anchor="mm")
+
+    width = 720
+    height = max(480, int(background.height * width / background.width))
+    background = background.resize((width, height), Image.Resampling.LANCZOS)
     try:
-        font = ImageFont.truetype("DejaVuSans.ttf", 35)
-        title_font = ImageFont.truetype("DejaVuSans-Bold.ttf", 39)
+        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 27)
     except OSError:
-        font = ImageFont.load_default()
-        title_font = font
+        try:
+            font = ImageFont.truetype("DejaVuSans-Bold.ttf", 27)
+        except OSError:
+            font = ImageFont.load_default()
 
-    # Bungkus baris sesuai lebar kanvas agar tetap terbaca di ponsel.
-    probe = Image.new("RGB", (width, 100), "#080808")
-    probe_draw = ImageDraw.Draw(probe)
-    wrapped = []
-    for paragraph in lines:
-        if not paragraph:
-            wrapped.append("")
-            continue
-        words = paragraph.split(" ")
-        current = ""
-        for word in words:
-            candidate = word if not current else current + " " + word
-            if probe_draw.textbbox((0, 0), candidate, font=font)[2] <= width - 2 * padding:
-                current = candidate
-            else:
-                if current:
-                    wrapped.append(current)
-                current = word
-        if current:
-            wrapped.append(current)
-
-    full_text = "\n".join(wrapped)
-    line_height = 54
-    height = max(420, padding * 2 + len(wrapped) * line_height)
+    message = (
+        "BIOMETRIK DSE   ✦   PILIH LAYANAN MELALUI TOMBOL   ✦   "
+        "ORDER: PILIH PROVIDER DAN MODE NORMAL/VIP   ✦   "
+        "KIRIM LIST HANYA MELALUI CHAT PRIBADI BOT   ✦   "
+        "JAGA PRIVASI: JANGAN BAGIKAN PIN, PASSWORD, ATAU OTP   ✦   "
+        "HUBUNGI ADMIN JIKA MEMERLUKAN BANTUAN   ✦   "
+    )
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    text_width = probe.textbbox((0, 0), message, font=font)[2]
+    band_height = 76
+    band_top = height - band_height - 24
     frames = []
-    # Satu frame untuk setiap tambahan karakter: efek ketikan huruf/angka satu per satu.
-    for index in range(1, len(full_text) + 1):
-        canvas = Image.new("RGB", (width, height), "#080808")
-        draw = ImageDraw.Draw(canvas)
-        draw.rounded_rectangle((12, 12, width - 12, height - 12), radius=24, outline="#C9A227", width=3)
-        visible = full_text[:index]
-        y = padding
-        for line_no, line in enumerate(visible.split("\n")):
-            use_font = title_font if line_no in (0, 2) else font
-            color = "#E5C45A" if line_no in (0, 2) else "#F5F1E5"
-            draw.text((padding, y), line, font=use_font, fill=color)
-            y += line_height
-        frames.append(canvas)
-    # Tahan frame akhir sebentar, lalu ulangi dari awal.
-    frames.extend([frames[-1]] * 18)
+    frame_count = 36
+    for frame_index in range(frame_count):
+        frame = background.copy().convert("RGBA")
+        overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+        draw.rounded_rectangle(
+            (14, band_top, width - 14, height - 18),
+            radius=18, fill=(5, 5, 5, 220), outline=(201, 162, 39, 255), width=3
+        )
+        x = width - ((frame_index * 24) % (text_width + width))
+        draw.text((x, band_top + 20), message, font=font, fill=(245, 220, 130, 255))
+        frame = Image.alpha_composite(frame, overlay).convert("RGB")
+        frames.append(frame)
+
     output = io.BytesIO()
     frames[0].save(
         output, format="GIF", save_all=True, append_images=frames[1:],
-        duration=55, loop=0, optimize=True, disposal=2,
+        duration=70, loop=0, optimize=True, disposal=2,
     )
     output.seek(0)
-    output.name = "notifikasi_utama_typewriter.gif"
+    output.name = "biometrik_dse_poster_gold_marquee.gif"
     return output
 
 
