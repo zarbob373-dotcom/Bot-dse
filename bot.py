@@ -4287,6 +4287,14 @@ async def post_init(app: Application) -> None:
         # Pasang GIF notifikasi segera tanpa menunggu jadwal promo pertama.
         try:
             await notify_members_new_promo(app.bot, "NOTIFIKASI BOT AKTIF")
+            import sqlite3
+            with sqlite3.connect(DB_PATH) as conn:
+                row = conn.execute(
+                    "SELECT message_id FROM group_animation_notice WHERE slot=1"
+                ).fetchone()
+            if row:
+                set_setting("group_rotation_message_id", str(int(row[0])))
+                set_setting("group_rotation_last_type", "gif")
         except Exception:
             logger.exception("Gagal mengirim GIF awal ke grup; periksa PROMO_GROUP_ID dan izin kirim animasi.")
     elif not PROMO_GROUP_ID:
