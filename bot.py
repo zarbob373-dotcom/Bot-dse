@@ -2682,6 +2682,9 @@ async def admin_provider_callback(update: Update, context: ContextTypes.DEFAULT_
     parts = q.data.split(":")
     action = parts[1]
     key = parts[2] if len(parts) > 2 else ""
+    if action == "list":
+        await q.message.edit_text(provider_status_panel_text(), parse_mode=ParseMode.HTML, reply_markup=provider_status_panel_keyboard())
+        return
     if key not in PROVIDERS:
         await q.message.edit_text("Provider tidak dikenal.", reply_markup=provider_status_panel_keyboard())
         return
@@ -2705,10 +2708,6 @@ async def admin_provider_callback(update: Update, context: ContextTypes.DEFAULT_
             rows.append([InlineKeyboardButton("✅ KEMBALI NORMAL", callback_data=f"adminprov:restore:{key}")])
         rows.append([InlineKeyboardButton("⬅️ DAFTAR PROVIDER", callback_data="adminprov:list")])
         await q.message.edit_text(detail, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
-        return
-
-    if action == "list":
-        await q.message.edit_text(provider_status_panel_text(), parse_mode=ParseMode.HTML, reply_markup=provider_status_panel_keyboard())
         return
 
     if action == "outage":
@@ -4557,7 +4556,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(list_review_callback, pattern=r"^list:(edit|send|cancel)$"))
     app.add_handler(CallbackQueryHandler(admin_provider_promo_callback, pattern=r"^adminpromo:"))
     app.add_handler(CallbackQueryHandler(admin_menu_callback, pattern=r"^admin:"))
-    app.add_handler(CallbackQueryHandler(admin_provider_callback, pattern=r"^adminprov:(select|outage|reason|restore|confirm|cancel|list):(im3|3id|smartfren|xl_axis)(?::(network|registration|maintenance|other))?$"))
+    app.add_handler(CallbackQueryHandler(admin_provider_callback, pattern=r"^adminprov:(list|select|outage|reason|restore|confirm|cancel)(?::(im3|3id|smartfren|xl_axis))?(?::(network|registration|maintenance|other))?$"))
     app.add_handler(CallbackQueryHandler(admin_price_callback, pattern=r"^adminprice:set:(im3|3id|smartfren|xl_axis):(normal|vip)$"))
     app.add_handler(CommandHandler("batal", cancel_command))
     app.add_handler(CallbackQueryHandler(provider_selected, pattern=r"^provider:"))
