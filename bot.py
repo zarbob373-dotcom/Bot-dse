@@ -2313,12 +2313,12 @@ async def member_reply_keyboard_handler(update: Update, context: ContextTypes.DE
             return f"https://t.me/{BOT_USERNAME}?start=panel_{action}"
         keyboard = InlineKeyboardMarkup([
             [InlineKeyboardButton("💰 SALDO", url=private_url("balance")),
-             InlineKeyboardButton("💳 TOP UP", url=private_url("topup"))],
-            [InlineKeyboardButton("📋 RIWAYAT ORDER", url=private_url("history")),
-             InlineKeyboardButton("🧾 RIWAYAT TOP UP", url=private_url("topup_history"))],
-            [InlineKeyboardButton("🎫 CEK ANTRIAN", url=private_url("queue")),
+             InlineKeyboardButton("💳 TOP UP", callback_data="gmenu:topup")],
+            [InlineKeyboardButton("📋 RIWAYAT ORDER", callback_data="gmenu:history"),
+             InlineKeyboardButton("🧾 RIWAYAT TOP UP", callback_data="gmenu:topup_history")],
+            [InlineKeyboardButton("🎫 CEK ANTRIAN", callback_data="gmenu:queue"),
              InlineKeyboardButton("👤 PROFIL", url=private_url("profile"))],
-            [InlineKeyboardButton("💬 BANTUAN ADMIN", url=private_url("contact"))],
+            [InlineKeyboardButton("💬 BANTUAN ADMIN", callback_data="gmenu:contact")],
         ])
         await message.reply_text(
             "🤖 <b>BIOMETRIK DSE — PANEL MENU</b>\n\nData pribadi dibuka di chat pribadi masing-masing:",
@@ -2382,6 +2382,65 @@ async def order_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         parse_mode=ParseMode.HTML,
         reply_markup=provider_keyboard(uid, vip=vip),
     )
+
+
+async def group_member_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Tampilkan seluruh panel non-pribadi langsung di grup."""
+    q = update.callback_query
+    if not q or not q.data or not q.message:
+        return
+    if q.message.chat.type not in {"group", "supergroup"}:
+        await q.answer("Gunakan tombol PANEL MENU di grup.", show_alert=True)
+        return
+    await q.answer()
+    uid = q.from_user.id
+    action = q.data.split(":", 1)[1]
+    if action == "topup":
+        await q.message.reply_text(
+            "💳 <b>TOP UP SALDO MEMBER</b>\n\n"
+            "Pengajuan top up akan diproses setelah bukti pembayaran diperiksa admin. "
+            "Untuk menjaga privasi nominal dan bukti pembayaran, kirim detail pembayaran melalui chat pribadi bot.",
+            parse_mode=ParseMode.HTML,
+        )
+    elif action == "history":
+        import sqlite3
+        with sqlite3.connect(DB_PATH) as conn:
+            rows = conn.execute(
+                "SELECT created_at,total_charge,success_count,failed_count,remaining_due FROM stage8_recap WHERE member_id=? ORDER BY id DESC LIMIT 10",
+                (uid,),
+            ).fetchall()
+        lines = ["📋 <b>RIWAYAT ORDER TERBARU</b>"]
+        if rows:
+            for created, total, ok, bad, due in rows:
+                lines.append(
+                    f"• {created} | {ok} sukses, {bad} gagal | Total Rp{int(total):,} | Sisa Rp{int(due):,}".replace(",", ".")
+                )
+        else:
+            lines.append("Belum ada riwayat order.")
+        await q.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+    elif action == "topup_history":
+        import sqlite3
+        with sqlite3.connect(DB_PATH) as conn:
+            rows = conn.execute(
+                "SELECT created_at,amount,ref FROM finance_income WHERE member_id=? AND category='TOP UP MEMBER' ORDER BY id DESC LIMIT 10",
+                (uid,),
+            ).fetchall()
+        lines = ["🧾 <b>RIWAYAT TOP UP TERBARU</b>"]
+        lines += [
+            f"• {created} | Rp{int(amount):,} | {str(ref)[-18:]}".replace(",", ".")
+            for created, amount, ref in rows
+        ] if rows else ["Belum ada riwayat top up."]
+        await q.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+    elif action == "queue":
+        await q.message.reply_text(member_queue_status_text(uid), parse_mode=ParseMode.HTML)
+    elif action == "contact":
+        await q.message.reply_text(
+            "💬 <b>BANTUAN ADMIN</b>\nTekan tombol di bawah untuk menghubungi admin.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")]
+            ]),
+        )
 
 
 async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -5548,6 +5607,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(group_panel_callback, pattern=r"^gpanel:(menu|promo)$"))
     app.add_handler(CallbackQueryHandler(group_order_callback, pattern=r"^group:order$"))
     app.add_handler(CallbackQueryHandler(group_order_mode_callback, pattern=r"^gpanel:(normal|vip)$"))
+    app.add_handler(CallbackQueryHandler(group_member_menu_callback, pattern=r"^gmenu:(topup|history|topup_history|queue|contact)$"))
     app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:"))
     app.add_handler(CallbackQueryHandler(order_panel_callback, pattern=r"^orderpanel:"))
     app.add_handler(CallbackQueryHandler(tutorial_done_callback, pattern=r"^tutorial:start$"))
