@@ -655,31 +655,42 @@ async def process_member_reward_milestones(bot, member_id: int) -> None:
 
 
 async def publish_member_rewards_campaign(bot) -> None:
-    """Publish the free-registration rewards campaign once in the group."""
-    if not PROMO_GROUP_ID or get_setting("member_free_registration_campaign_message_id", ""):
+    """Keep one rewards campaign message visible and refresh its content every 2 hours."""
+    if not PROMO_GROUP_ID:
         return
     campaign = (
-        "🎁 <b>PROGRAM GRATIS REGISTRASI PER PCS BIOMETRIK DSE!</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        "Kumpulkan registrasi yang berhasil diselesaikan dan dapatkan bonus gratis registrasi:\n\n"
-        "🥉 <b>10 PCS sukses</b> → GRATIS 1 PCS\n"
-        "🥈 <b>25 PCS sukses</b> → GRATIS 3 PCS\n"
-        "🥇 <b>50 PCS sukses</b> → GRATIS 5 PCS\n"
-        "💎 <b>100 PCS sukses</b> → GRATIS 10 PCS\n\n"
-        "🤖 Hitungan dan pencatatan hadiah dilakukan otomatis setelah rekap order selesai. "
-        "Registrasi gagal atau belum selesai tidak dihitung. Setiap tingkatan hanya diberikan satu kali.\n"
-        "🎟️ Hadiah berupa PCS gratis registrasi, bukan saldo atau uang tunai. "
-        "Bonus otomatis dipakai untuk mengurangi tagihan order berikutnya.\n"
-        "📲 Buka 🟦 PANEL MENU → 🎁 HADIAH MEMBER untuk melihat progres."
+        "🎁 <b>HADIAH MEMBER BIOMETRIK DSE — GRATIS REGISTRASI!</b>\\n"
+        "━━━━━━━━━━━━━━━━━━\\n"
+        "Makin banyak registrasi sukses, makin banyak PCS gratis yang bisa kamu dapatkan!\\n\\n"
+        "🥉 <b>10 PCS sukses</b> → GRATIS 1 PCS\\n"
+        "🥈 <b>25 PCS sukses</b> → GRATIS 3 PCS\\n"
+        "🥇 <b>50 PCS sukses</b> → GRATIS 5 PCS\\n"
+        "💎 <b>100 PCS sukses</b> → GRATIS 10 PCS\\n\\n"
+        "✅ Hanya registrasi sukses yang dihitung.\\n"
+        "🤖 Hadiah dicatat otomatis setelah rekap order selesai. Setiap tingkatan diberikan satu kali.\\n"
+        "🎟️ Hadiah berupa PCS gratis registrasi, bukan uang atau saldo. Bonus otomatis mengurangi tagihan order berikutnya.\\n\\n"
+        "📲 Cek progres hadiah melalui 🟦 PANEL MENU → 🎁 HADIAH MEMBER."
     )
+    message_id = get_setting("member_free_registration_campaign_message_id", "")
     try:
+        if message_id:
+            try:
+                await bot.edit_message_text(
+                    chat_id=int(PROMO_GROUP_ID), message_id=int(message_id),
+                    text=campaign, parse_mode=ParseMode.HTML,
+                )
+                logger.info("Promosi hadiah member grup diperbarui.")
+                return
+            except Exception:
+                logger.info("Pesan promosi hadiah lama tidak dapat diedit; mengirim pesan baru.")
         sent = await bot.send_message(
             chat_id=int(PROMO_GROUP_ID), text=campaign, parse_mode=ParseMode.HTML
         )
         set_setting("member_free_registration_campaign_message_id", str(sent.message_id))
-        logger.info("Promosi gratis registrasi per PCS dipublikasikan di grup.")
+        logger.info("Promosi hadiah member dipublikasikan di grup.")
     except Exception:
-        logger.exception("Gagal mempublikasikan promosi gratis registrasi per PCS di grup.")
+        logger.exception("Gagal memperbarui promosi hadiah member di grup.")
+
 
 
 def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple,
@@ -5781,6 +5792,12 @@ async def post_init(app: Application) -> None:
             interval=60,
             first=5,
             name="group_provider_promo_rotation_60s",
+        )
+        app.job_queue.run_repeating(
+            lambda context: publish_member_rewards_campaign(context.bot),
+            interval=7200,
+            first=7200,
+            name="member_rewards_campaign_refresh_2h",
         )
         app.job_queue.run_repeating(
             cleanup_expired_group_provider_promo,
