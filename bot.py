@@ -2635,20 +2635,20 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     )
     format_rupiah = lambda amount: f"Rp{int(amount):,}".replace(",", ".")
     remaining_balance = max(0, bal - wallet_used)
-    success_list = "\\n".join(html.escape(str(item)) for item in success) or "Tidak ada"
-    failed_list = "\\n".join(html.escape(str(item)) for item in failed) or "Tidak ada"
+    success_list = "\n".join(html.escape(str(item)) for item in success) or "Tidak ada"
+    failed_list = "\n".join(html.escape(str(item)) for item in failed) or "Tidak ada"
     text = (
-        "📋 <b>REKAP ORDER BIOMETRIK DSE</b>\\n"
-        "━━━━━━━━━━━━━━━━━━\\n"
-        f"✅ <b>SUKSES ({len(success)})</b>\\n{success_list}\\n\\n"
-        f"❌ <b>GAGAL ({len(failed)})</b>\\n{failed_list}\\n"
-        "━━━━━━━━━━━━━━━━━━\\n"
-        "💳 <b>RINCIAN PEMBAYARAN</b>\\n"
-        f"Biaya sukses: {format_rupiah(charge)}\\n"
-        f"Saldo terpakai: {format_rupiah(wallet_used)}\\n"
-        f"Sisa pembayaran: {format_rupiah(due)}\\n"
-        f"💰 Sisa saldo: <b>{format_rupiah(remaining_balance)}</b>\\n"
-        "━━━━━━━━━━━━━━━━━━\\n"
+        "📋 <b>REKAP ORDER BIOMETRIK DSE</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"✅ <b>SUKSES ({len(success)})</b>\n{success_list}\n\n"
+        f"❌ <b>GAGAL ({len(failed)})</b>\n{failed_list}\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "💳 <b>RINCIAN PEMBAYARAN</b>\n"
+        f"Biaya sukses: {format_rupiah(charge)}\n"
+        f"Saldo terpakai: {format_rupiah(wallet_used)}\n"
+        f"Sisa pembayaran: {format_rupiah(due)}\n"
+        f"💰 Sisa saldo: <b>{format_rupiah(remaining_balance)}</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
         + payment_message
     )
     # Jangan potong saldo sebelum Telegram mengonfirmasi rekap terkirim.
