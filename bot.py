@@ -951,11 +951,6 @@ async def notify_members_new_promo(
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
         previous = conn.execute("SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1").fetchone()
-    if previous:
-        try:
-            await bot.delete_message(chat_id=int(previous[0]), message_id=int(previous[1]))
-        except Exception:
-            logger.info("Notifikasi animasi grup sebelumnya sudah tidak tersedia.")
     animation = make_promo_animation(title, "BIOMETRIK DSE", "Lihat menu INFO & PROMO")
     caption = (
         "🤖 <b>BIOMETRIK DSE</b>\n"
@@ -984,6 +979,16 @@ async def notify_members_new_promo(
         chat_id=int(PROMO_GROUP_ID), animation=animation, caption=caption,
         parse_mode=ParseMode.HTML, reply_markup=keyboard,
     )
+    # Hapus notifikasi animasi lama setelah notifikasi baru berhasil dikirim.
+    if previous and (int(previous[0]), int(previous[1])) != (int(sent.chat_id), int(sent.message_id)):
+        try:
+            await bot.delete_message(chat_id=int(previous[0]), message_id=int(previous[1]))
+        except Exception:
+            logger.warning(
+                "Notifikasi animasi lama %s di grup %s tidak dapat dihapus; "
+                "pastikan bot memiliki izin menghapus pesan.",
+                previous[1], previous[0], exc_info=True,
+            )
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute(
             "INSERT INTO group_animation_notice(slot,chat_id,message_id) VALUES(1,?,?) "
