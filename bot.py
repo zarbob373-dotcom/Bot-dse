@@ -59,6 +59,10 @@ def init_db() -> None:
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute("""CREATE TABLE IF NOT EXISTS member_balances (
             user_id INTEGER PRIMARY KEY, balance INTEGER NOT NULL DEFAULT 0)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS member_reward_awards (
+            member_id INTEGER NOT NULL, tier_key TEXT NOT NULL,
+            awarded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(member_id,tier_key))""")
         conn.execute("""CREATE TABLE IF NOT EXISTS stage8_recap (
             id INTEGER PRIMARY KEY AUTOINCREMENT, member_id INTEGER NOT NULL,
             member_name TEXT, total_charge INTEGER NOT NULL, wallet_used INTEGER NOT NULL,
@@ -535,6 +539,128 @@ def save_stage8_draft(member_id: int, draft: dict) -> None:
 def remove_stage8_draft(member_id: int) -> None:
     PENDING_STAGE8_DRAFTS.pop(int(member_id), None)
     persist_pending("draft", int(member_id), None)
+
+
+MEMBER_REWARD_TIERS = [
+    ("bronze", "🥉 BRONZE", 10),
+    ("silver", "🥈 SILVER", 25),
+    ("gold", "🥇 GOLD", 50),
+    ("platinum", "💎 PLATINUM", 100),
+    ("diamond", "👑 DIAMOND", 250),
+]
+
+
+def member_reward_progress(member_id: int) -> tuple[int, list[tuple[str, str, int]], list[str]]:
+    """Count only completed successful numbers and return earned tiers."""
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(success_count),0) FROM stage8_recap WHERE member_id=?",
+            (int(member_id),),
+        ).fetchone()
+        awards = conn.execute(
+            "SELECT tier_key FROM member_reward_awards WHERE member_id=?",
+            (int(member_id),),
+        ).fetchall()
+    total = int(row[0] or 0)
+    earned = {str(x[0]) for x in awards}
+    return total, MEMBER_REWARD_TIERS, sorted(earned)
+
+
+def member_reward_text(member_id: int) -> str:
+    total, tiers, earned = member_reward_progress(member_id)
+    next_tier = next((item for item in tiers if total < item[2]), None)
+    lines = [
+        "🎁 <b>DSE MEMBER REWARDS</b>",
+        "━━━━━━━━━━━━━━━━━━",
+        f"📊 Total nomor sukses: <b>{total}</b>",
+        "",
+        "🏆 <b>PENCAPAIAN MEMBER</b>",
+    ]
+    for key, label, target in tiers:
+        state = "✅ TERCAPAI" if key in earned or total >= target else "🔒 BELUM TERCAPAI"
+        lines.append(f"{label} — {target} order sukses · {state}")
+    if next_tier:
+        lines.append(f"\n🎯 Berikutnya: <b>{next_tier[1]}</b> — kurang <b>{next_tier[2]-total}</b> nomor sukses.")
+    else:
+        lines.append("\n👑 Semua tingkatan pencapaian telah diraih!")
+    lines.append("\nLevel merupakan lencana pencapaian otomatis. Tidak ada bonus saldo/tunai yang dijanjikan dalam program ini.")
+    return "\n".join(lines)
+
+
+async def process_member_reward_milestones(bot, member_id: int) -> None:
+    """Award each milestone once after an order recap has been finalized."""
+    import sqlite3
+    total, tiers, _earned = member_reward_progress(member_id)
+    newly_awarded = []
+    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+        for key, label, target in tiers:
+            if total >= target:
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO member_reward_awards(member_id,tier_key) VALUES(?,?)",
+                    (int(member_id), key),
+                )
+                if cur.rowcount:
+                    newly_awarded.append((label, target))
+    if not newly_awarded:
+        return
+    for label, target in newly_awarded:
+        try:
+            await bot.send_message(
+                chat_id=int(member_id),
+                text=(
+                    f"🎉 <b>PENCAPAIAN BARU!</b>\\n\\nAnda mencapai level <b>{label}</b> "
+                    f"setelah mengumpulkan {total} nomor sukses.\\n"
+                    "Terima kasih telah menggunakan BIOMETRIK DSE!"
+                ),
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:
+            logger.info("Notifikasi reward pribadi belum terkirim ke member %s.", member_id)
+        if PROMO_GROUP_ID:
+            try:
+                await bot.send_message(
+                    chat_id=int(PROMO_GROUP_ID),
+                    text=(
+                        "🏆 <b>PENCAPAIAN MEMBER BIOMETRIK DSE</b>\\n"
+                        "━━━━━━━━━━━━━━━━━━\\n"
+                        f"Seorang member berhasil mencapai level <b>{label}</b>! 🎉\\n"
+                        "Terus tingkatkan pencapaian melalui order yang berhasil diselesaikan.\\n"
+                        "📋 Buka PANEL MENU untuk melihat program DSE Member Rewards."
+                    ),
+                    parse_mode=ParseMode.HTML,
+                )
+            except Exception:
+                logger.exception("Pengumuman reward grup gagal dikirim.")
+
+
+async def publish_member_rewards_campaign(bot) -> None:
+    """Publish the rewards-program promotion once and keep it in the group."""
+    if not PROMO_GROUP_ID or get_setting("member_rewards_campaign_message_id", ""):
+        return
+    campaign = (
+        "🎁 <b>PROGRAM DSE MEMBER REWARDS RESMI DIBUKA!</b>\\n"
+        "━━━━━━━━━━━━━━━━━━\\n"
+        "Setiap nomor yang berhasil diselesaikan akan menambah pencapaian member. "
+        "Kumpulkan order sukses dan raih tingkatan berikut:\\n\\n"
+        "🥉 BRONZE — 10 nomor sukses\\n"
+        "🥈 SILVER — 25 nomor sukses\\n"
+        "🥇 GOLD — 50 nomor sukses\\n"
+        "💎 PLATINUM — 100 nomor sukses\\n"
+        "👑 DIAMOND — 250 nomor sukses\\n\\n"
+        "🤖 Perhitungan dilakukan otomatis oleh bot setelah rekap order selesai. "
+        "Order gagal dan order yang belum selesai tidak dihitung.\\n"
+        "🔐 Data saldo dan detail transaksi tetap pribadi.\\n"
+        "📲 Tekan 🟦 PANEL MENU lalu pilih 🎁 HADIAH MEMBER untuk melihat progres."
+    )
+    try:
+        sent = await bot.send_message(
+            chat_id=int(PROMO_GROUP_ID), text=campaign, parse_mode=ParseMode.HTML
+        )
+        set_setting("member_rewards_campaign_message_id", str(sent.message_id))
+        logger.info("Promosi DSE Member Rewards dipublikasikan di grup.")
+    except Exception:
+        logger.exception("Gagal mempublikasikan promosi DSE Member Rewards di grup.")
 
 
 def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple) -> tuple[int, bool]:
@@ -2139,12 +2265,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     f"❌ Nomor gagal: <b>{failed}</b>\n💰 Total tagihan tercatat: <b>Rp{total:,}</b>".replace(",", "."),
                     parse_mode=ParseMode.HTML)
             elif action == "rewards":
-                await message.reply_text(
-                    "🎁 <b>HADIAH MEMBER</b>\n\nProgram hadiah sedang disiapkan. Ketentuan, target, dan hadiah akan diumumkan setelah resmi ditetapkan. Saat ini belum ada bonus yang dapat diklaim.",
-                    parse_mode=ParseMode.HTML)
+                await message.reply_text(member_reward_text(uid), parse_mode=ParseMode.HTML)
             elif action == "ranking":
                 await message.reply_text(
-                    "🏆 <b>PERINGKAT MEMBER</b>\n\nPapan peringkat belum diaktifkan. Peringkat akan dibuka setelah kriteria penilaian dan perlindungan privasi member ditetapkan.",
+                    "🏆 <b>PERINGKAT MEMBER</b>\n\nPapan peringkat publik belum diaktifkan untuk menjaga privasi. "
+                    "Pencapaian pribadi Anda dapat dilihat melalui menu HADIAH MEMBER.",
                     parse_mode=ParseMode.HTML)
             elif action == "balance":
                 await message.reply_text(
@@ -4882,6 +5007,10 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         f"Sisa pembayaran : {format_rupiah(due)}",
         reply_markup=admin_kb
     )
+    try:
+        await process_member_reward_milestones(context.bot, member_id)
+    except Exception:
+        logger.exception("Gagal memproses reward member %s; rekap order tetap berhasil.", member_id)
     context.user_data.pop("stage8_draft", None)
     remove_stage8_draft(member_id)
     release_order_claim(member_id)
@@ -5618,6 +5747,7 @@ async def post_init(app: Application) -> None:
             await upsert_group_announcement(
                 None, app, chat_id_override=int(PROMO_GROUP_ID)
             )
+            await publish_member_rewards_campaign(app.bot)
             logger.info("Panel utama grup berhasil dipasang/diperbarui saat bot mulai.")
         except Exception:
             logger.exception("Gagal memasang panel utama grup saat bot mulai.")
