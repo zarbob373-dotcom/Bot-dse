@@ -133,6 +133,10 @@ def init_db() -> None:
         conn.execute("""CREATE TABLE IF NOT EXISTS provider_prices (
             provider_key TEXT NOT NULL, mode TEXT NOT NULL, price INTEGER NOT NULL CHECK(price > 0),
             PRIMARY KEY(provider_key, mode))""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS provider_price_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, provider_key TEXT NOT NULL, mode TEXT NOT NULL,
+            old_price INTEGER NOT NULL, new_price INTEGER NOT NULL, changed_by INTEGER NOT NULL,
+            changed_at TEXT NOT NULL)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS provider_promos (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             provider_key TEXT NOT NULL,
@@ -2306,12 +2310,11 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             reply_markup=transaction_history_keyboard("all"),
         )
     elif action == "prices":
-        rows=[]
-        for key,(label,_price) in PROVIDERS.items():
-            rows.append([InlineKeyboardButton(f"{label} NORMAL · Rp{get_price(key):,}".replace(",","."), callback_data=f"adminprice:set:{key}:normal")])
-            rows.append([InlineKeyboardButton(f"{label} VIP · Rp{get_price(key,True):,}".replace(",","."), callback_data=f"adminprice:set:{key}:vip")])
-        rows.append([InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")])
-        await q.message.edit_text("⚙️ HARGA PROVIDER\nPilih harga NORMAL atau VIP yang ingin diubah. Harga baru hanya berlaku untuk order berikutnya.", reply_markup=InlineKeyboardMarkup(rows))
+        await q.message.edit_text(
+            provider_prices_panel_text(),
+            parse_mode=ParseMode.HTML,
+            reply_markup=provider_prices_panel_keyboard(),
+        )
     elif action == "providers":
         await q.message.edit_text(
             provider_status_panel_text(),
@@ -2706,32 +2709,184 @@ async def receive_provider_promo_input(update: Update, context: ContextTypes.DEF
     return False
 
 
+
+
+def rupiah(value: int) -> str:
+    return "Rp" + f"{int(value):,}".replace(",", ".")
+
+
+def provider_prices_panel_text() -> str:
+    lines = ["⚙️ <b>HARGA PROVIDER</b>", "Pilih provider untuk mengatur harga NORMAL atau VIP.", "━━━━━━━━━━━━━━━━━━"]
+    for key, (label, _price) in PROVIDERS.items():
+        lines.append(
+            f"\n<b>{html.escape(label)}</b>\n"
+            f"🟢 NORMAL: {rupiah(get_price(key))}\n"
+            f"🟣 VIP: {rupiah(get_price(key, True))}"
+        )
+    lines.append("\nPerubahan harga hanya berlaku untuk order baru. Order yang sudah masuk tetap memakai harga saat dibuat.")
+    return "\n".join(lines)
+
+
+def provider_prices_panel_keyboard() -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(f"{label} · NORMAL {rupiah(get_price(key))} · VIP {rupiah(get_price(key, True))}",
+                              callback_data=f"adminprice:provider:{key}")]
+        for key, (label, _price) in PROVIDERS.items()
+    ]
+    rows.append([InlineKeyboardButton("📜 RIWAYAT PERUBAHAN HARGA", callback_data="adminprice:history")])
+    rows.append([InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")])
+    return InlineKeyboardMarkup(rows)
+
+
+def provider_price_history_text(limit: int = 15) -> str:
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute(
+            "SELECT provider_key,mode,old_price,new_price,changed_by,changed_at "
+            "FROM provider_price_history ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+    lines = ["📜 <b>RIWAYAT PERUBAHAN HARGA</b>", "━━━━━━━━━━━━━━━━━━"]
+    if not rows:
+        lines.append("Belum ada perubahan harga yang tercatat.")
+    for key, mode, old_price, new_price, admin_id, changed_at in rows:
+        label = PROVIDERS.get(key, (key, 0))[0]
+        lines.append(
+            f"\n<b>{html.escape(label)} {str(mode).upper()}</b>\n"
+            f"{rupiah(old_price)} → <b>{rupiah(new_price)}</b>\n"
+            f"🕒 {html.escape(str(changed_at))}\n"
+            f"👤 Admin ID: <code>{admin_id}</code>"
+        )
+    return "\n".join(lines)
+
+
 async def admin_price_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    q=update.callback_query
-    if not q or q.from_user.id not in ADMIN_IDS:
-        if q: await q.answer("Khusus admin.", show_alert=True)
+    q = update.callback_query
+    if not q or not q.data:
+        return
+    if q.from_user.id not in ADMIN_IDS or not q.message or q.message.chat.type != "private":
+        await q.answer("Khusus admin melalui chat pribadi.", show_alert=True)
         return
     await q.answer()
-    _,_,key,mode=q.data.split(":")
-    if key not in PROVIDERS or mode not in {"normal","vip"}:
-        await q.message.edit_text("Pilihan harga tidak valid."); return
-    context.user_data["price_edit_target"]=(key,mode)
-    await q.message.edit_text(f"Kirim harga baru untuk {PROVIDERS[key][0]} mode {mode.upper()} dalam angka rupiah. Contoh: 4500. Tekan /batal untuk membatalkan.", reply_markup=cancel_keyboard())
+    parts = q.data.split(":")
+    action = parts[1] if len(parts) > 1 else ""
+
+    if action == "provider":
+        key = parts[2] if len(parts) > 2 else ""
+        if key not in PROVIDERS:
+            await q.answer("Provider tidak dikenal.", show_alert=True)
+            return
+        label = PROVIDERS[key][0]
+        rows = [
+            [InlineKeyboardButton(f"🟢 NORMAL · {rupiah(get_price(key))}", callback_data=f"adminprice:mode:{key}:normal")],
+            [InlineKeyboardButton(f"🟣 VIP · {rupiah(get_price(key, True))}", callback_data=f"adminprice:mode:{key}:vip")],
+            [InlineKeyboardButton("⬅️ DAFTAR PROVIDER", callback_data="adminprice:list")],
+        ]
+        await q.message.edit_text(
+            f"⚙️ <b>HARGA {html.escape(label)}</b>\nPilih jenis harga yang ingin diubah.",
+            parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows),
+        )
+        return
+
+    if action == "list":
+        await q.message.edit_text(provider_prices_panel_text(), parse_mode=ParseMode.HTML, reply_markup=provider_prices_panel_keyboard())
+        return
+
+    if action == "history":
+        await q.message.edit_text(
+            provider_price_history_text(),
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ HARGA PROVIDER", callback_data="adminprice:list")],
+                                               [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")]]),
+        )
+        return
+
+    if action == "mode":
+        key = parts[2] if len(parts) > 2 else ""
+        mode = parts[3] if len(parts) > 3 else ""
+        if key not in PROVIDERS or mode not in {"normal", "vip"}:
+            await q.answer("Pilihan harga tidak valid.", show_alert=True)
+            return
+        context.user_data["price_edit_target"] = {"key": key, "mode": mode, "old_price": get_price(key, mode == "vip")}
+        await q.message.edit_text(
+            f"✏️ <b>UBAH HARGA {html.escape(PROVIDERS[key][0])} {mode.upper()}</b>\n"
+            f"Harga saat ini: <b>{rupiah(get_price(key, mode == 'vip'))}</b>\n\n"
+            "Kirim harga baru dalam angka rupiah. Contoh: <code>4500</code>.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=cancel_keyboard(),
+        )
+        return
+
+    if action == "confirm":
+        draft = context.user_data.get("price_edit_target") or {}
+        key, mode = draft.get("key"), draft.get("mode")
+        new_price = draft.get("new_price")
+        if key not in PROVIDERS or mode not in {"normal", "vip"} or not isinstance(new_price, int):
+            await q.answer("Sesi perubahan harga tidak ditemukan. Ulangi dari panel harga.", show_alert=True)
+            return
+        old_price = get_price(key, mode == "vip")
+        if old_price == new_price:
+            context.user_data.pop("price_edit_target", None)
+            await q.message.edit_text("Tidak ada perubahan. Harga tetap " + rupiah(old_price) + ".",
+                                      reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ HARGA PROVIDER", callback_data="adminprice:list")]]))
+            return
+        set_price(key, mode, new_price)
+        import sqlite3
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute(
+                "INSERT INTO provider_price_history(provider_key,mode,old_price,new_price,changed_by,changed_at) VALUES(?,?,?,?,?,?)",
+                (key, mode, old_price, new_price, q.from_user.id, now_jakarta_iso()),
+            )
+        context.user_data.pop("price_edit_target", None)
+        await q.message.edit_text(
+            f"✅ <b>HARGA BERHASIL DIPERBARUI</b>\n\n"
+            f"Provider: <b>{html.escape(PROVIDERS[key][0])}</b>\nJenis: <b>{mode.upper()}</b>\n"
+            f"Harga lama: {rupiah(old_price)}\nHarga baru: <b>{rupiah(new_price)}</b>\n\n"
+            "Perubahan hanya berlaku untuk order berikutnya. Order yang sudah masuk tetap menggunakan harga saat dibuat.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ HARGA PROVIDER", callback_data="adminprice:list")],
+                                               [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")]]),
+        )
+        return
+
+    if action == "cancel":
+        context.user_data.pop("price_edit_target", None)
+        await q.message.edit_text(provider_prices_panel_text(), parse_mode=ParseMode.HTML, reply_markup=provider_prices_panel_keyboard())
+        return
+
+    await q.answer("Aksi harga tidak dikenali.", show_alert=True)
 
 
 async def receive_price_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    target=context.user_data.get("price_edit_target")
-    msg=update.effective_message
+    target = context.user_data.get("price_edit_target")
+    msg = update.effective_message
     if not target or not msg or not update.effective_user or update.effective_user.id not in ADMIN_IDS:
         return False
-    raw=(msg.text or "").strip().replace(".","").replace(",","")
+    if not isinstance(target, dict) or not msg.chat or msg.chat.type != "private":
+        return False
+    raw = (msg.text or "").strip().replace(".", "").replace(",", "")
     if not raw.isdigit() or not (1 <= int(raw) <= 10000000):
         await msg.reply_text("Harga tidak valid. Kirim angka rupiah antara 1 sampai 10.000.000.", reply_markup=cancel_keyboard())
         return True
-    key,mode=target
-    set_price(key,mode,int(raw))
-    context.user_data.pop("price_edit_target",None)
-    await msg.reply_text(f"✅ Harga {PROVIDERS[key][0]} {mode.upper()} diperbarui menjadi Rp{int(raw):,}. Perubahan berlaku untuk order baru.".replace(",","."), reply_markup=admin_main_keyboard())
+    key, mode = target.get("key"), target.get("mode")
+    if key not in PROVIDERS or mode not in {"normal", "vip"}:
+        context.user_data.pop("price_edit_target", None)
+        await msg.reply_text("Sesi perubahan harga tidak valid. Buka ulang panel harga.")
+        return True
+    new_price = int(raw)
+    old_price = get_price(key, mode == "vip")
+    target["new_price"] = new_price
+    context.user_data["price_edit_target"] = target
+    await msg.reply_text(
+        "⚠️ <b>KONFIRMASI PERUBAHAN HARGA</b>\n\n"
+        f"Provider: <b>{html.escape(PROVIDERS[key][0])}</b>\nJenis: <b>{mode.upper()}</b>\n"
+        f"Harga lama: {rupiah(old_price)}\nHarga baru: <b>{rupiah(new_price)}</b>\n\n"
+        "Harga baru hanya berlaku untuk order berikutnya. Order yang sudah masuk tidak berubah. Simpan perubahan?",
+        parse_mode=ParseMode.HTML,
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("✅ YA, SIMPAN HARGA", callback_data="adminprice:confirm")],
+            [InlineKeyboardButton("❌ BATAL", callback_data="adminprice:cancel")],
+        ]),
+    )
     return True
 
 
@@ -4940,7 +5095,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(admin_transaction_history_callback, pattern=r"^adminhist:(all|today|yesterday|7days|month)$"))
     app.add_handler(CallbackQueryHandler(admin_provider_callback, pattern=r"^adminprov:(list|select|outage|reason|restore|confirm|cancel)(?::(im3|3id|smartfren|xl_axis))?(?::(network|registration|maintenance|other))?$"))
     app.add_handler(CallbackQueryHandler(admin_emergency_callback, pattern=r"^adminemergency:"))
-    app.add_handler(CallbackQueryHandler(admin_price_callback, pattern=r"^adminprice:set:(im3|3id|smartfren|xl_axis):(normal|vip)$"))
+    app.add_handler(CallbackQueryHandler(admin_price_callback, pattern=r"^adminprice:(provider:(im3|3id|smartfren|xl_axis)|mode:(im3|3id|smartfren|xl_axis):(normal|vip)|list|history|confirm|cancel)$"))
     app.add_handler(CommandHandler("batal", cancel_command))
     app.add_handler(CallbackQueryHandler(provider_selected, pattern=r"^provider:"))
     app.add_handler(CallbackQueryHandler(stage6_admin_callback, pattern=r"^stage6:(amount|approve|reject):\d+$"))
