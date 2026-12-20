@@ -753,7 +753,7 @@ def record_income(ref: str, amount: int, category: str, member_id: int | None = 
         return cur.rowcount == 1
 
 
-def credit_member_topup_once(ref: str, member_id: int, amount: int, member_name: str) -> tuple[int, bool]:
+def credit_member_topup_once(ref: str, member_id: int, amount: int, member_name: str, category: str = "TOP UP MEMBER") -> tuple[int, bool]:
     """Kredit saldo dan catat kas dalam satu transaksi SQLite yang idempoten."""
     if amount <= 0:
         raise ValueError("Nominal top up harus lebih dari nol")
@@ -762,7 +762,7 @@ def credit_member_topup_once(ref: str, member_id: int, amount: int, member_name:
         conn.execute("BEGIN IMMEDIATE")
         cur = conn.execute(
             "INSERT OR IGNORE INTO finance_income(ref,member_id,member_name,amount,category,note) VALUES(?,?,?,?,?,?)",
-            (ref, member_id, member_name, int(amount), "TOP UP MEMBER", "Pembayaran diverifikasi admin"),
+            (ref, member_id, member_name, int(amount), category, "Pembayaran diverifikasi admin"),
         )
         inserted = cur.rowcount == 1
         row = conn.execute("SELECT balance FROM member_balances WHERE user_id=?", (member_id,)).fetchone()
@@ -4610,7 +4610,8 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         # Satu bukti pembayaran hanya boleh menambah saldo dan kas sekali.
         proof_ref = record.get("proof_file_id") or f"stage6:{member_id}:{record.get('chat_id')}:{record.get('total')}"
         balance, credited_now = credit_member_topup_once(
-            f"topup:{proof_ref}", member_id, amount, record.get("name", "Member")
+            f"topup:{proof_ref}", member_id, amount, record.get("name", "Member"),
+            "DP ORDER" if record.get("kind") != "standalone_topup" else "TOP UP MEMBER",
         )
         if not credited_now:
             PENDING_STAGE6.pop(member_id, None)
