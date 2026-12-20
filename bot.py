@@ -2216,7 +2216,7 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             "🎁 <b>KELOLA PROMO BIOMETRIK DSE</b>\n\n"
             "Pilih jenis promo yang ingin dikelola. Semua tombol pengelolaan hanya tersedia di chat pribadi admin.\n\n"
             "🎯 <b>PROMO PROVIDER</b> — atur provider, harga, minimal PCS, dan periode aktif. Hanya provider yang sedang aktif yang muncul di PANEL PROMO grup.\n\n"
-            "⚡ <b>PROMO KHUSUS TERJADWAL</b> — pengaturan pesan promo khusus yang berjalan 20 menit setelah promo dasar.",
+            "⚡ <b>PROMO KHUSUS</b> — poster foto + caption yang tampil selama promo provider masih aktif.",
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("🎯 PROMO PROVIDER", callback_data="adminpromo:list")],
@@ -2251,7 +2251,7 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             f"Caption: {html.escape(current_special)[:900] if current_special else 'Belum ada caption.'}\n\n"
             "Promo khusus hanya tampil selama ada promo provider yang masih aktif. "
             "Poster dan caption bergantian dengan GIF grup setiap 1 menit. "
-            "Setiap pesan promo dihapus otomatis setelah 10 menit.",
+            "Poster promo khusus dihapus otomatis setelah 1 menit; promo dasar tetap mengikuti jadwalnya.",
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("➕ BUAT PROMO KHUSUS (FOTO)", callback_data="admin:special_create")],
