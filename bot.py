@@ -5051,11 +5051,17 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
     progress = None
     # Beri respons langsung untuk daftar teks maupun dokumen agar member tidak menunggu tanpa kabar.
     if raw and not message.document:
-        progress = await message.reply_text(
-            "⏳ <b>LIST SEDANG DIPROSES</b>\n\nBIOMETRIK DSE sedang membaca dan memeriksa daftar Anda. Mohon tunggu...",
-            parse_mode=ParseMode.HTML,
-            reply_markup=cancel_keyboard(),
-        )
+        try:
+            progress = await message.reply_text(
+                "⏳ <b>LIST SEDANG DIPROSES</b>\n\nBIOMETRIK DSE sedang membaca dan memeriksa daftar Anda. Mohon tunggu...",
+                parse_mode=ParseMode.HTML,
+                reply_markup=cancel_keyboard(),
+            )
+        except Exception as exc:
+            # Gangguan koneksi Telegram saat mengirim pesan progres tidak boleh
+            # menghentikan validasi LIST; lanjutkan pemrosesan dan kirim hasil di akhir.
+            logger.warning("Gagal mengirim pesan progres LIST; validasi tetap dilanjutkan: %s", exc)
+            progress = None
     if message.document:
         filename = message.document.file_name or "dokumen"
         allowed = {".xlsx", ".csv", ".txt", ".docx", ".pdf"}
