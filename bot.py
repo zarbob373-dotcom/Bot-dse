@@ -5971,8 +5971,14 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
     counts = context.user_data.get("provider_counts", {})
     total = context.user_data.get("payment_total", 0)
     provider_text = ", ".join(PROVIDERS[k][0] for k in providers if k in PROVIDERS) or "Tidak tersedia"
+    payment_ref = "DSE-" + uuid.uuid4().hex[:10].upper()
+    received_at = dt_datetime.now(ZoneInfo("Asia/Jakarta")).strftime("%d-%m-%Y %H:%M:%S WIB")
+    requested_amount = int(context.user_data.get("standalone_topup_requested", 0) or 0)
     admin_caption = (
-        "🧾 BUKTI TRANSFER BARU — PERLU PEMERIKSAAN ADMIN\n\n"
+        "🧾 BUKTI TRANSFER BARU — PERLU PEMERIKSAAN ADMIN\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"🆔 ID TRANSAKSI: {payment_ref}\n"
+        f"🕒 Waktu diterima: {received_at}\n\n"
         f"Jenis: {'TOP UP SALDO MANDIRI' if payment_kind == 'standalone_topup' else 'DP ORDER'}\n"
         f"Member: {user.full_name if user else 'Tidak diketahui'}\n"
         f"Telegram ID: {user.id if user else message.from_user.id}\n"
@@ -5980,6 +5986,7 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
         f"Provider: {provider_text}\n"
         f"Jumlah nomor: {len(context.user_data.get('submitted_number_list', []))}\n"
         f"Total tagihan: Rp{total:,}.\n".replace(",", ".") +
+        (f"Nominal top up diminta: Rp{requested_amount:,}\n".replace(",", ".") if payment_kind == "standalone_topup" else f"Minimal DP 50%: Rp{minimum_payment:,}\n".replace(",", ".")) +
         f"File bukti: {image_format}, {image_width} × {image_height} px, {len(image_bytes):,} byte.\n".replace(",", ".") +
         f"Nominal kandidat OCR: {('Rp' + format(ocr_amount, ',d').replace(',', '.')) if ocr_amount is not None else 'Tidak terbaca/ambigu'}.\n" +
         f"Penerima terdeteksi OCR: {'indikasi DANA/QRIS DSE' if recipient_found else 'belum terkonfirmasi; periksa foto'}.\n" +
@@ -6008,7 +6015,7 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
         "quantity": len(context.user_data.get("submitted_number_list", [])),
         "kind": payment_kind,
         "requested_amount": int(context.user_data.get("standalone_topup_requested", 0) or 0),
-        "proof_ref": str(message.photo[-1].file_id),
+        "proof_ref": payment_ref,\n        "payment_ref": payment_ref,\n        "received_at": received_at,
         "ocr_amount": int(ocr_amount) if ocr_amount is not None else 0,
         "ocr_recipient_found": bool(recipient_found),
         "order_ref": str(context.user_data.get("stage5_order", {}).get("order_ref") or uuid.uuid4().hex),
@@ -6108,7 +6115,7 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             await query.message.reply_text("Nominal belum dimasukkan. Tekan INPUT NOMINAL SALDO terlebih dahulu.")
             return
         # Satu bukti pembayaran hanya boleh menambah saldo dan kas sekali.
-        proof_ref = record.get("proof_file_id") or f"stage6:{member_id}:{record.get('chat_id')}:{record.get('total')}"
+        proof_ref = record.get("payment_ref") or record.get("proof_file_id") or f"stage6:{member_id}:{record.get('chat_id')}:{record.get('total')}"
         balance, credited_now = credit_member_topup_once(
             f"topup:{proof_ref}", member_id, amount, record.get("name", "Member"),
             "DP ORDER" if record.get("kind") != "standalone_topup" else "TOP UP MEMBER",
@@ -6128,7 +6135,8 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         persist_pending("payment", member_id, record)
         await context.bot.send_message(
             chat_id=record["chat_id"],
-            text=("✅ SALDO BERHASIL DITAMBAHKAN\n"
+            text=("✅ PEMBAYARAN DISETUJUI ADMIN\n"
+                  f"ID Transaksi: {record.get('payment_ref', '-')}\n"
                   f"Nominal ditambahkan: Rp{amount:,}".replace(",", ".") +
                   f"\nSaldo Anda sekarang: Rp{balance:,}".replace(",", "."))
         )
@@ -6183,7 +6191,7 @@ async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYP
             await message.reply_text("Pembayaran sudah tidak menunggu verifikasi.")
             return True
         import sqlite3
-        proof_ref = str(pending.get("proof_file_id") or f"stage6:{reject_member_id}:{pending.get('chat_id')}:{pending.get('total')}")
+        proof_ref = str(pending.get("payment_ref") or pending.get("proof_file_id") or f"stage6:{reject_member_id}:{pending.get('chat_id')}:{pending.get('total')}")
         with sqlite3.connect(DB_PATH) as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO payment_verification_audit(proof_ref,member_id,order_ref,action,amount,admin_id,reason) VALUES(?,?,?,?,?,?,?)",
@@ -6192,7 +6200,7 @@ async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYP
         PENDING_STAGE6.pop(int(reject_member_id), None)
         persist_pending("payment", int(reject_member_id), None)
         context.user_data.pop("stage6_reject_for", None)
-        await context.bot.send_message(chat_id=pending["chat_id"], text=f"❌ BUKTI PEMBAYARAN DITOLAK\nAlasan: {reason[:240]}\nSaldo tidak ditambahkan. Silakan kirim bukti yang benar atau hubungi admin.")
+        await context.bot.send_message(chat_id=pending["chat_id"], text=f"❌ BUKTI PEMBAYARAN DITOLAK\nID Transaksi: {pending.get('payment_ref', '-')}\nAlasan: {reason[:240]}\nSaldo tidak ditambahkan. Silakan kirim bukti yang benar atau hubungi admin.")
         await message.reply_text(f"Pembayaran member {reject_member_id} ditolak. Alasan dan admin tercatat di riwayat verifikasi.")
         return True
     member_id = context.user_data.get("stage6_amount_for")
