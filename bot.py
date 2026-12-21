@@ -5776,6 +5776,12 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     text = (
         "📋 <b>REKAP ORDER BIOMETRIK DSE</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
+        f"Referensi: <code>{html.escape(order_ref)}</code>\n"
+        f"Waktu selesai: {html.escape(now_jakarta_iso())} WIB\n"
+        f"Provider: {html.escape(', '.join(PROVIDERS[k][0] for k in order.get('providers', []) if k in PROVIDERS) or '-')}\n"
+        f"Mode: {'VIP' if order.get('vip') else 'NORMAL'}\n"
+        f"Jumlah diproses: {len(success) + len(failed)} PCS\n"
+        "━━━━━━━━━━━━━━━━━━\n"
         f"✅ <b>SUKSES ({len(success)})</b>\n{success_list}\n\n"
         f"❌ <b>GAGAL ({len(failed)})</b>\n{failed_list}\n"
         "━━━━━━━━━━━━━━━━━━\n"
