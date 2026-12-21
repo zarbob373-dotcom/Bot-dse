@@ -5773,9 +5773,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     try:
         _new_balance, finalized = finalize_order_once(
             f"debit:{order_ref}", member_id, wallet_used,
-            (member_id, order["name"], charge, wallet_used, due, len(success), len(failed), details, int(due == 0),
-             ", ".join(PROVIDERS[k][0] for k in order.get("providers", []) if k in PROVIDERS) or "-",
-             "VIP" if order.get("vip") else "NORMAL", raw_charge, free_pcs_used, free_discount, now_jakarta_iso()),
+            (member_id, order["name"], charge, wallet_used, due, len(success), len(failed), details, int(due == 0)),
             free_pcs_used=free_pcs_used,
         )
     except ValueError:
