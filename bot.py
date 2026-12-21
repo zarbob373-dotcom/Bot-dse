@@ -184,8 +184,11 @@ def init_db() -> None:
         defaults = {'emergency_mode':'0'}
         for key, value in defaults.items():
             conn.execute('INSERT OR IGNORE INTO dse_settings(key,value) VALUES(?,?)', (key, value))
-        normal = {'im3':4500,'3id':4500,'smartfren':4500,'xl_axis':5500,'':6000}
-        vip = {'im3':4000,'3id':4000,'smartfren':4000,'xl_axis':4800,'':5500}
+        normal = {'im3':4500,'3id':4500,'smartfren':4500,'xl_axis':5500}
+        vip = {'im3':4000,'3id':4000,'smartfren':4000,'xl_axis':4800}
+        # Bersihkan konfigurasi provider kosong peninggalan alias Telkomsel lama.
+        conn.execute("DELETE FROM provider_prices WHERE provider_key=''")
+        conn.execute("DELETE FROM provider_status WHERE provider_key=''")
         for key, price in normal.items():
             conn.execute('INSERT OR IGNORE INTO provider_prices(provider_key,mode,price) VALUES(?,?,?)',(key,'normal',price))
         for key, price in vip.items():
@@ -1924,11 +1927,11 @@ async def group_provider_select_callback(update: Update, context: ContextTypes.D
     if not q or not q.message or q.message.chat.type == "private":
         if q: await q.answer("Pilih provider di grup.", show_alert=True)
         return
-    await q.answer()
     _, mode, key = q.data.split(":", 2)
     if key not in PROVIDERS or emergency_active() or provider_status(key) != "normal":
         await q.answer("Provider tidak tersedia.", show_alert=True)
         return
+    await q.answer()
     state = context.user_data.get("group_order_selection") or {"mode": mode, "providers": []}
     if state.get("mode") != mode: state = {"mode": mode, "providers": []}
     if key not in state["providers"]: state["providers"].append(key)
