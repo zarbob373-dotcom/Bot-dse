@@ -5863,6 +5863,12 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             [InlineKeyboardButton("📜 RIWAYAT HASIL ORDER", callback_data=f"stage8:history:{member_id}")],
         ])
     )
+    if due > 0:
+        await context.bot.send_message(
+            chat_id=member_id,
+            text=f"💳 Untuk melunasi sisa tagihan {format_rupiah(due)}, tekan tombol di bawah. Pembayaran akan diverifikasi admin.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💳 BAYAR SISA TAGIHAN", callback_data=f"stage8:paydue:{recap_id}")]]),
+        )
     try:
         await process_member_reward_milestones(context.bot, member_id)
     except Exception:
@@ -5996,6 +6002,51 @@ async def stage8_dues_callback_refresh(q, context) -> None:
         f"🧾 TAGIHAN MEMBER\nBelum lunas: {len(rows)}\nTotal: {format_rupiah(total_due)}",
         reply_markup=stage8_dues_keyboard(rows, 0),
     )
+
+
+async def stage8_member_paydue_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not q or not q.message:
+        return
+    member_id = int(q.from_user.id)
+    try:
+        recap_id = int(q.data.split(":")[2])
+    except (ValueError, IndexError):
+        await q.answer("Referensi tagihan tidak valid.", show_alert=True)
+        return
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute(
+            "SELECT remaining_due,is_paid,order_ref FROM stage8_recap WHERE id=? AND member_id=?",
+            (recap_id, member_id),
+        ).fetchone()
+    if not row or row[1] or int(row[0] or 0) <= 0:
+        await q.answer("Tagihan tidak ditemukan atau sudah lunas.", show_alert=True)
+        return
+    if member_id in PENDING_STAGE6:
+        await q.answer("Bukti pembayaran sebelumnya masih menunggu admin.", show_alert=True)
+        return
+    due = int(row[0])
+    context.user_data["awaiting_transfer_proof"] = True
+    context.user_data["payment_kind"] = "dues_repayment"
+    context.user_data["payment_total"] = due
+    context.user_data["minimum_topup_required"] = due
+    context.user_data["payment_recap_id"] = recap_id
+    context.user_data["payment_order_ref"] = str(row[2] or "")
+    await q.answer()
+    await q.message.reply_text(
+        "💳 <b>PELUNASAN TAGIHAN ORDER</b>\n"
+        f"Referensi: <code>{html.escape(str(row[2] or recap_id))}</code>\n"
+        f"Nominal yang harus dibayar: <b>{rupiah(due)}</b>\n\n"
+        f"DANA: <code>{DANA_NUMBER}</code>\n"
+        "Atau scan QRIS DSE Store yang ditampilkan berikut.\n"
+        "Setelah transfer, kirim foto bukti pembayaran yang jelas di chat ini. "
+        "Status baru berubah LUNAS setelah admin memverifikasi pembayaran.",
+        parse_mode=ParseMode.HTML,
+    )
+    if QRIS_PATH.is_file():
+        with QRIS_PATH.open("rb") as qris:
+            await context.bot.send_photo(chat_id=member_id, photo=qris, caption="QRIS DSE STORE — pastikan nominal sesuai tagihan.")
 
 
 async def stage8_paid_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -6687,6 +6738,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(stage5_admin_callback, pattern=r"^stage5:(copy|process|cancel|reject):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail|preview|copy|history|resend|paidconfirm|cancelpaid):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:(0|[1-9][0-9]*|history)$"))
+    app.add_handler(CallbackQueryHandler(stage8_member_paydue_callback, pattern=r"^stage8:paydue:\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_paid_callback, pattern=r"^stage8:paid:\d+$"))
     app.add_handler(MessageHandler(filters.Regex(r"^(📥 ORDER MASUK|💳 VERIFIKASI DP|👥 DATA MEMBER|💰 SALDO MEMBER|🧾 TAGIHAN MEMBER|📊 LAPORAN KEUANGAN|📜 RIWAYAT TRANSAKSI|⚙️ HARGA PROVIDER|🚦 STATUS PROVIDER|🚨 MODE DARURAT|🎁 KELOLA PROMO|🏅 KELOLA HADIAH|🔎 CARI MEMBER|🛡 LOG AKTIVITAS)$"), admin_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.Regex(r"^(🟦 PANEL MENU|🟨 PANEL ORDER)$"), member_reply_keyboard_handler))
