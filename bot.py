@@ -2108,10 +2108,8 @@ def admin_persistent_keyboard() -> ReplyKeyboardMarkup:
     """Keyboard admin permanen di bawah kolom chat Telegram."""
     return ReplyKeyboardMarkup(
         [
-            [KeyboardButton("📥 ORDER MASUK"), KeyboardButton("⚙️ PENGERJAAN ORDER")],
-            [KeyboardButton("💳 VERIFIKASI DP")],
             [KeyboardButton("👥 DATA MEMBER"), KeyboardButton("💰 SALDO MEMBER")],
-            [KeyboardButton("🧾 TAGIHAN MEMBER"), KeyboardButton("📊 LAPORAN KEUANGAN")],
+            [KeyboardButton("📊 LAPORAN KEUANGAN")],
             [KeyboardButton("📜 RIWAYAT TRANSAKSI"), KeyboardButton("⚙️ HARGA PROVIDER")],
             [KeyboardButton("🚦 STATUS PROVIDER"), KeyboardButton("🚨 MODE DARURAT")],
             [KeyboardButton("🎁 KELOLA PROMO"), KeyboardButton("🏅 KELOLA HADIAH")],
@@ -2127,13 +2125,9 @@ def admin_persistent_keyboard() -> ReplyKeyboardMarkup:
 def admin_main_keyboard() -> InlineKeyboardMarkup:
     """Keyboard inline untuk navigasi di dalam panel admin."""
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📥 ORDER MASUK", callback_data="admin:orders"),
-         InlineKeyboardButton("⚙️ PENGERJAAN ORDER", callback_data="admin:workorders")],
-        [InlineKeyboardButton("💳 VERIFIKASI DP", callback_data="admin:payments")],
         [InlineKeyboardButton("👥 DATA MEMBER", callback_data="admin:members"),
          InlineKeyboardButton("💰 SALDO MEMBER", callback_data="admin:balance")],
-        [InlineKeyboardButton("🧾 TAGIHAN MEMBER", callback_data="stage8:dues:0"),
-         InlineKeyboardButton("📊 LAPORAN KEUANGAN", callback_data="admin:finance")],
+        [InlineKeyboardButton("📊 LAPORAN KEUANGAN", callback_data="admin:finance")],
         [InlineKeyboardButton("📜 RIWAYAT TRANSAKSI", callback_data="admin:history"),
          InlineKeyboardButton("⚙️ HARGA PROVIDER", callback_data="admin:prices")],
         [InlineKeyboardButton("🚦 STATUS PROVIDER", callback_data="admin:providers"),
@@ -2853,9 +2847,6 @@ async def admin_reply_keyboard_handler(update: Update, context: ContextTypes.DEF
     if not message or not user or user.id not in ADMIN_IDS or message.chat.type != "private":
         return
     actions = {
-        "📥 ORDER MASUK": "orders",
-        "⚙️ PENGERJAAN ORDER": "workorders",
-        "💳 VERIFIKASI DP": "payments",
         "👥 DATA MEMBER": "members",
         "💰 SALDO MEMBER": "balance",
         "📊 LAPORAN KEUANGAN": "finance",
@@ -2869,15 +2860,6 @@ async def admin_reply_keyboard_handler(update: Update, context: ContextTypes.DEF
         "🛡 LOG AKTIVITAS": "activity",
     }
     label = (message.text or "").strip()
-    if label == "🧾 TAGIHAN MEMBER":
-        await message.reply_text(
-            "🧾 TAGIHAN MEMBER",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📋 LIHAT TAGIHAN", callback_data="stage8:dues:0")],
-                [InlineKeyboardButton("📜 RIWAYAT TAGIHAN", callback_data="stage8:dues:history")],
-            ]),
-        )
-        return
     action = actions.get(label)
     if not action:
         return
@@ -5559,9 +5541,11 @@ async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: in
         "Status: MENUNGGU KONFIRMASI PROSES ADMIN\n\n" +
         "<b>LIST MEMBER:</b>\n" + (list_text[:3000] if list_text else "List tidak tersedia")
     )
-    # Notifikasi admin berisi rekap dan fitur salin list saja.
-    # Konfirmasi proses hanya tersedia di PANEL PENGERJAAN ORDER, bukan pesan rekap masuk.
+    # Seluruh tindakan order dilakukan langsung dari kartu notifikasi privat admin,
+    # bukan melalui navigasi PANEL ADMIN.
     keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ KONFIRMASI PROSES & MASUKKAN ANTREAN", callback_data=f"stage5:confirm:{member_id}")],
+        [InlineKeyboardButton("❌ TOLAK ORDER", callback_data=f"stage5:reject:{member_id}")],
         [InlineKeyboardButton("📋 SALIN LIST BERSIH", callback_data=f"stage5:copy:{member_id}")],
     ])
     sent_admins = 0
@@ -7083,7 +7067,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail|preview|copy|history|resend|paidconfirm|cancelpaid):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:(0|[1-9][0-9]*|history)$"))
     app.add_handler(CallbackQueryHandler(stage8_member_paydue_callback, pattern=r"^stage8:paydue:\d+$"))
-    app.add_handler(MessageHandler(filters.Regex(r"^(📥 ORDER MASUK|⚙️ PENGERJAAN ORDER|💳 VERIFIKASI DP|👥 DATA MEMBER|💰 SALDO MEMBER|🧾 TAGIHAN MEMBER|📊 LAPORAN KEUANGAN|📜 RIWAYAT TRANSAKSI|⚙️ HARGA PROVIDER|🚦 STATUS PROVIDER|🚨 MODE DARURAT|🎁 KELOLA PROMO|🏅 KELOLA HADIAH|🔎 CARI MEMBER|🛡 LOG AKTIVITAS)$"), admin_reply_keyboard_handler))
+    app.add_handler(MessageHandler(filters.Regex(r"^(👥 DATA MEMBER|💰 SALDO MEMBER|📊 LAPORAN KEUANGAN|📜 RIWAYAT TRANSAKSI|⚙️ HARGA PROVIDER|🚦 STATUS PROVIDER|🚨 MODE DARURAT|🎁 KELOLA PROMO|🏅 KELOLA HADIAH|🔎 CARI MEMBER|🛡 LOG AKTIVITAS)$"), admin_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.Regex(r"^(🟦 PANEL MENU|🟨 PANEL ORDER)$"), member_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
     app.add_handler(MessageHandler(filters.Document.ALL, receive_number_list))
