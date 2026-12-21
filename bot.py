@@ -2158,6 +2158,7 @@ def admin_persistent_keyboard() -> ReplyKeyboardMarkup:
             [KeyboardButton("📜 RIWAYAT TRANSAKSI"), KeyboardButton("⚙️ HARGA PROVIDER")],
             [KeyboardButton("🚦 STATUS PROVIDER"), KeyboardButton("🚨 MODE DARURAT")],
             [KeyboardButton("🎁 KELOLA PROMO"), KeyboardButton("🏅 KELOLA HADIAH")],
+            [KeyboardButton("🧹 BERSIHKAN ORDER AKTIF")],
             [KeyboardButton("🔎 CARI MEMBER"), KeyboardButton("🛡 LOG AKTIVITAS")],
         ],
         resize_keyboard=True,
@@ -2902,6 +2903,7 @@ async def admin_reply_keyboard_handler(update: Update, context: ContextTypes.DEF
         "🚨 MODE DARURAT": "emergency",
         "🎁 KELOLA PROMO": "promos",
         "🏅 KELOLA HADIAH": "rewards",
+        "🧹 BERSIHKAN ORDER AKTIF": "clear_orders",
         "🔎 CARI MEMBER": "member_search",
         "🛡 LOG AKTIVITAS": "activity",
     }
