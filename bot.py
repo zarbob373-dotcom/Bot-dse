@@ -2338,13 +2338,12 @@ async def notify_members_new_promo(
         "🤖 <b>BIOMETRIK DSE</b>\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
         "🛒 <b>TUTORIAL PEMESANAN</b>\n\n"
-        "1. Buka chat pribadi BOT DSE.\n"
-        "2. Tekan tombol ORDER.\n"
-        "3. Pilih provider.\n"
-        "4. Masukkan LIST sesuai format yang diminta bot.\n"
-        "5. Periksa dan konfirmasi pesanan.\n"
-        "6. Tunggu proses admin.\n\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
+        "1. Buka grup resmi BIOMETRIK DSE.\n"
+        "2. Tekan PANEL ORDER.\n"
+        "3. Pilih NORMAL/VIP, lalu pilih provider.\n"
+        "4. Tekan SELESAI MEMILIH untuk membuka chat pribadi bot.\n"
+        "5. Kirim LIST di chat pribadi dan periksa rincian pesanan.\n"
+        "6. Ikuti instruksi pembayaran, lalu tunggu proses admin.\n\n"
         "🔐 <b>PRIVASI &amp; KEAMANAN</b>\n\n"
         "• Dilarang mengirim nomor telepon atau LIST di grup.\n"
         "• Semua data order wajib dikirim melalui chat pribadi bot.\n"
@@ -5811,10 +5810,6 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     STAGE8_SENDING.add(member_id)
     try:
         await safe_send_message(context.bot, chat_id=member_id, text=text, parse_mode=ParseMode.HTML)
-        mark_order_queue_completed(
-            str(order.get("order_ref") or ""),
-            now_jakarta_iso(),
-        )
     except Exception as exc:
         logger.exception("Gagal mengirim rekap ke member %s", member_id)
         await q.message.reply_text(
@@ -5843,6 +5838,8 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         release_order_claim(member_id)
         await q.message.reply_text("⚠️ Order ini sudah pernah diselesaikan. Tidak ada pemotongan saldo ulang.")
         return
+    # Tandai antrean selesai hanya setelah finalisasi saldo dan rekap berhasil.
+    mark_order_queue_completed(order_ref, now_jakarta_iso())
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
         recap_row = conn.execute("SELECT id FROM stage8_recap WHERE order_ref=?", (order_ref,)).fetchone()
