@@ -5310,12 +5310,12 @@ async def list_review_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 
-async def send_processing_status(bot, member_id: int, remaining: int | None = None) -> None:
+async def send_processing_status(context: ContextTypes.DEFAULT_TYPE, member_id: int, remaining: int | None = None) -> None:
     """Umumkan aktivitas proses secara umum di grup; jangan kirim notifikasi pribadi."""
     if not PROMO_GROUP_ID:
         logger.warning("Status proses tidak diumumkan: PROMO_GROUP_ID belum diatur.")
         return
-    sent = await bot.send_message(
+    sent = await context.bot.send_message(
         chat_id=int(PROMO_GROUP_ID),
         text="⏳ <b>PEMBARUAN ANTREAN BIOMETRIK DSE</b>\n\nAdmin sedang memproses pesanan member. Silakan cek antrean melalui PANEL MENU.",
         parse_mode=ParseMode.HTML,
@@ -5465,7 +5465,7 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         # Notifikasi dipicu tepat saat admin menekan tombol PROSES.
         if member_id not in STAGE5_PROCESS_NOTIFIED:
             try:
-                await send_processing_status(context.bot, member_id)
+                await send_processing_status(context, member_id)
                 STAGE5_PROCESS_NOTIFIED.add(member_id)
                 PENDING_STAGE8_ORDERS[member_id]["processing_notified"] = True
                 PENDING_STAGE8_ORDERS[member_id]["status"] = "PROCESSING"
