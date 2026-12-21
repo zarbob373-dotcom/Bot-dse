@@ -6473,7 +6473,25 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         if queued:
             PENDING_STAGE6.pop(member_id, None)
             persist_pending("payment", member_id, None)
-            await query.message.reply_text(f"Saldo member {member_id} berhasil ditambahkan dan order masuk antrean admin.")
+            await context.bot.send_message(
+                chat_id=member_id,
+                text=(
+                    "📥 ORDER ANDA MASUK ANTREAN ADMIN\n"
+                    "━━━━━━━━━━━━━━━━━━\n"
+                    f"Referensi order: {order_record.get('order_ref', '-') }\n"
+                    f"Jumlah: {order_record.get('quantity', len(order_record.get('number_list', [])))} PCS\n"
+                    f"Total order: {format_rupiah(int(order_record.get('total', 0)))}\n"
+                    f"Saldo setelah top up: {format_rupiah(balance)}\n"
+                    f"Sisa pembayaran: {format_rupiah(remaining)}\n\n"
+                    "Pembayaran/DP sudah disetujui dan saldo berhasil ditambahkan. "
+                    "Pesanan sekarang menunggu admin menekan TERIMA PESANAN. "
+                    "Pengerjaan baru dimulai setelah admin menekan MULAI PROSES."
+                ).replace(",", ".")
+            )
+            await query.message.reply_text(
+                f"Saldo member {member_id} berhasil ditambahkan. Order masuk antrean dengan status WAITING_ADMIN; "
+                "admin harus menekan TERIMA PESANAN sebelum MULAI PROSES."
+            )
         else:
             # The top-up is already credited idempotently. Keep the payment record for safe recovery.
             await query.message.reply_text("Saldo sudah ditambahkan, tetapi order belum berhasil masuk antrean. Data pembayaran dipertahankan untuk pemulihan; hubungi admin.")
