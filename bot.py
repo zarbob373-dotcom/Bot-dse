@@ -368,7 +368,11 @@ async def show_admin_orders_panel(q) -> None:
             PROVIDERS[key][0] for key in rec.get("providers", []) if key in PROVIDERS
         ) or "-"
         status = str(rec.get("status") or "WAITING_ADMIN")
-        status_label = "⚙️ SEDANG DIPROSES" if status == "PROCESSING" else "🕒 MENUNGGU ADMIN"
+        status_label = {
+            "WAITING_ADMIN": "🕒 MENUNGGU ADMIN — BELUM DITERIMA",
+            "ACCEPTED": "✅ DITERIMA ADMIN — SIAP DIPROSES",
+            "PROCESSING": "⚙️ SEDANG DIPROSES",
+        }.get(status, "🕒 MENUNGGU ADMIN")
         order_ref = str(rec.get("order_ref") or "-")
         quantity = int(rec.get("quantity") or len(rec.get("number_list", [])))
         name = html.escape(str(rec.get("name") or "Member"))
@@ -383,9 +387,13 @@ async def show_admin_orders_panel(q) -> None:
             f"{status_label}\n"
             f"⏱ {admin_order_age_label(rec)}"
         )
+        if status == "WAITING_ADMIN":
+            action_row = [InlineKeyboardButton("✅ TERIMA PESANAN", callback_data=f"stage5:accept:{member_id}")]
+        else:
+            action_row = [InlineKeyboardButton("▶️ MULAI / LANJUTKAN PROSES", callback_data=f"stage5:process:{member_id}")]
         keyboard = InlineKeyboardMarkup([
             [InlineKeyboardButton("📋 SALIN LIST BERSIH", callback_data=f"stage5:copy:{member_id}")],
-            [InlineKeyboardButton("▶️ MULAI / LANJUTKAN PROSES", callback_data=f"stage5:process:{member_id}")],
+            action_row,
             [InlineKeyboardButton("❌ TOLAK ORDER", callback_data=f"stage5:reject:{member_id}")],
         ])
         sent = await q.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
