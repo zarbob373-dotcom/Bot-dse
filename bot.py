@@ -6074,8 +6074,24 @@ async def stage8_paid_callback(update: Update, context: ContextTypes.DEFAULT_TYP
             conn.execute("INSERT OR IGNORE INTO finance_income(ref,member_id,member_name,amount,category,note) VALUES(?,?,?,?,?,?)",
                          (f"dues:{rid}", int(row[0]), row[3] or "Member", paid_amount, "PELUNASAN ORDER", f"Pelunasan rekap #{rid}"))
         conn.commit()
-    await context.bot.send_message(chat_id=row[0], text="✅ PEMBAYARAN DITERIMA.\nTERIMA KASIH TELAH BERLANGGANAN 🙏")
-    await q.message.reply_text(f"Member {row[0]} ditandai LUNAS. Pemasukan tercatat {format_rupiah(paid_amount)}.".replace(",", "."))
+    remaining_balance = get_balance(int(row[0]))
+    await context.bot.send_message(
+        chat_id=row[0],
+        text=(
+            "✅ PEMBAYARAN PELUNASAN BERHASIL DIVERIFIKASI\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"Nominal pelunasan: {format_rupiah(paid_amount)}\n"
+            "Status tagihan: ✅ LUNAS\n"
+            "Sisa tagihan: Rp0\n"
+            f"💰 Sisa saldo akun Anda: {format_rupiah(remaining_balance)}\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "Terima kasih telah menggunakan layanan BIOMETRIK DSE. 🙏"
+        ).replace(",", ".")
+    )
+    await q.message.reply_text(
+        f"Member {row[0]} ditandai LUNAS. Pemasukan tercatat {format_rupiah(paid_amount)}. "
+        f"Sisa saldo akun: {format_rupiah(remaining_balance)}.".replace(",", ".")
+    )
     await stage8_dues_callback_refresh(q, context)
 
 
