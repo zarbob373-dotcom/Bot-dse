@@ -4331,7 +4331,8 @@ async def show_emergency_confirmation(message, action: str, reason: str = "") ->
             "Order baru akan kembali mengikuti status tiap provider. Provider yang masih GANGGUAN tetap tertutup. "
             "Antrean lama tetap tersimpan.\n\nLanjutkan?"
         )
-    await message.edit_text(
+    # Kartu persetujuan dikirim terpisah sebagai notifikasi admin.
+    await message.reply_text(
         body,
         parse_mode=ParseMode.HTML,
         reply_markup=emergency_confirmation_keyboard(action),
@@ -4705,10 +4706,8 @@ async def show_provider_status_confirmation(message, key: str, status: str, note
         [InlineKeyboardButton("✅ YA, KONFIRMASI", callback_data=f"adminprov:confirm:{key}")],
         [InlineKeyboardButton("❌ BATAL", callback_data=f"adminprov:cancel:{key}")],
     ])
-    if edit:
-        await message.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
-    else:
-        await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+    # Konfirmasi selalu dikirim sebagai notifikasi baru, bukan mengganti tampilan panel.
+    await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
 
 
 async def receive_provider_status_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
