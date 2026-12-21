@@ -6576,7 +6576,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 sent = await bot.send_animation(
                     chat_id=chat_id,
                     animation=gif_file,
-                    caption="\\n".join(lines),
+                    caption="\n".join(lines),
                     parse_mode=ParseMode.HTML,
                 )
 
