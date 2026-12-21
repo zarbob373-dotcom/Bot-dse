@@ -986,6 +986,7 @@ async def admin_wallet_adjust_callback(update: Update, context: ContextTypes.DEF
         try: before,after=adjust_member_balance_once(draft["member_id"],delta,q.from_user.id,draft["note"])
         except ValueError as exc:
             await q.message.reply_text(str(exc)); return
+        log_admin_activity(q.from_user.id, "WALLET_ADJUSTED", int(draft["member_id"]), f"{draft['mode']} {draft['amount']} · {draft['note']}")
         context.user_data.pop("admin_wallet_adjust_step",None); context.user_data.pop("admin_wallet_adjust_draft",None)
         await q.message.edit_text(f"✅ SALDO BERHASIL DIUBAH\nMember: {draft['member_id']}\nSaldo lama: {rupiah(before)}\nSaldo baru: {rupiah(after)}\nAlasan: {html.escape(draft['note'])}\nMutasi tersimpan permanen.",
             parse_mode=ParseMode.HTML,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💰 SALDO MEMBER",callback_data="admin:balance")],[InlineKeyboardButton("🔙 PANEL ADMIN",callback_data="admin:home")]]))
@@ -5458,6 +5459,7 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         order = PENDING_STAGE8_ORDERS[member_id]
         if not order.get("process_started_at"):
             order["process_started_at"] = now_jakarta_iso()
+            log_admin_activity(query.from_user.id, "ORDER_PROCESS_STARTED", member_id, str(order.get("order_ref") or ""))
             mark_order_queue_processing(str(order.get("order_ref") or ""), order["process_started_at"])
             persist_pending("order", member_id, order)
         # Notifikasi dipicu tepat saat admin menekan tombol PROSES.
@@ -6206,6 +6208,7 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 (str(proof_ref), member_id, str(record.get("order_ref") or ""), "APPROVED", amount, int(query.from_user.id), "Disetujui setelah pemeriksaan admin"),
             )
         persist_pending("payment", member_id, record)
+        log_admin_activity(query.from_user.id, "PAYMENT_APPROVED", member_id, f"{record.get('payment_ref','-')} · {amount}")
         await context.bot.send_message(
             chat_id=record["chat_id"],
             text=("✅ PEMBAYARAN DISETUJUI ADMIN\n"
@@ -6272,6 +6275,7 @@ async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYP
             )
         PENDING_STAGE6.pop(int(reject_member_id), None)
         persist_pending("payment", int(reject_member_id), None)
+        log_admin_activity(update.effective_user.id, "PAYMENT_REJECTED", int(reject_member_id), reason[:240])
         context.user_data.pop("stage6_reject_for", None)
         await context.bot.send_message(chat_id=pending["chat_id"], text=f"❌ BUKTI PEMBAYARAN DITOLAK\nID Transaksi: {pending.get('payment_ref', '-')}\nAlasan: {reason[:240]}\nSaldo tidak ditambahkan. Silakan kirim bukti yang benar atau hubungi admin.")
         await message.reply_text(f"Pembayaran member {reject_member_id} ditolak. Alasan dan admin tercatat di riwayat verifikasi.")
