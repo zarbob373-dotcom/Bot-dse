@@ -5511,7 +5511,7 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         if not order_state:
             await query.message.reply_text("Data order tidak tersedia.")
             return
-        if order_state.get("status") != "ACCEPTED":
+        if order_state.get("status") not in ("ACCEPTED", "PROCESSING"):
             await query.answer("Terima pesanan terlebih dahulu sebelum mulai proses.", show_alert=True)
             return
         if member_id not in PENDING_STAGE8_ORDERS:
@@ -5535,7 +5535,7 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             mark_order_queue_processing(str(order.get("order_ref") or ""), order["process_started_at"])
             persist_pending("order", member_id, order)
         # Notifikasi dipicu tepat saat admin menekan tombol PROSES.
-        if member_id not in STAGE5_PROCESS_NOTIFIED:
+        if member_id not in STAGE5_PROCESS_NOTIFIED and not PENDING_STAGE8_ORDERS[member_id].get("processing_notified", False):
             try:
                 await send_processing_status(context, member_id)
                 STAGE5_PROCESS_NOTIFIED.add(member_id)
