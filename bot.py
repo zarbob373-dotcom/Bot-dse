@@ -2098,7 +2098,8 @@ def admin_persistent_keyboard() -> ReplyKeyboardMarkup:
     """Keyboard admin permanen di bawah kolom chat Telegram."""
     return ReplyKeyboardMarkup(
         [
-            [KeyboardButton("📥 ORDER MASUK"), KeyboardButton("💳 VERIFIKASI DP")],
+            [KeyboardButton("📥 ORDER MASUK"), KeyboardButton("⚙️ PENGERJAAN ORDER")],
+            [KeyboardButton("💳 VERIFIKASI DP")],
             [KeyboardButton("👥 DATA MEMBER"), KeyboardButton("💰 SALDO MEMBER")],
             [KeyboardButton("🧾 TAGIHAN MEMBER"), KeyboardButton("📊 LAPORAN KEUANGAN")],
             [KeyboardButton("📜 RIWAYAT TRANSAKSI"), KeyboardButton("⚙️ HARGA PROVIDER")],
@@ -2117,7 +2118,8 @@ def admin_main_keyboard() -> InlineKeyboardMarkup:
     """Keyboard inline untuk navigasi di dalam panel admin."""
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("📥 ORDER MASUK", callback_data="admin:orders"),
-         InlineKeyboardButton("💳 VERIFIKASI DP", callback_data="admin:payments")],
+         InlineKeyboardButton("⚙️ PENGERJAAN ORDER", callback_data="admin:workorders")],
+        [InlineKeyboardButton("💳 VERIFIKASI DP", callback_data="admin:payments")],
         [InlineKeyboardButton("👥 DATA MEMBER", callback_data="admin:members"),
          InlineKeyboardButton("💰 SALDO MEMBER", callback_data="admin:balance")],
         [InlineKeyboardButton("🧾 TAGIHAN MEMBER", callback_data="stage8:dues:0"),
@@ -2842,6 +2844,7 @@ async def admin_reply_keyboard_handler(update: Update, context: ContextTypes.DEF
         return
     actions = {
         "📥 ORDER MASUK": "orders",
+        "⚙️ PENGERJAAN ORDER": "workorders",
         "💳 VERIFIKASI DP": "payments",
         "👥 DATA MEMBER": "members",
         "💰 SALDO MEMBER": "balance",
@@ -3229,6 +3232,86 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
 
 
+async def show_admin_workorders_panel(q) -> None:
+    """Workflow pengerjaan terpisah; ORDER MASUK tetap hanya untuk melihat rekap."""
+    refresh_pending_orders_from_db()
+    items = sorted(
+        PENDING_STAGE8_ORDERS.items(),
+        key=lambda item: str(item[1].get("queue_started_at") or ""),
+    )
+    active = [
+        (mid, rec) for mid, rec in items
+        if rec.get("status", "WAITING_ADMIN") in ("WAITING_ADMIN", "ACCEPTED", "PROCESSING")
+    ]
+    if not active:
+        await q.message.edit_text(
+            "⚙️ PENGERJAAN ORDER\\n━━━━━━━━━━━━━━━━━━\\n"
+            "Belum ada order aktif untuk dikerjakan.\\n"
+            "Order yang memenuhi DP akan muncul otomatis di antrean.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔄 MUAT ULANG", callback_data="admin:workorders")],
+                [InlineKeyboardButton("📥 LIHAT REKAP ORDER", callback_data="admin:orders")],
+                [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+            ]),
+        )
+        return
+    await q.message.edit_text(
+        f"⚙️ PENGERJAAN ORDER\\n━━━━━━━━━━━━━━━━━━\\n"
+        f"Order aktif: {len(active)}\\n"
+        "Pilih order di bawah untuk menerima dan memulai pengerjaan. "
+        "Menu 📥 ORDER MASUK tetap hanya menampilkan rekap.",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton(
+                f"🧾 {rec.get('name','Member')} · {int(rec.get('quantity') or len(rec.get('number_list', [])))} nomor · {rec.get('status','WAITING_ADMIN')}",
+                callback_data=f"admin:workorder:{mid}",
+            )]
+            for mid, rec in active
+        ] + [
+            [InlineKeyboardButton("🔄 MUAT ULANG", callback_data="admin:workorders")],
+            [InlineKeyboardButton("📥 LIHAT REKAP ORDER", callback_data="admin:orders")],
+            [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+        ]),
+    )
+
+
+async def show_admin_workorder_detail(q, member_id: int) -> None:
+    order = PENDING_STAGE8_ORDERS.get(int(member_id))
+    if not order:
+        await q.message.edit_text(
+            "Order tidak tersedia atau sudah selesai.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 KEMBALI", callback_data="admin:workorders")]
+            ]),
+        )
+        return
+    status = str(order.get("status") or "WAITING_ADMIN")
+    buttons = []
+    if status == "WAITING_ADMIN":
+        buttons.append([InlineKeyboardButton("✅ TERIMA PESANAN", callback_data=f"stage5:accept:{member_id}")])
+        buttons.append([InlineKeyboardButton("❌ TOLAK ORDER", callback_data=f"stage5:reject:{member_id}")])
+    elif status == "ACCEPTED":
+        buttons.append([InlineKeyboardButton("▶️ MULAI PROSES", callback_data=f"stage5:process:{member_id}")])
+        buttons.append([InlineKeyboardButton("❌ TOLAK ORDER", callback_data=f"stage5:reject:{member_id}")])
+    elif status == "PROCESSING":
+        buttons.append([InlineKeyboardButton("📝 LANJUT INPUT HASIL", callback_data=f"stage5:process:{member_id}")])
+    buttons += [
+        [InlineKeyboardButton("📋 SALIN LIST BERSIH", callback_data=f"stage5:copy:{member_id}")],
+        [InlineKeyboardButton("🔙 DAFTAR PENGERJAAN", callback_data="admin:workorders")],
+    ]
+    number_list = "\\n".join(f"{phone} {iccid}" for phone, iccid in order.get("number_list", []))
+    summary = (
+        "🧾 DETAIL PENGERJAAN ORDER\\n━━━━━━━━━━━━━━━━━━\\n"
+        f"Member: {html.escape(str(order.get('name','Member')))}\\n"
+        f"ID: <code>{int(member_id)}</code>\\n"
+        f"Status: <b>{html.escape(status)}</b>\\n"
+        f"Jumlah: {int(order.get('quantity') or len(order.get('number_list', [])))} nomor\\n"
+        f"Total: {rupiah(int(order.get('total') or 0))}\\n"
+        f"{admin_order_age_label(order)}\\n\\n"
+        f"<pre>{html.escape(number_list[:3000])}</pre>"
+    )
+    await q.message.edit_text(summary, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(buttons))
+
+
 async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     if not q or not q.data:
@@ -3243,6 +3326,13 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     action = q.data.split(":", 1)[1]
     if action == "orders":
         await show_admin_orders_panel(q)
+    elif action == "workorders":
+        await show_admin_workorders_panel(q)
+    elif action.startswith("workorder:"):
+        try:
+            await show_admin_workorder_detail(q, int(action.split(":", 1)[1]))
+        except (ValueError, IndexError):
+            await q.message.reply_text("ID order tidak valid.")
     elif action == "member_search":
         context.user_data["admin_member_search_waiting"] = True
         await q.message.reply_text("🔎 <b>CARI MEMBER</b>\nKirim ID Telegram, username (dengan/tanpa @), atau nama member.\nKetik /batal untuk membatalkan.", parse_mode=ParseMode.HTML)
@@ -6871,7 +6961,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:(0|[1-9][0-9]*|history)$"))
     app.add_handler(CallbackQueryHandler(stage8_member_paydue_callback, pattern=r"^stage8:paydue:\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_paid_callback, pattern=r"^stage8:paid:\d+$"))
-    app.add_handler(MessageHandler(filters.Regex(r"^(📥 ORDER MASUK|💳 VERIFIKASI DP|👥 DATA MEMBER|💰 SALDO MEMBER|🧾 TAGIHAN MEMBER|📊 LAPORAN KEUANGAN|📜 RIWAYAT TRANSAKSI|⚙️ HARGA PROVIDER|🚦 STATUS PROVIDER|🚨 MODE DARURAT|🎁 KELOLA PROMO|🏅 KELOLA HADIAH|🔎 CARI MEMBER|🛡 LOG AKTIVITAS)$"), admin_reply_keyboard_handler))
+    app.add_handler(MessageHandler(filters.Regex(r"^(📥 ORDER MASUK|⚙️ PENGERJAAN ORDER|💳 VERIFIKASI DP|👥 DATA MEMBER|💰 SALDO MEMBER|🧾 TAGIHAN MEMBER|📊 LAPORAN KEUANGAN|📜 RIWAYAT TRANSAKSI|⚙️ HARGA PROVIDER|🚦 STATUS PROVIDER|🚨 MODE DARURAT|🎁 KELOLA PROMO|🏅 KELOLA HADIAH|🔎 CARI MEMBER|🛡 LOG AKTIVITAS)$"), admin_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.Regex(r"^(🟦 PANEL MENU|🟨 PANEL ORDER)$"), member_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
     app.add_handler(MessageHandler(filters.Document.ALL, receive_number_list))
