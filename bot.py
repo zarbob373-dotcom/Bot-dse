@@ -1748,7 +1748,7 @@ async def restore_group_panel_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     try:
         await upsert_group_announcement(None, context, chat_id_override=chat_id)
-        await notify_members_new_promo(context.bot, "NOTIFIKASI BIOMETRIK DSE")
+        await notify_members_new_promo(context, "NOTIFIKASI BIOMETRIK DSE")
         logger.info("Panel dan GIF notifikasi dipulihkan setelah 2 menit tanpa aktivitas.")
     except Exception:
         logger.exception("Gagal memulihkan panel/notifikasi grup: chat_id=%s", chat_id)
@@ -2329,10 +2329,10 @@ async def notify_members_new_promo(
     if not PROMO_GROUP_ID:
         logger.warning("Notifikasi animasi grup tidak dikirim: PROMO_GROUP_ID belum diatur.")
         return
-    bot = context.bot if hasattr(context, "bot") else context
-    job_queue = getattr(context, "job_queue", None) or getattr(
-        getattr(context, "application", None), "job_queue", None
-    )
+    # Terima Application context, bukan Bot/User. ExtBot.bot adalah objek User
+    # (hasil get_me), sehingga tidak boleh dipakai untuk send_animation.
+    bot = context.bot
+    job_queue = context.job_queue or context.application.job_queue
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
         previous = conn.execute("SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1").fetchone()
@@ -6565,8 +6565,12 @@ async def delete_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         await context.bot.delete_message(chat_id=data["chat_id"], message_id=data["message_id"])
         logger.info("Pesan promo VIP dihapus otomatis dari grup.")
-    except Exception:
-        logger.exception("Gagal menghapus pesan promo VIP; periksa izin bot di grup.")
+    except Exception as exc:
+        # Pesan bisa sudah dihapus manual atau oleh mekanisme rotasi.
+        if "Message to delete not found" in str(exc):
+            logger.info("Pesan promo sudah tidak ada saat jadwal penghapusan dijalankan.")
+        else:
+            logger.exception("Gagal menghapus pesan promo VIP; periksa izin bot di grup.")
 
 
 async def post_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
