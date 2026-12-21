@@ -5720,15 +5720,14 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         context.user_data["stage8_success"] = []
         context.user_data["stage8_failed"] = []
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("✅ REKAP SEMUA SUKSES", callback_data=f"stage8:allok:{member_id}")],
-            [InlineKeyboardButton("❌ REKAP SEMUA GAGAL", callback_data=f"stage8:allfail:{member_id}")],
-            [InlineKeyboardButton("🧾 REKAP GABUNGAN (INPUT PER NOMOR)", callback_data=f"stage8:inputall:{member_id}")],
+            [InlineKeyboardButton("📋 INPUT HASIL SELURUH NOMOR", callback_data=f"stage8:inputall:{member_id}")],
             [InlineKeyboardButton("❌ BATAL", callback_data=f"stage8:cancel:{member_id}")],
         ])
         await query.message.reply_text(
-            "📋 HASIL ORDER MEMBER\nAdmin dapat menggabungkan semua nomor dalam SATU DAFTAR. "
-            "Tambahkan emoji ✅ pada setiap nomor sukses. Nomor tanpa emoji ✅ dianggap gagal; "
-            "keterangan kegagalan bebas ditulis admin.",
+            "📋 INPUT HASIL ORDER\n"
+            "Admin cukup kirim SATU DAFTAR untuk seluruh nomor, satu nomor per baris.\n"
+            "Tambahkan ✅ pada nomor yang sukses. Nomor tanpa ✅ otomatis dianggap gagal.\n"
+            "Bot akan menentukan jenis rekap secara otomatis: SUKSES, GAGAL, atau GABUNGAN.",
             reply_markup=kb
         )
     elif action == "cancel":
@@ -5805,21 +5804,23 @@ async def receive_stage8_admin_text(update: Update, context: ContextTypes.DEFAUL
 
     success = [line for line, _ in parsed if "✅" in line]
     failed = [line for line, _ in parsed if "✅" not in line]
+    recap_mode = "success" if success and not failed else ("failed" if failed and not success else "combined")
     draft = {"member_id": int(member_id), "success": success, "failed": failed, "all_lines": lines,
-             "recap_mode": "combined"}
+             "recap_mode": recap_mode}
     context.user_data["stage8_draft"] = draft
     save_stage8_draft(int(member_id), draft)
+    recap_label = "REKAP SUKSES" if recap_mode == "success" else ("REKAP GAGAL" if recap_mode == "failed" else "REKAP GABUNGAN")
     kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔍 CEK ULANG HASIL", callback_data=f"stage8:preview:{member_id}")],
-        [InlineKeyboardButton("📋 SALIN SEMUA HASIL", callback_data=f"stage8:copy:{member_id}")],
-        [InlineKeyboardButton("✏️ EDIT HASIL PER NOMOR", callback_data=f"stage8:inputall:{member_id}")],
+        [InlineKeyboardButton("✏️ UBAH HASIL", callback_data=f"stage8:inputall:{member_id}")],
         [InlineKeyboardButton("📨 KIRIM REKAP KE MEMBER", callback_data=f"stage8:send:{member_id}")],
-        [InlineKeyboardButton("📜 RIWAYAT HASIL ORDER", callback_data=f"stage8:history:{member_id}")],
         [InlineKeyboardButton("❌ BATAL", callback_data=f"stage8:cancel:{member_id}")],
     ])
     await message.reply_text(
-        f"📋 HASIL SIAP DIPERIKSA\n✅ Sukses: {len(success)}\n❌ Gagal: {len(failed)}\n"
-        "Gunakan CEK ULANG sebelum mengirim rekap.",
+        f"✅ HASIL ORDER SUDAH DIPERIKSA\n"
+        f"Jenis otomatis: {recap_label}\n"
+        f"✅ Sukses: {len(success)} nomor\n❌ Gagal: {len(failed)} nomor\n"
+        "Periksa pesan daftar hasil yang baru dikirim. Tekan UBAH HASIL bila ada koreksi, "
+        "atau KIRIM REKAP untuk mengirim hasil yang sama persis ke member.",
         reply_markup=kb
     )
     context.user_data.pop("stage8_collect_member", None)
