@@ -359,7 +359,7 @@ async def show_admin_orders_panel(q) -> None:
         f"⚙️ Sedang diproses: <b>{processing}</b>\n"
         f"📱 Total nomor: <b>{total_pcs}</b> PCS\n"
         f"💰 Nilai order: <b>{rupiah(total_value)}</b>\n\n"
-        "Pilih tindakan pada kartu order masing-masing.",
+        "Rekap ini hanya untuk melihat pesanan yang masuk. Tidak ada konfirmasi atau tindakan pengerjaan di menu ini.",
         parse_mode=ParseMode.HTML,
     )
     shown = items[:20]
@@ -387,14 +387,9 @@ async def show_admin_orders_panel(q) -> None:
             f"{status_label}\n"
             f"⏱ {admin_order_age_label(rec)}"
         )
-        if status == "WAITING_ADMIN":
-            action_row = [InlineKeyboardButton("✅ TERIMA PESANAN", callback_data=f"stage5:accept:{member_id}")]
-        else:
-            action_row = [InlineKeyboardButton("▶️ MULAI / LANJUTKAN PROSES", callback_data=f"stage5:process:{member_id}")]
+        # ORDER MASUK hanya untuk melihat rekap; tidak ada aksi konfirmasi/pengerjaan di sini.
         keyboard = InlineKeyboardMarkup([
             [InlineKeyboardButton("📋 SALIN LIST BERSIH", callback_data=f"stage5:copy:{member_id}")],
-            action_row,
-            [InlineKeyboardButton("❌ TOLAK ORDER", callback_data=f"stage5:reject:{member_id}")],
         ])
         sent = await q.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
         rec.setdefault("admin_message_ids", []).append(
@@ -5426,10 +5421,9 @@ async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: in
         f"Sisa pembayaran: <b>Rp{remaining:,}</b>\n\n".replace(",", ".") +
         "<b>LIST MEMBER:</b>\n" + (list_text[:3000] if list_text else "List tidak tersedia")
     )
+    # Notifikasi admin berisi rekap dan fitur salin list saja.
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("📋 SALIN LIST BERSIH", callback_data=f"stage5:copy:{member_id}")],
-        [InlineKeyboardButton("✅ TERIMA PESANAN", callback_data=f"stage5:accept:{member_id}")],
-        [InlineKeyboardButton("❌ TOLAK ORDER", callback_data=f"stage5:reject:{member_id}")],
     ])
     sent_admins = 0
     for admin_id in ADMIN_IDS:
