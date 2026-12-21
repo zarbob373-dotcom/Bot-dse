@@ -155,6 +155,16 @@ def init_db() -> None:
         recap_columns = {row[1] for row in conn.execute("PRAGMA table_info(stage8_recap)").fetchall()}
         if "order_ref" not in recap_columns:
             conn.execute("ALTER TABLE stage8_recap ADD COLUMN order_ref TEXT")
+        for column, declaration in (
+            ("provider_text", "TEXT NOT NULL DEFAULT ''"),
+            ("mode", "TEXT NOT NULL DEFAULT 'NORMAL'"),
+            ("raw_charge", "INTEGER NOT NULL DEFAULT 0"),
+            ("free_pcs_used", "INTEGER NOT NULL DEFAULT 0"),
+            ("free_discount", "INTEGER NOT NULL DEFAULT 0"),
+            ("completed_at", "TEXT"),
+        ):
+            if column not in recap_columns:
+                conn.execute(f"ALTER TABLE stage8_recap ADD COLUMN {column} {declaration}")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_stage8_recap_order_ref ON stage8_recap(order_ref) WHERE order_ref IS NOT NULL")
         conn.execute("""CREATE TABLE IF NOT EXISTS provider_status (
             provider_key TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'normal', note TEXT NOT NULL DEFAULT '', changed_at TEXT)""")
@@ -875,7 +885,7 @@ def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple
         after = balance - int(wallet_amount)
         conn.execute("INSERT INTO wallet_debit_ledger(ref,user_id,amount) VALUES(?,?,?)", (ref,user_id,wallet_amount))
         conn.execute("INSERT OR IGNORE INTO wallet_transactions(ref,user_id,kind,amount,balance_before,balance_after,note) VALUES(?,?,?,?,?,?,?)", (f"debit:{ref}",user_id,"ORDER_DEBIT",int(wallet_amount),balance,after,"Biaya nomor sukses"))
-        conn.execute("INSERT OR IGNORE INTO stage8_recap(order_ref,member_id,member_name,total_charge,wallet_used,remaining_due,success_count,failed_count,details,is_paid) VALUES(?,?,?,?,?,?,?,?,?,?)", (ref, *recap))
+        conn.execute("INSERT OR IGNORE INTO stage8_recap(order_ref,member_id,member_name,total_charge,wallet_used,remaining_due,success_count,failed_count,details,is_paid,provider_text,mode,raw_charge,free_pcs_used,free_discount,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (ref, *recap))
         row = conn.execute("SELECT balance FROM member_balances WHERE user_id=?", (user_id,)).fetchone()
         conn.commit()
         return (int(row[0]) if row else 0), True
@@ -5773,7 +5783,9 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     try:
         _new_balance, finalized = finalize_order_once(
             f"debit:{order_ref}", member_id, wallet_used,
-            (member_id, order["name"], charge, wallet_used, due, len(success), len(failed), details, int(due == 0)),
+            (member_id, order["name"], charge, wallet_used, due, len(success), len(failed), details, int(due == 0),
+             ", ".join(PROVIDERS[k][0] for k in order.get("providers", []) if k in PROVIDERS) or "-",
+             "VIP" if order.get("vip") else "NORMAL", raw_charge, free_pcs_used, free_discount, now_jakarta_iso()),
             free_pcs_used=free_pcs_used,
         )
     except ValueError:
