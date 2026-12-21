@@ -5611,7 +5611,10 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             await query.message.reply_text("Order tidak tersedia atau sudah selesai.")
             return
         if order.get("status") != "AWAITING_ADMIN_CONFIRMATION":
-            await query.message.reply_text("Order ini sudah dikonfirmasi atau statusnya berubah. Muat ulang PENGERJAAN ORDER.")
+            await query.message.reply_text(
+                "⚠️ Konfirmasi tidak diproses karena status order sudah berubah. "
+                "Gunakan kartu notifikasi order terbaru agar tidak terjadi konfirmasi ganda."
+            )
             return
         minimum_dp = int(order.get("minimum_dp") or ((int(order.get("total") or 0) + 1) // 2))
         current_balance = get_balance(member_id)
@@ -5717,9 +5720,9 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         context.user_data["stage8_success"] = []
         context.user_data["stage8_failed"] = []
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("📝 INPUT HASIL PER NOMOR", callback_data=f"stage8:inputall:{member_id}")],
-            [InlineKeyboardButton("✅ SET SEMUA SUKSES", callback_data=f"stage8:allok:{member_id}")],
-            [InlineKeyboardButton("❌ SET SEMUA GAGAL", callback_data=f"stage8:allfail:{member_id}")],
+            [InlineKeyboardButton("✅ REKAP SEMUA SUKSES", callback_data=f"stage8:allok:{member_id}")],
+            [InlineKeyboardButton("❌ REKAP SEMUA GAGAL", callback_data=f"stage8:allfail:{member_id}")],
+            [InlineKeyboardButton("🧾 REKAP GABUNGAN (INPUT PER NOMOR)", callback_data=f"stage8:inputall:{member_id}")],
             [InlineKeyboardButton("❌ BATAL", callback_data=f"stage8:cancel:{member_id}")],
         ])
         await query.message.reply_text(
@@ -5802,7 +5805,8 @@ async def receive_stage8_admin_text(update: Update, context: ContextTypes.DEFAUL
 
     success = [line for line, _ in parsed if "✅" in line]
     failed = [line for line, _ in parsed if "✅" not in line]
-    draft = {"member_id": int(member_id), "success": success, "failed": failed, "all_lines": lines}
+    draft = {"member_id": int(member_id), "success": success, "failed": failed, "all_lines": lines,
+             "recap_mode": "combined"}
     context.user_data["stage8_draft"] = draft
     save_stage8_draft(int(member_id), draft)
     kb = InlineKeyboardMarkup([
@@ -5876,7 +5880,8 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             success = [line + " ✅" for line in all_lines]; failed=[]
         else:
             success=[]; failed=all_lines
-        draft={"member_id":member_id,"success":success,"failed":failed,"all_lines":all_lines}
+        draft={"member_id":member_id,"success":success,"failed":failed,"all_lines":all_lines,
+               "recap_mode":"success" if action == "allok" else "failed"}
         context.user_data["stage8_draft"]=draft
         save_stage8_draft(member_id, draft)
         kb=InlineKeyboardMarkup([
@@ -6003,8 +6008,23 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         if due == 0 else
         "\n\n⚠️ Pelunasan masih diperlukan. Terima kasih atas kerja sama Anda."
     )
+    recap_mode = draft.get("recap_mode", "combined")
+    recap_title = {
+        "success": "REKAP SUKSES",
+        "failed": "REKAP GAGAL",
+        "combined": "REKAP GABUNGAN",
+    }.get(recap_mode, "REKAP GABUNGAN")
+    if recap_mode == "success":
+        result_sections = f"✅ <b>SUKSES ({len(success)})</b>\n{success_list}\n"
+    elif recap_mode == "failed":
+        result_sections = f"❌ <b>GAGAL ({len(failed)})</b>\n{failed_list}\n"
+    else:
+        result_sections = (
+            f"✅ <b>SUKSES ({len(success)})</b>\n{success_list}\n\n"
+            f"❌ <b>GAGAL ({len(failed)})</b>\n{failed_list}\n"
+        )
     text = (
-        "📋 <b>REKAP ORDER BIOMETRIK DSE</b>\n"
+        f"📋 <b>{recap_title} ORDER BIOMETRIK DSE</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
         f"Referensi: <code>{html.escape(order_ref)}</code>\n"
         f"Waktu selesai: {html.escape(now_jakarta_iso())} WIB\n"
@@ -6012,8 +6032,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         f"Mode: {'VIP' if order.get('vip') else 'NORMAL'}\n"
         f"Jumlah diproses: {len(success) + len(failed)} PCS\n"
         "━━━━━━━━━━━━━━━━━━\n"
-        f"✅ <b>SUKSES ({len(success)})</b>\n{success_list}\n\n"
-        f"❌ <b>GAGAL ({len(failed)})</b>\n{failed_list}\n"
+        + result_sections +
         "━━━━━━━━━━━━━━━━━━\n"
         "💳 <b>RINCIAN PEMBAYARAN</b>\n"
         f"Biaya normal PCS sukses: {format_rupiah(raw_charge)}\n"
