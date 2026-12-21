@@ -2181,6 +2181,7 @@ def admin_main_keyboard() -> InlineKeyboardMarkup:
          InlineKeyboardButton("🚨 MODE DARURAT", callback_data="admin:emergency")],
         [InlineKeyboardButton("🎁 KELOLA PROMO", callback_data="admin:promos")],
         [InlineKeyboardButton("🧹 BERSIHKAN ORDER AKTIF", callback_data="admin:clear_orders")],
+        [InlineKeyboardButton("📋 REKAP SUKSES", callback_data="admin:success_recap")],
         [InlineKeyboardButton("🏅 KELOLA HADIAH MEMBER", callback_data="admin:rewards")],
         [InlineKeyboardButton("🔎 CARI MEMBER", callback_data="admin:member_search"),
          InlineKeyboardButton("🛡 LOG AKTIVITAS", callback_data="admin:activity")],
