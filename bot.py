@@ -3484,7 +3484,7 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         }
         title, description = group_titles[group_key]
         await q.message.edit_text(
-            f"<b>{title}</b>\\n━━━━━━━━━━━━━━━━━━\\n{description}\\n\\nPilih menu yang ingin dibuka:",
+            f"<b>{title}</b>\n━━━━━━━━━━━━━━━━━━\n{description}\n\nPilih menu yang ingin dibuka:",
             parse_mode=ParseMode.HTML,
             reply_markup=admin_group_panel_keyboard(group_key),
         )
