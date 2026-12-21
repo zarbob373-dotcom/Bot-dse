@@ -2159,6 +2159,7 @@ def admin_persistent_keyboard() -> ReplyKeyboardMarkup:
             [KeyboardButton("🚦 STATUS PROVIDER"), KeyboardButton("🚨 MODE DARURAT")],
             [KeyboardButton("🎁 KELOLA PROMO"), KeyboardButton("🏅 KELOLA HADIAH")],
             [KeyboardButton("🧹 BERSIHKAN ORDER AKTIF")],
+            [KeyboardButton("📋 REKAP SUKSES")],
             [KeyboardButton("🔎 CARI MEMBER"), KeyboardButton("🛡 LOG AKTIVITAS")],
         ],
         resize_keyboard=True,
@@ -2904,6 +2905,7 @@ async def admin_reply_keyboard_handler(update: Update, context: ContextTypes.DEF
         "🎁 KELOLA PROMO": "promos",
         "🏅 KELOLA HADIAH": "rewards",
         "🧹 BERSIHKAN ORDER AKTIF": "clear_orders",
+        "📋 REKAP SUKSES": "success_recap",
         "🔎 CARI MEMBER": "member_search",
         "🛡 LOG AKTIVITAS": "activity",
     }
@@ -3369,6 +3371,25 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     action = q.data.split(":", 1)[1]
     if action == "orders":
         await show_admin_orders_panel(q)
+    elif action == "success_recap":
+        rows = sorted(PENDING_STAGE8_ORDERS.items(), key=lambda item: str(item[1].get("queued_at") or ""), reverse=True)
+        buttons = []
+        lines = ["📋 REKAP SUKSES BIOMETRIK DSE", "━━━━━━━━━━━━━━━━━━",
+                 "Pilih order untuk memasukkan hasil per nomor. Tambahkan ✅ pada nomor sukses; nomor tanpa ✅ dihitung gagal.", ""]
+        for mid, order in rows[:20]:
+            name = html.escape(str(order.get("name") or "Member"))
+            qty = len(order.get("number_list", []))
+            status = str(order.get("status") or "PROCESSING")
+            lines.append(f"👤 {name} · ID {int(mid)} · {qty} nomor · {html.escape(status)}")
+            buttons.append([InlineKeyboardButton(f"📝 BUAT REKAP — {name[:24]} ({qty})", callback_data=f"stage8:inputall:{int(mid)}")])
+        if not rows:
+            lines.append("Tidak ada order yang menunggu rekap hasil saat ini.")
+        buttons.extend([
+            [InlineKeyboardButton("💳 TAGIHAN & PELUNASAN MEMBER", callback_data="stage8:dues:0")],
+            [InlineKeyboardButton("🔄 MUAT ULANG REKAP", callback_data="admin:success_recap")],
+            [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+        ])
+        await q.message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons))
     elif action == "clear_orders":
         import sqlite3, json
         with sqlite3.connect(DB_PATH) as conn:
@@ -7156,7 +7177,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail|preview|copy|history|resend|paidconfirm|cancelpaid):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:(0|[1-9][0-9]*|history)$"))
     app.add_handler(CallbackQueryHandler(stage8_member_paydue_callback, pattern=r"^stage8:paydue:\d+$"))
-    app.add_handler(MessageHandler(filters.Regex(r"^(👥 DATA MEMBER|💰 SALDO MEMBER|📊 LAPORAN KEUANGAN|📜 RIWAYAT TRANSAKSI|⚙️ HARGA PROVIDER|🚦 STATUS PROVIDER|🚨 MODE DARURAT|🎁 KELOLA PROMO|🏅 KELOLA HADIAH|🔎 CARI MEMBER|🛡 LOG AKTIVITAS)$"), admin_reply_keyboard_handler))
+    app.add_handler(MessageHandler(filters.Regex(r"^(👥 DATA MEMBER|💰 SALDO MEMBER|📊 LAPORAN KEUANGAN|📜 RIWAYAT TRANSAKSI|⚙️ HARGA PROVIDER|🚦 STATUS PROVIDER|🚨 MODE DARURAT|🎁 KELOLA PROMO|🏅 KELOLA HADIAH|🧹 BERSIHKAN ORDER AKTIF|📋 REKAP SUKSES|🔎 CARI MEMBER|🛡 LOG AKTIVITAS)$"), admin_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.Regex(r"^(🟦 PANEL MENU|🟨 PANEL ORDER)$"), member_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
     app.add_handler(MessageHandler(filters.Document.ALL, receive_number_list))
