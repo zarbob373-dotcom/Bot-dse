@@ -6472,6 +6472,9 @@ async def send_group_order_recap_once(bot, order_ref: str, member_id: int,
                                       remaining_balance: int) -> None:
     """Send one cumulative daily success GIF recap in the group."""
     import sqlite3
+    if int(success_count) <= 0:
+        logger.info("Tidak ada nomor sukses pada order %s; rekap sukses grup dilewati.", order_ref)
+        return
     if not PROMO_GROUP_ID:
         logger.warning("Rekap grup tidak dikirim: PROMO_GROUP_ID belum diatur.")
         return
