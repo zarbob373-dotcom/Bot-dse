@@ -155,6 +155,13 @@ def init_db() -> None:
         conn.execute("""CREATE TABLE IF NOT EXISTS group_order_recap_notices (
             order_ref TEXT PRIMARY KEY, status TEXT NOT NULL, chat_id INTEGER, message_id INTEGER,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, sent_at TEXT)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS daily_success_recap_items (
+            order_ref TEXT PRIMARY KEY, member_id INTEGER NOT NULL, success_count INTEGER NOT NULL,
+            failed_count INTEGER NOT NULL, remaining_balance INTEGER NOT NULL, day_key TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS daily_success_recap_message (
+            slot INTEGER PRIMARY KEY CHECK(slot=1), day_key TEXT NOT NULL,
+            chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL)""")
         recap_columns = {row[1] for row in conn.execute("PRAGMA table_info(stage8_recap)").fetchall()}
         if "order_ref" not in recap_columns:
             conn.execute("ALTER TABLE stage8_recap ADD COLUMN order_ref TEXT")
@@ -6382,6 +6389,17 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     finally:
         STAGE8_SENDING.discard(member_id)
 
+    # GIF sukses selalu dikirim di atas teks rekap pribadi member.
+    if success:
+        success_gif = BASE_DIR / "pengerjaan sukses.gif"
+        try:
+            if not success_gif.is_file():
+                raise FileNotFoundError(success_gif.name)
+            with success_gif.open("rb") as gif_file:
+                await context.bot.send_animation(chat_id=member_id, animation=gif_file)
+        except Exception as exc:
+            logger.exception("GIF sukses gagal dikirim ke member %s", member_id)
+            await q.message.reply_text("⚠️ GIF sukses gagal dikirim; rekap teks tetap dilanjutkan. " + str(exc)[:160])
     # Hanya setelah pengiriman sukses, saldo dipotong dan rekap disimpan.
     try:
         _new_balance, finalized = finalize_order_once(
@@ -6452,47 +6470,55 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
 async def send_group_order_recap_once(bot, order_ref: str, member_id: int,
                                       success_count: int, failed_count: int,
                                       remaining_balance: int) -> None:
-    """Publish one privacy-safe group recap per order; durable claim prevents duplicates."""
+    """Send one cumulative daily success GIF recap in the group."""
     import sqlite3
     if not PROMO_GROUP_ID:
         logger.warning("Rekap grup tidak dikirim: PROMO_GROUP_ID belum diatur.")
         return
-    chat_id = int(PROMO_GROUP_ID)
-    # Claim durably before sending: retries/restarts cannot duplicate a group post.
+    now = dt_datetime.now(JAKARTA_TZ)
+    if not (8 <= now.hour <= 23):
+        logger.info("Di luar jadwal rekap sukses grup 08.00-23.59 WIB.")
+        return
+    day_key, chat_id = now.strftime("%Y-%m-%d"), int(PROMO_GROUP_ID)
     with sqlite3.connect(DB_PATH) as conn:
-        cur = conn.execute(
-            "INSERT OR IGNORE INTO group_order_recap_notices(order_ref,status,chat_id) VALUES(?, 'sending', ?)",
-            (str(order_ref), chat_id),
-        )
+        cur = conn.execute("INSERT OR IGNORE INTO group_order_recap_notices(order_ref,status,chat_id) VALUES(?,'sending',?)",(str(order_ref),chat_id))
         if cur.rowcount != 1:
-            logger.info("Notifikasi rekap grup order %s sudah pernah dicoba; lewati.", order_ref)
             return
-    body = (
-        "📢 <b>REKAP SUKSES BIOMETRIK DSE</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        f"🆔 ID MEMBER: <code>{int(member_id)}</code>\n"
-        f"✅ JUMLAH SUKSES: <b>{int(success_count)}</b>\n"
-        f"❌ JUMLAH GAGAL: <b>{int(failed_count)}</b>\n"
-        f"💰 SISA SALDO SETELAH ORDER: <b>{rupiah(int(remaining_balance))}</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        "BIOMETRIK DSE · REKAP ORDER"
-    )
+        conn.execute("INSERT OR IGNORE INTO daily_success_recap_items(order_ref,member_id,success_count,failed_count,remaining_balance,day_key) VALUES(?,?,?,?,?,?)",(str(order_ref),int(member_id),int(success_count),int(failed_count),int(remaining_balance),day_key))
+        rows=conn.execute("SELECT member_id,success_count,failed_count,remaining_balance FROM daily_success_recap_items WHERE day_key=? ORDER BY created_at,order_ref",(day_key,)).fetchall()
+        old=conn.execute("SELECT day_key,chat_id,message_id FROM daily_success_recap_message WHERE slot=1").fetchone()
+    total_ok=sum(int(x[1]) for x in rows); total_bad=sum(int(x[2]) for x in rows)
+    lines=["📢 <b>REKAP SUKSES HARIAN BIOMETRIK DSE</b>","━━━━━━━━━━━━━━━━━━"]
+    for uid,ok,bad,balance in rows:
+        lines.extend([f"🆔 ID MEMBER: <code>{int(uid)}</code>",f"✅ JUMLAH SUKSES: <b>{int(ok)}</b>",f"❌ JUMLAH GAGAL: <b>{int(bad)}</b>",f"💰 SISA SALDO: <b>{rupiah(int(balance))}</b>","━━━━━━━━━━━━━━━━━━"])
+    lines.extend(["📊 <b>TOTAL HARI INI</b>",f"✅ TOTAL SUKSES: <b>{total_ok}</b>",f"❌ TOTAL GAGAL: <b>{total_bad}</b>",f"📅 TANGGAL: <b>{day_key}</b>","BIOMETRIK DSE"])
+    gif=BASE_DIR/"pengerjaan sukses.gif"
     try:
-        sent = await bot.send_message(chat_id=chat_id, text=body, parse_mode=ParseMode.HTML)
+        if not gif.is_file(): raise FileNotFoundError(gif.name)
+        if old and old[0]==day_key:
+            try: await bot.delete_message(chat_id=int(old[1]),message_id=int(old[2]))
+            except Exception: logger.warning("Rekap GIF grup sebelumnya tidak dapat dihapus.")
+        with gif.open("rb") as f:
+            sent=await bot.send_animation(chat_id=chat_id,animation=f,caption="\\n".join(lines),parse_mode=ParseMode.HTML)
         with sqlite3.connect(DB_PATH) as conn:
-            conn.execute(
-                "UPDATE group_order_recap_notices SET status='sent',message_id=?,sent_at=CURRENT_TIMESTAMP WHERE order_ref=? AND status='sending'",
-                (int(sent.message_id), str(order_ref)),
-            )
-        logger.info("Notifikasi rekap grup order %s terkirim satu kali.", order_ref)
+            conn.execute("INSERT INTO daily_success_recap_message(slot,day_key,chat_id,message_id) VALUES(1,?,?,?) ON CONFLICT(slot) DO UPDATE SET day_key=excluded.day_key,chat_id=excluded.chat_id,message_id=excluded.message_id",(day_key,int(sent.chat_id),int(sent.message_id)))
+            conn.execute("UPDATE group_order_recap_notices SET status='sent',message_id=?,sent_at=CURRENT_TIMESTAMP WHERE order_ref=?",(int(sent.message_id),str(order_ref)))
     except Exception:
-        with sqlite3.connect(DB_PATH) as conn:
-            conn.execute(
-                "UPDATE group_order_recap_notices SET status='failed' WHERE order_ref=? AND status='sending'",
-                (str(order_ref),),
-            )
-        logger.exception("Percobaan notifikasi rekap grup order %s gagal; tidak diulang untuk mencegah duplikasi.")
+        with sqlite3.connect(DB_PATH) as conn: conn.execute("UPDATE group_order_recap_notices SET status='failed' WHERE order_ref=?",(str(order_ref),))
+        logger.exception("GIF rekap sukses grup gagal untuk order %s.",order_ref)
 
+
+async def cleanup_daily_success_recap(context: ContextTypes.DEFAULT_TYPE) -> None:
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        row=conn.execute("SELECT chat_id,message_id FROM daily_success_recap_message WHERE slot=1").fetchone()
+        if row:
+            try: await context.bot.delete_message(chat_id=int(row[0]),message_id=int(row[1]))
+            except Exception: logger.info("Pesan rekap sukses harian sudah tidak ada.")
+        conn.execute("DELETE FROM daily_success_recap_message")
+        conn.execute("DELETE FROM daily_success_recap_items")
+        conn.execute("DELETE FROM group_order_recap_notices WHERE status IN ('sent','failed')")
+    logger.info("Rekap sukses harian dihapus; pesan grup lain tetap.")
 
 
 def stage8_dues_keyboard(rows: list[tuple], page: int = 0) -> InlineKeyboardMarkup:
@@ -7359,6 +7385,7 @@ async def cleanup_expired_group_provider_promo(context: ContextTypes.DEFAULT_TYP
 async def post_init(app: Application) -> None:
     if app.job_queue and PROMO_GROUP_ID:
         jakarta = ZoneInfo("Asia/Jakarta")
+        app.job_queue.run_daily(cleanup_daily_success_recap,time=dt_time(hour=0,minute=0,tzinfo=jakarta),name="cleanup_daily_success_recap_midnight")
         for hour in (8, 10, 12, 14, 16, 18, 20, 22):
             app.job_queue.run_daily(
                 post_group_promo,
