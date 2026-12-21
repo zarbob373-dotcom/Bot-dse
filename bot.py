@@ -1881,15 +1881,13 @@ async def group_order_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         [InlineKeyboardButton("🎁 PROMO", callback_data="gpanel:promo")],
         [InlineKeyboardButton("💰 CEK SALDO", url=f"https://t.me/{BOT_USERNAME}?start=panel_balance"),
          InlineKeyboardButton("🎫 CEK ANTRIAN", callback_data="gmenu:queue")],
-        [InlineKeyboardButton("📋 FORMAT LIST", callback_data="gpanel:listformat"),
-         InlineKeyboardButton("💳 INFO DP 50%", callback_data="gpanel:dpinfo")],
+        [InlineKeyboardButton("📋 FORMAT LIST", callback_data="gpanel:listformat")],
         [InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")],
     ])
     await send_member_activity_reply(
         query.message, query.from_user.id,
         "🟨 <b>PANEL ORDER BIOMETRIK DSE</b>\n"
         "Pilih NORMAL, VIP, atau PROMO. Harga provider ditampilkan pada pilihan berikutnya.\n\n"
-        "💳 Minimal saldo order: <b>50% dari total biaya</b>.\n"
         "📋 Format LIST: nomor HP + spasi + 4 digit ICCID. Kirim data hanya di chat pribadi bot.",
         parse_mode=ParseMode.HTML, reply_markup=keyboard,
     )
@@ -2698,6 +2696,39 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "Promo akan dihitung jika jumlah nomor provider ini memenuhi minimal PCS.",
                 parse_mode=ParseMode.HTML, reply_markup=cancel_keyboard(),
             )
+            return
+
+        if payload.startswith("multi_"):
+            try:
+                _, mode, csv_keys = payload.split("_", 2)
+                keys = csv_keys.split(",")
+            except ValueError:
+                mode, keys = "", []
+            if mode not in ("normal", "vip") or not keys or len(keys) != len(set(keys)) or any(k not in PROVIDERS for k in keys):
+                await message.reply_text("Pilihan provider tidak valid. Silakan ulangi dari PANEL ORDER grup.")
+                return
+            if emergency_active() or any(provider_status(k) != "normal" for k in keys):
+                await message.reply_text("Salah satu provider sedang tidak tersedia. Silakan pilih ulang di grup.")
+                return
+            due = get_member_outstanding_due(update.effective_user.id)
+            if due > 0 or member_has_pending_order(update.effective_user.id):
+                amount_text = f"Tagihan belum lunas: Rp{due:,}.".replace(",", ".") if due > 0 else "Anda masih memiliki order yang belum selesai."
+                await message.reply_text("⚠️ ORDER BARU DIKUNCI\n" + amount_text)
+                return
+            context.user_data["selected_providers"] = keys
+            context.user_data["vip_requested"] = (mode == "vip")
+            context.user_data["awaiting_number_list"] = True
+            context.user_data["awaiting_list_review"] = False
+            if update.effective_user.id not in ADMIN_IDS:
+                set_member_notice_state(update.effective_user.id, True)
+            labels = ", ".join(PROVIDERS[k][0] for k in keys)
+            await message.reply_text(
+                "✅ <b>PROVIDER DARI GRUP</b>\n"
+                f"Provider: <b>{html.escape(labels)}</b>\n"
+                f"Mode: <b>{mode.upper()}</b>\n\n"
+                "📥 <b>SILAKAN KIRIM LIST</b>\n"
+                "Kirim satu nomor per baris: nomor HP + spasi + 4 digit ICCID.",
+                parse_mode=ParseMode.HTML)
             return
 
         # Deep-link provider dari tombol ORDERGRUP: /start normal_im3 atau vip_im3.
