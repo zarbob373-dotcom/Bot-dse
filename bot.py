@@ -1496,19 +1496,32 @@ def _split_telegram_text(value: str, limit: int = 3500) -> list[str]:
 
 
 async def safe_reply_text(message, text: str, **kwargs):
-    """Reply normally; if Telegram rejects an oversized message, split a plain-text fallback."""
+    """Kirim respons panel; pulihkan dengan send_message bila pesan asal terhapus atau terlalu panjang."""
     try:
         return await message.reply_text(text, **kwargs)
     except Exception as exc:
-        if "message is too long" not in str(exc).lower() and "pesan terlalu panjang" not in str(exc).lower():
+        error_text = str(exc).lower()
+        missing_reply = "message to be replied not found" in error_text or "message to reply not found" in error_text
+        too_long = "message is too long" in error_text or "pesan terlalu panjang" in error_text
+        if not missing_reply and not too_long:
             raise
-        logger.warning("Pesan reply melebihi batas Telegram; dipecah otomatis.")
-        fallback = _plain_telegram_text(text)
-        chunks = _split_telegram_text(fallback)
+        if missing_reply:
+            logger.warning("Pesan asal panel sudah terhapus; kirim respons baru tanpa reply.")
+        else:
+            logger.warning("Pesan reply melebihi batas Telegram; dipecah otomatis.")
+        fallback = _plain_telegram_text(text) if too_long else text
+        chunks = _split_telegram_text(fallback) if too_long else [fallback]
         sent = None
+        bot = message.get_bot()
         reply_markup = kwargs.get("reply_markup")
+        send_kwargs = {k: v for k, v in kwargs.items() if k != "reply_markup"}
         for index, chunk in enumerate(chunks):
-            sent = await message.reply_text(chunk, reply_markup=reply_markup if index == len(chunks)-1 else None)
+            sent = await bot.send_message(
+                chat_id=message.chat_id,
+                text=chunk,
+                **send_kwargs,
+                reply_markup=reply_markup if index == len(chunks)-1 else None,
+            )
         return sent
 
 
