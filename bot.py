@@ -152,6 +152,9 @@ def init_db() -> None:
             recap_sent_at TEXT,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_order_queue_member_status ON order_queue(member_id,status,queued_at)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS group_order_recap_notices (
+            order_ref TEXT PRIMARY KEY, status TEXT NOT NULL, chat_id INTEGER, message_id INTEGER,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, sent_at TEXT)""")
         recap_columns = {row[1] for row in conn.execute("PRAGMA table_info(stage8_recap)").fetchall()}
         if "order_ref" not in recap_columns:
             conn.execute("ALTER TABLE stage8_recap ADD COLUMN order_ref TEXT")
@@ -6375,6 +6378,10 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         release_order_claim(member_id)
         await q.message.reply_text("⚠️ Order ini sudah pernah diselesaikan. Tidak ada pemotongan saldo ulang.")
         return
+    # Kirim satu notifikasi grup setelah rekap pribadi terkirim dan saldo berhasil difinalisasi.
+    await send_group_order_recap_once(
+        context.bot, order_ref, member_id, len(success), len(failed), int(_new_balance)
+    )
     # Tandai antrean selesai hanya setelah finalisasi saldo dan rekap berhasil.
     mark_order_queue_completed(order_ref, now_jakarta_iso())
     import sqlite3
@@ -6418,6 +6425,53 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     release_order_claim(member_id)
     PENDING_STAGE8_ORDERS.pop(member_id, None)
     persist_pending("order", member_id, None)
+
+
+
+async def send_group_order_recap_once(bot, order_ref: str, member_id: int,
+                                      success_count: int, failed_count: int,
+                                      remaining_balance: int) -> None:
+    """Publish one privacy-safe group recap per order; durable claim prevents duplicates."""
+    import sqlite3
+    if not PROMO_GROUP_ID:
+        logger.warning("Rekap grup tidak dikirim: PROMO_GROUP_ID belum diatur.")
+        return
+    chat_id = int(PROMO_GROUP_ID)
+    # Claim durably before sending: retries/restarts cannot duplicate a group post.
+    with sqlite3.connect(DB_PATH) as conn:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO group_order_recap_notices(order_ref,status,chat_id) VALUES(?, 'sending', ?)",
+            (str(order_ref), chat_id),
+        )
+        if cur.rowcount != 1:
+            logger.info("Notifikasi rekap grup order %s sudah pernah dicoba; lewati.", order_ref)
+            return
+    body = (
+        "📢 <b>REKAP SUKSES BIOMETRIK DSE</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"🆔 ID MEMBER: <code>{int(member_id)}</code>\n"
+        f"✅ JUMLAH SUKSES: <b>{int(success_count)}</b>\n"
+        f"❌ JUMLAH GAGAL: <b>{int(failed_count)}</b>\n"
+        f"💰 SISA SALDO SETELAH ORDER: <b>{rupiah(int(remaining_balance))}</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "BIOMETRIK DSE · REKAP ORDER"
+    )
+    try:
+        sent = await bot.send_message(chat_id=chat_id, text=body, parse_mode=ParseMode.HTML)
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute(
+                "UPDATE group_order_recap_notices SET status='sent',message_id=?,sent_at=CURRENT_TIMESTAMP WHERE order_ref=? AND status='sending'",
+                (int(sent.message_id), str(order_ref)),
+            )
+        logger.info("Notifikasi rekap grup order %s terkirim satu kali.", order_ref)
+    except Exception:
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute(
+                "UPDATE group_order_recap_notices SET status='failed' WHERE order_ref=? AND status='sending'",
+                (str(order_ref),),
+            )
+        logger.exception("Percobaan notifikasi rekap grup order %s gagal; tidak diulang untuk mencegah duplikasi.")
+
 
 
 def stage8_dues_keyboard(rows: list[tuple], page: int = 0) -> InlineKeyboardMarkup:
