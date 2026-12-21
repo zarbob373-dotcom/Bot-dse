@@ -5456,11 +5456,21 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     if query is None or not query.data:
         return
     if query.from_user.id not in ADMIN_IDS:
-        await query.answer("Khusus admin.", show_alert=True)
+        logger.warning(
+            "Callback TERIMA/PROSES order ditolak: user_id=%s chat_id=%s ADMIN_IDS=%s data=%s",
+            query.from_user.id, getattr(query.message, "chat_id", None), sorted(ADMIN_IDS), query.data,
+        )
+        await query.answer("Akses admin tidak cocok. Periksa ADMIN_IDS di Railway.", show_alert=True)
         return
+    # Ack segera agar Telegram tidak membiarkan tombol terlihat macet.
     await query.answer()
-    _, action, raw_member_id = query.data.split(":")
-    member_id = int(raw_member_id)
+    try:
+        _, action, raw_member_id = query.data.split(":", 2)
+        member_id = int(raw_member_id)
+    except (ValueError, TypeError):
+        logger.exception("Callback order admin tidak valid: %r", query.data)
+        await query.message.reply_text("⚠️ Tombol order tidak valid. Buka ulang PANEL ADMIN → ORDER MASUK.")
+        return
     if action == "reject":
         if member_id not in PENDING_STAGE8_ORDERS:
             await query.message.reply_text("Order tidak tersedia atau sudah selesai.")
@@ -5487,30 +5497,43 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             await query.message.reply_text("Order sudah masuk tahap proses dan tidak perlu diterima ulang.")
             return
         if order.get("status") == "ACCEPTED":
-            await query.answer("Pesanan sudah diterima admin.", show_alert=True)
+            await query.message.reply_text("ℹ️ Pesanan ini sudah diterima admin. Tekan MULAI PROSES untuk melanjutkan.")
             return
         order["status"] = "ACCEPTED"
         order["accepted_at"] = now_jakarta_iso()
         order["accepted_by"] = int(query.from_user.id)
         log_admin_activity(query.from_user.id, "ORDER_ACCEPTED", member_id, str(order.get("order_ref") or ""))
+        # Simpan status terlebih dahulu agar penerimaan tidak hilang jika Telegram gagal mengubah tombol.
         persist_pending("order", member_id, order)
         accepted_kb = InlineKeyboardMarkup([
             [InlineKeyboardButton("📋 SALIN LIST BERSIH", callback_data=f"stage5:copy:{member_id}")],
             [InlineKeyboardButton("▶️ MULAI PROSES", callback_data=f"stage5:process:{member_id}")],
             [InlineKeyboardButton("❌ TOLAK ORDER", callback_data=f"stage5:reject:{member_id}")],
         ])
-        for item in order.get("admin_message_ids", []):
+        updated = False
+        refs = order.get("admin_message_ids", [])
+        # Perbarui pesan yang benar-benar diklik lebih dahulu, lalu kartu admin lain.
+        targets = [{"chat_id": int(query.message.chat_id), "message_id": int(query.message.message_id)}]
+        targets += [item for item in refs if (int(item.get("chat_id", 0)), int(item.get("message_id", 0))) != (int(query.message.chat_id), int(query.message.message_id))]
+        for item in targets:
             try:
                 await context.bot.edit_message_reply_markup(
                     chat_id=int(item["chat_id"]), message_id=int(item["message_id"]),
                     reply_markup=accepted_kb,
                 )
-            except Exception:
-                logger.info("Tombol order admin tidak dapat diperbarui: %s", item)
+                updated = True
+            except Exception as exc:
+                logger.warning("Gagal memperbarui tombol order %s pada %s: %s", member_id, item, exc)
         try:
-            await query.message.reply_text("✅ PESANAN DITERIMA. Admin dapat menekan MULAI PROSES saat siap mengerjakan.")
+            await query.message.reply_text(
+                "✅ <b>PESANAN BERHASIL DITERIMA</b>\n"
+                "Status sudah tersimpan. Admin dapat menekan <b>MULAI PROSES</b> saat siap mengerjakan.",
+                parse_mode=ParseMode.HTML,
+            )
         except Exception:
-            logger.info("Konfirmasi penerimaan order tidak dapat dikirim.")
+            logger.exception("Konfirmasi penerimaan order %s gagal dikirim; status tetap tersimpan.", member_id)
+        if not updated:
+            logger.warning("Order %s diterima tetapi tidak ada tombol admin yang berhasil diperbarui.", member_id)
         return
     if action == "process":
         order_state = PENDING_STAGE8_ORDERS.get(member_id)
