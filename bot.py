@@ -254,13 +254,14 @@ def restore_pending_workflows() -> None:
                 PENDING_STAGE6[int(user_id)] = record
             elif kind == "order":
                 PENDING_STAGE8_ORDERS[int(user_id)] = record
-                queued_at = str(record.get("queue_started_at") or now_jakarta_iso())
-                record["queue_started_at"] = queued_at
                 order_ref = str(record.get("order_ref") or "")
-                if order_ref:
-                    save_order_queue_started(order_ref, int(user_id), record.get("name", "Member"), queued_at)
-                    if record.get("process_started_at"):
-                        mark_order_queue_processing(order_ref, str(record["process_started_at"]))
+                if record.get("status") != "AWAITING_ADMIN_CONFIRMATION":
+                    queued_at = str(record.get("queue_started_at") or now_jakarta_iso())
+                    record["queue_started_at"] = queued_at
+                    if order_ref:
+                        save_order_queue_started(order_ref, int(user_id), record.get("name", "Member"), queued_at)
+                        if record.get("process_started_at"):
+                            mark_order_queue_processing(order_ref, str(record["process_started_at"]))
                 persist_pending("order", int(user_id), record)
                 if record.get("processing_notified"):
                     STAGE5_PROCESS_NOTIFIED.add(int(user_id))
@@ -289,37 +290,44 @@ def refresh_pending_orders_from_db() -> int:
             if uid not in PENDING_STAGE8_ORDERS:
                 PENDING_STAGE8_ORDERS[uid] = record
                 restored += 1
-            queued_at = str(record.get("queue_started_at") or now_jakarta_iso())
-            record["queue_started_at"] = queued_at
-            if record.get("order_ref"):
-                save_order_queue_started(
-                    str(record["order_ref"]), uid, str(record.get("name") or "Member"), queued_at
-                )
+            if record.get("status") != "AWAITING_ADMIN_CONFIRMATION":
+                queued_at = str(record.get("queue_started_at") or now_jakarta_iso())
+                record["queue_started_at"] = queued_at
+                if record.get("order_ref"):
+                    save_order_queue_started(
+                        str(record["order_ref"]), uid, str(record.get("name") or "Member"), queued_at
+                    )
         except Exception:
             logger.exception("Gagal memulihkan order tertunda untuk member %s", user_id)
     return restored
 
 
 def admin_order_age_label(record: dict) -> str:
-    queued = parse_jakarta_datetime(record.get("queue_started_at"))
+    waiting_confirmation = record.get("status") == "AWAITING_ADMIN_CONFIRMATION"
+    stamp = record.get("submitted_at") if waiting_confirmation else record.get("queue_started_at")
+    queued = parse_jakarta_datetime(stamp)
     if not queued:
-        return "Waktu antrean belum tercatat"
+        return "Waktu belum tercatat"
     seconds = max(0, (dt_datetime.now(JAKARTA_TZ) - queued).total_seconds())
-    return f"Menunggu: {format_queue_duration(seconds)}"
+    prefix = "Menunggu konfirmasi: " if waiting_confirmation else "Waktu antre: "
+    return prefix + format_queue_duration(seconds)
 
 
 async def show_admin_orders_panel(q) -> None:
     refresh_pending_orders_from_db()
     items = sorted(
-        PENDING_STAGE8_ORDERS.items(),
+        (
+            (mid, rec) for mid, rec in PENDING_STAGE8_ORDERS.items()
+            if rec.get("status", "WAITING_ADMIN") in ("WAITING_ADMIN", "ACCEPTED", "PROCESSING")
+        ),
         key=lambda item: str(item[1].get("queue_started_at") or ""),
     )
     if not items:
         await q.message.edit_text(
             "📥 ORDER MASUK BIOMETRIK DSE\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "✅ Belum ada order yang menunggu diproses.\n\n"
-            "Order baru akan muncul di sini setelah member mengirim LIST dan memenuhi persyaratan DP.\n"
+            "✅ Belum ada order yang sudah dikonfirmasi admin dan masuk antrean.\n\n"
+            "Order baru muncul di sini setelah DP memenuhi syarat dan admin menekan KONFIRMASI PROSES.\n"
             "Order yang sudah masuk disimpan agar dapat dipulihkan setelah bot berjalan ulang.",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("🔄 MUAT ULANG ORDER", callback_data="admin:orders")],
@@ -359,7 +367,7 @@ async def show_admin_orders_panel(q) -> None:
         f"⚙️ Sedang diproses: <b>{processing}</b>\n"
         f"📱 Total nomor: <b>{total_pcs}</b> PCS\n"
         f"💰 Nilai order: <b>{rupiah(total_value)}</b>\n\n"
-        "Rekap ini hanya untuk melihat pesanan yang masuk. Tidak ada konfirmasi atau tindakan pengerjaan di menu ini.",
+        "Rekap ini hanya untuk melihat pesanan yang sudah dikonfirmasi dan masuk antrean. Tidak ada konfirmasi atau tindakan pengerjaan di menu ini.",
         parse_mode=ParseMode.HTML,
     )
     shown = items[:20]
@@ -369,8 +377,8 @@ async def show_admin_orders_panel(q) -> None:
         ) or "-"
         status = str(rec.get("status") or "WAITING_ADMIN")
         status_label = {
-            "WAITING_ADMIN": "🕒 MENUNGGU ADMIN — BELUM DITERIMA",
-            "ACCEPTED": "✅ DITERIMA ADMIN — SIAP DIPROSES",
+            "WAITING_ADMIN": "🕒 SUDAH DIKONFIRMASI — MENUNGGU PROSES",
+            "ACCEPTED": "✅ DISETUJUI ADMIN — SIAP DIPROSES",
             "PROCESSING": "⚙️ SEDANG DIPROSES",
         }.get(status, "🕒 MENUNGGU ADMIN")
         order_ref = str(rec.get("order_ref") or "-")
@@ -1274,7 +1282,9 @@ def get_member_outstanding_due(user_id: int) -> int:
 
 
 def member_has_pending_order(user_id: int) -> bool:
-    return int(user_id) in PENDING_STAGE8_ORDERS
+    uid = int(user_id)
+    payment = PENDING_STAGE6.get(uid) or {}
+    return uid in PENDING_STAGE8_ORDERS or payment.get("kind") == "order_dp"
 
 
 def add_balance(user_id: int, amount: int) -> int:
@@ -3233,42 +3243,44 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def show_admin_workorders_panel(q) -> None:
-    """Workflow pengerjaan terpisah; ORDER MASUK tetap hanya untuk melihat rekap."""
+    """Menu khusus konfirmasi dan pengerjaan; ORDER MASUK tetap hanya rekap baca-saja."""
     refresh_pending_orders_from_db()
     items = sorted(
         PENDING_STAGE8_ORDERS.items(),
-        key=lambda item: str(item[1].get("queue_started_at") or ""),
+        key=lambda item: str(item[1].get("submitted_at") or item[1].get("queue_started_at") or ""),
     )
     active = [
         (mid, rec) for mid, rec in items
-        if rec.get("status", "WAITING_ADMIN") in ("WAITING_ADMIN", "ACCEPTED", "PROCESSING")
+        if rec.get("status", "WAITING_ADMIN") in (
+            "AWAITING_ADMIN_CONFIRMATION", "WAITING_ADMIN", "ACCEPTED", "PROCESSING"
+        )
     ]
     if not active:
         await q.message.edit_text(
-            "⚙️ PENGERJAAN ORDER\\n━━━━━━━━━━━━━━━━━━\\n"
-            "Belum ada order aktif untuk dikerjakan.\\n"
-            "Order yang memenuhi DP akan muncul otomatis di antrean.",
+            "⚙️ PENGERJAAN ORDER\n━━━━━━━━━━━━━━━━━━\n"
+            "Belum ada order yang menunggu konfirmasi atau pengerjaan.",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("🔄 MUAT ULANG", callback_data="admin:workorders")],
-                [InlineKeyboardButton("📥 LIHAT REKAP ORDER", callback_data="admin:orders")],
+                [InlineKeyboardButton("📥 LIHAT ORDER MASUK", callback_data="admin:orders")],
                 [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
             ]),
         )
         return
     await q.message.edit_text(
-        f"⚙️ PENGERJAAN ORDER\\n━━━━━━━━━━━━━━━━━━\\n"
-        f"Order aktif: {len(active)}\\n"
-        "Pilih order di bawah untuk menerima dan memulai pengerjaan. "
-        "Menu 📥 ORDER MASUK tetap hanya menampilkan rekap.",
+        "⚙️ PENGERJAAN ORDER\n━━━━━━━━━━━━━━━━━━\n"
+        f"Order aktif: {len(active)}\n"
+        "Konfirmasi admin akan memasukkan LIST ke antrean. ORDER MASUK tetap hanya untuk melihat rekap.",
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton(
-                f"🧾 {rec.get('name','Member')} · {int(rec.get('quantity') or len(rec.get('number_list', [])))} nomor · {rec.get('status','WAITING_ADMIN')}",
+                f"🧾 {str(rec.get('name','Member'))[:18]} · {int(rec.get('quantity') or len(rec.get('number_list', [])))} PCS · "
+                + ("⏳ KONFIRMASI" if rec.get("status") == "AWAITING_ADMIN_CONFIRMATION"
+                   else "⚙️ PROSES" if rec.get("status") in ("PROCESSING", "ACCEPTED") else "📥 ANTREAN"),
                 callback_data=f"admin:workorder:{mid}",
             )]
             for mid, rec in active
         ] + [
             [InlineKeyboardButton("🔄 MUAT ULANG", callback_data="admin:workorders")],
-            [InlineKeyboardButton("📥 LIHAT REKAP ORDER", callback_data="admin:orders")],
+            [InlineKeyboardButton("📥 LIHAT ORDER MASUK", callback_data="admin:orders")],
             [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
         ]),
     )
@@ -3286,30 +3298,40 @@ async def show_admin_workorder_detail(q, member_id: int) -> None:
         return
     status = str(order.get("status") or "WAITING_ADMIN")
     buttons = []
-    if status == "WAITING_ADMIN":
-        buttons.append([InlineKeyboardButton("✅ TERIMA PESANAN", callback_data=f"stage5:accept:{member_id}")])
+    if status == "AWAITING_ADMIN_CONFIRMATION":
+        buttons.append([InlineKeyboardButton("✅ KONFIRMASI PROSES & MASUKKAN ANTREAN", callback_data=f"stage5:confirm:{member_id}")])
         buttons.append([InlineKeyboardButton("❌ TOLAK ORDER", callback_data=f"stage5:reject:{member_id}")])
-    elif status == "ACCEPTED":
+    elif status == "WAITING_ADMIN":
         buttons.append([InlineKeyboardButton("▶️ MULAI PROSES", callback_data=f"stage5:process:{member_id}")])
-        buttons.append([InlineKeyboardButton("❌ TOLAK ORDER", callback_data=f"stage5:reject:{member_id}")])
-    elif status == "PROCESSING":
-        buttons.append([InlineKeyboardButton("📝 LANJUT INPUT HASIL", callback_data=f"stage5:process:{member_id}")])
+        buttons.append([InlineKeyboardButton("❌ BATALKAN ORDER", callback_data=f"stage5:reject:{member_id}")])
+    elif status in ("ACCEPTED", "PROCESSING"):
+        buttons.append([InlineKeyboardButton("▶️ MULAI / LANJUTKAN PROSES", callback_data=f"stage5:process:{member_id}")])
     buttons += [
         [InlineKeyboardButton("📋 SALIN LIST BERSIH", callback_data=f"stage5:copy:{member_id}")],
         [InlineKeyboardButton("🔙 DAFTAR PENGERJAAN", callback_data="admin:workorders")],
     ]
-    number_list = "\\n".join(f"{phone} {iccid}" for phone, iccid in order.get("number_list", []))
+    number_list = "\n".join(f"{phone} {iccid}" for phone, iccid in order.get("number_list", []))
+    status_label = {
+        "AWAITING_ADMIN_CONFIRMATION": "MENUNGGU KONFIRMASI PROSES ADMIN",
+        "WAITING_ADMIN": "SUDAH MASUK ANTREAN — MENUNGGU MULAI PROSES",
+        "ACCEPTED": "DISETUJUI ADMIN — SIAP DIPROSES",
+        "PROCESSING": "SEDANG DIPROSES",
+    }.get(status, status)
     summary = (
-        "🧾 DETAIL PENGERJAAN ORDER\\n━━━━━━━━━━━━━━━━━━\\n"
-        f"Member: {html.escape(str(order.get('name','Member')))}\\n"
-        f"ID: <code>{int(member_id)}</code>\\n"
-        f"Status: <b>{html.escape(status)}</b>\\n"
-        f"Jumlah: {int(order.get('quantity') or len(order.get('number_list', [])))} nomor\\n"
-        f"Total: {rupiah(int(order.get('total') or 0))}\\n"
-        f"{admin_order_age_label(order)}\\n\\n"
+        "🧾 DETAIL PENGERJAAN ORDER\n━━━━━━━━━━━━━━━━━━\n"
+        f"Member: {html.escape(str(order.get('name','Member')))}\n"
+        f"ID: <code>{int(member_id)}</code>\n"
+        f"Status: <b>{html.escape(status_label)}</b>\n"
+        f"Jumlah: {int(order.get('quantity') or len(order.get('number_list', [])))} nomor\n"
+        f"Total: {rupiah(int(order.get('total') or 0))}\n"
+        f"Minimal DP 50%: {rupiah(int(order.get('minimum_dp') or ((int(order.get('total') or 0)+1)//2)))}\n"
+        f"Saldo member: {rupiah(get_balance(int(member_id)))}\n"
+        f"{admin_order_age_label(order)}\n\n"
         f"<pre>{html.escape(number_list[:3000])}</pre>"
     )
     await q.message.edit_text(summary, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(buttons))
+
+
 
 
 async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -5325,6 +5347,9 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
         "vip": vip_applied,
         "prices": dict(active_prices),
         "quantity": qty_total,
+        "provider_counts": dict(counts),
+        "provider_summary": summary,
+        "minimum_dp": (total + 1) // 2,
         "promo_id": int(promo_record["id"]) if promo_record else None,
         "promo_provider": str(promo_record["provider_key"]) if promo_record else None,
         "promo_min_qty": int(promo_record["min_qty"]) if promo_record else None,
@@ -5337,74 +5362,97 @@ async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE
     context.user_data.pop("active_provider_promo_min_qty", None)
     context.user_data["stage5_order"] = order_record
 
-    minimum_dp = (total + 1) // 2
-    minimum_topup = max(0, minimum_dp - member_balance)
-    review_text = (
-        f"📋 <b>HASIL PEMERIKSAAN LIST</b>\n\nProvider: {summary}\n"
-        f"✅ Nomor valid: <b>{qty_total} PCS</b>\n"
-        "✅ Format nomor dan 4 digit ICCID: valid\n"
-        "✅ Nomor duplikat: tidak ditemukan\n"
-        f"💰 Total biaya: <b>Rp{total:,}</b>\n".replace(",", ".") +
-        f"💳 Saldo saat ini: <b>Rp{member_balance:,}</b>\n".replace(",", ".") +
-        f"🔐 Minimal DP 50%: <b>Rp{minimum_dp:,}</b>\n".replace(",", ".") +
-        (f"➕ Minimal top up agar order bisa dikirim: <b>Rp{minimum_topup:,}</b>\n\n".replace(",", ".")
-         if minimum_topup > 0 else "✅ Saldo sudah memenuhi minimal DP 50%.\n\n") +
-        "Periksa kembali ringkasan. Pilih PERBAIKI LIST untuk mengubah data atau KIRIM LIST untuk melanjutkan."
-    )
-    if progress:
-        await progress.edit_text(review_text, parse_mode=ParseMode.HTML, reply_markup=list_review_keyboard())
-    else:
-        await message.reply_text(review_text, parse_mode=ParseMode.HTML, reply_markup=list_review_keyboard())
-    context.user_data["awaiting_list_review"] = True
+    await submit_validated_list(update, context)
 
 
 async def submit_validated_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     order_record = context.user_data.get("stage5_order")
-    if not order_record:
-        await update.effective_message.reply_text("Draf list tidak ditemukan. Silakan kirim ulang list.", reply_markup=cancel_keyboard())
+    message = update.effective_message
+    user = update.effective_user
+    if not order_record or message is None or user is None:
+        if message:
+            await message.reply_text("Draf LIST tidak ditemukan. Silakan kirim ulang LIST.")
         return
-    member_id = update.effective_user.id
+    member_id = int(user.id)
     outstanding_due = get_member_outstanding_due(member_id)
     if outstanding_due > 0:
-        await update.effective_message.reply_text(
-            f"⚠️ ORDER BARU DIKUNCI\nTagihan sebelumnya belum lunas: Rp{outstanding_due:,}. Silakan lunasi terlebih dahulu.".replace(",", "."),
+        await message.reply_text(
+            f"⚠️ ORDER BARU DIKUNCI\nTagihan sebelumnya belum lunas: {rupiah(outstanding_due)}. Silakan lunasi terlebih dahulu.",
             reply_markup=cancel_keyboard(),
         )
         return
     if member_has_pending_order(member_id):
-        await update.effective_message.reply_text("⚠️ Anda masih memiliki order yang belum selesai. Order baru belum dapat dibuat.", reply_markup=cancel_keyboard())
+        await message.reply_text(
+            "⚠️ Anda masih memiliki order atau DP yang menunggu penyelesaian. Selesaikan dahulu sebelum membuat order baru.",
+            reply_markup=cancel_keyboard(),
+        )
         return
     if emergency_active() or any(provider_status(k) != "normal" for k in order_record.get("providers", [])):
-        await update.effective_message.reply_text("⚠️ Order belum dapat dikirim karena MODE DARURAT aktif atau salah satu provider mengalami gangguan. Silakan coba kembali nanti.", reply_markup=cancel_keyboard())
+        await message.reply_text(
+            "⚠️ Order belum dapat diteruskan karena MODE DARURAT aktif atau provider mengalami gangguan. Silakan coba kembali nanti.",
+            reply_markup=cancel_keyboard(),
+        )
         return
+
     total = int(order_record.get("total", 0))
     member_balance = get_balance(member_id)
-    minimum_half = (total + 1) // 2
-    minimum_topup = max(0, minimum_half - member_balance)
+    minimum_dp = (total + 1) // 2
+    minimum_topup = max(0, minimum_dp - member_balance)
     remaining = max(0, total - member_balance)
+    order_record["minimum_dp"] = minimum_dp
+    order_record["balance"] = member_balance
+    order_record["remaining"] = remaining
     context.user_data["minimum_topup_required"] = minimum_topup
     context.user_data["awaiting_list_review"] = False
     context.user_data["awaiting_number_list"] = False
-    progress = await update.effective_message.reply_text(
-        f"⌛ <b>LIST DIKIRIM: {order_record.get('quantity',0)} PCS</b>\n\n<i>Sedang menghitung total order dan saldo Anda...</i>",
-        parse_mode=ParseMode.HTML, reply_markup=cancel_keyboard())
-    if member_balance >= minimum_half:
-        queued = await dispatch_order_to_admin(update.get_bot(), member_id, order_record, member_balance, total, remaining)
-        if queued:
-            await progress.edit_text("✅ <b>ORDER DITERIMA</b>\n\n<i>Order masuk ke antrean admin. Notifikasi proses akan dikirim saat admin menekan PROSES.</i>", parse_mode=ParseMode.HTML)
-        else:
-            await progress.edit_text("⚠️ <b>ORDER BELUM MASUK ANTREAN</b>\n\nSaldo belum dipotong. Periksa tagihan, status provider, atau hubungi admin.", parse_mode=ParseMode.HTML, reply_markup=cancel_keyboard())
-    else:
+
+    provider_summary = str(order_record.get("provider_summary") or "Tarif provider sudah dihitung.")
+    recap = (
+        "📋 <b>REKAP ORDER BIOMETRIK DSE</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"Referensi: <code>{html.escape(str(order_record.get('order_ref') or '-'))}</code>\n"
+        f"Provider:\n{provider_summary}\n"
+        f"Jumlah nomor: <b>{int(order_record.get('quantity') or len(order_record.get('number_list', [])))} PCS</b>\n"
+        f"Total biaya: <b>{rupiah(total)}</b>\n"
+        f"Saldo tersedia: <b>{rupiah(member_balance)}</b>\n"
+        f"Minimal pembayaran awal 50%: <b>{rupiah(minimum_dp)}</b>\n"
+    )
+    if member_balance < minimum_dp:
         context.user_data["awaiting_payment"] = True
         context.user_data["payment_kind"] = "order_dp"
-        await progress.edit_text(
-            "⚠️ <b>SALDO BELUM MENCAPAI DP 50%</b>\n\n"
-            f"Jumlah nomor: <b>{order_record.get('quantity',0)} PCS</b>\n"
-            f"Total order: <b>Rp{total:,}</b>\n".replace(",", ".") +
-            f"Saldo Anda: <b>Rp{member_balance:,}</b>\n".replace(",", ".") +
-            f"Minimal top up: <b>Rp{minimum_topup:,}</b>\n\n".replace(",", ".") +
-            "Silakan tekan TOP UP SEKARANG. Bukti transfer diverifikasi admin sebelum saldo ditambahkan.",
-            parse_mode=ParseMode.HTML, reply_markup=topup_keyboard())
+        context.user_data["awaiting_transfer_proof"] = False
+        await message.reply_text(
+            recap
+            + f"Masih perlu dibayar: <b>{rupiah(minimum_topup)}</b>\n\n"
+            "💳 Silakan tekan <b>TOP UP SEKARANG</b>, bayar minimal kekurangan tersebut melalui DANA/QRIS, lalu kirim foto bukti pembayaran. "
+            "Admin akan memeriksa bukti. Setelah DP disetujui, admin mengonfirmasi proses sebelum LIST masuk antrean.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=topup_keyboard(),
+        )
+        return
+
+    queued_for_confirmation = await dispatch_order_to_admin(
+        update.get_bot(), member_id, order_record, member_balance, total, remaining
+    )
+    if queued_for_confirmation:
+        await message.reply_text(
+            recap
+            + "✅ <b>DP 50% SUDAH TERPENUHI</b>\n"
+            "Status: <b>MENUNGGU KONFIRMASI PROSES DARI ADMIN</b>\n"
+            "LIST belum masuk antrean. Antrean baru dimulai setelah admin menekan KONFIRMASI PROSES.",
+            parse_mode=ParseMode.HTML,
+        )
+        context.user_data.pop("stage5_order", None)
+        context.user_data.pop("submitted_number_list", None)
+    else:
+        await message.reply_text(
+            "⚠️ <b>ORDER BELUM DITERUSKAN</b>\n"
+            "Saldo tidak dipotong. Periksa status provider atau hubungi admin.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=cancel_keyboard(),
+        )
+
+
 
 
 async def list_review_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -5484,17 +5532,15 @@ async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: in
         "promo_min_qty": record.get("promo_min_qty"),
         "order_ref": str(record.get("order_ref") or uuid.uuid4().hex),
         "processing_notified": False,
-        "status": "WAITING_ADMIN",
-        "queue_started_at": now_jakarta_iso(),
+        "status": "AWAITING_ADMIN_CONFIRMATION",
+        "minimum_dp": int(record.get("minimum_dp") or ((int(total) + 1) // 2)),
+        "submitted_at": now_jakarta_iso(),
+        "queue_started_at": None,
         "member_source_chat_id": int(member_id),
         "source_message_id": int(record.get("source_message_id", 0) or 0),
         "admin_message_ids": [],
     }
-    save_order_queue_started(
-        PENDING_STAGE8_ORDERS[member_id]["order_ref"], member_id,
-        PENDING_STAGE8_ORDERS[member_id]["name"],
-        PENDING_STAGE8_ORDERS[member_id]["queue_started_at"],
-    )
+    # Queue timestamp and order_queue row are created only after an admin confirms processing.
     persist_pending("order", member_id, PENDING_STAGE8_ORDERS[member_id])
     provider_text = ", ".join(PROVIDERS[k][0] for k in providers if k in PROVIDERS) or "-"
     list_text = "\n".join(f"{i}. {phone} {iccid4}" for i, (phone, iccid4) in enumerate(rows, 1))
@@ -5508,11 +5554,14 @@ async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: in
         (f"🎁 <b>PROMO PROVIDER AKTIF</b> — {html.escape(PROVIDERS.get(record.get('promo_provider'), ('-',))[0])}\n" if record.get("promo_id") else "") +
         f"Total order: <b>Rp{total:,}</b>\n".replace(",", ".") +
         f"Saldo member saat pengajuan: <b>Rp{balance:,}</b>\n".replace(",", ".") +
-        f"Sisa pembayaran: <b>Rp{remaining:,}</b>\n\n".replace(",", ".") +
+        f"Minimal DP 50%: <b>{rupiah(int(record.get('minimum_dp') or ((int(total)+1)//2)))}</b>\n" +
+        f"Sisa pembayaran: <b>Rp{remaining:,}</b>\n".replace(",", ".") +
+        "Status: MENUNGGU KONFIRMASI PROSES ADMIN\n\n" +
         "<b>LIST MEMBER:</b>\n" + (list_text[:3000] if list_text else "List tidak tersedia")
     )
     # Notifikasi admin berisi rekap dan fitur salin list saja.
     keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ KONFIRMASI PROSES", callback_data=f"stage5:confirm:{member_id}")],
         [InlineKeyboardButton("📋 SALIN LIST BERSIH", callback_data=f"stage5:copy:{member_id}")],
     ])
     sent_admins = 0
@@ -5572,59 +5621,74 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         # Pesan ini sengaja hanya berisi list agar admin dapat menyalinnya sekaligus.
         await context.bot.send_message(chat_id=query.from_user.id, text=clean_list or " ")
         return
-    if action == "accept":
+    if action == "confirm":
         order = PENDING_STAGE8_ORDERS.get(member_id)
         if not order:
             await query.message.reply_text("Order tidak tersedia atau sudah selesai.")
             return
-        if order.get("status") not in ("WAITING_ADMIN", "ACCEPTED"):
-            await query.message.reply_text("Order sudah masuk tahap proses dan tidak perlu diterima ulang.")
+        if order.get("status") != "AWAITING_ADMIN_CONFIRMATION":
+            await query.message.reply_text("Order ini sudah dikonfirmasi atau statusnya berubah. Muat ulang PENGERJAAN ORDER.")
             return
-        if order.get("status") == "ACCEPTED":
-            await query.message.reply_text("ℹ️ Pesanan ini sudah diterima admin. Tekan MULAI PROSES untuk melanjutkan.")
-            return
-        order["status"] = "ACCEPTED"
-        order["accepted_at"] = now_jakarta_iso()
-        order["accepted_by"] = int(query.from_user.id)
-        log_admin_activity(query.from_user.id, "ORDER_ACCEPTED", member_id, str(order.get("order_ref") or ""))
-        # Simpan status terlebih dahulu agar penerimaan tidak hilang jika Telegram gagal mengubah tombol.
-        persist_pending("order", member_id, order)
-        accepted_kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("📋 SALIN LIST BERSIH", callback_data=f"stage5:copy:{member_id}")],
-            [InlineKeyboardButton("▶️ MULAI PROSES", callback_data=f"stage5:process:{member_id}")],
-            [InlineKeyboardButton("❌ TOLAK ORDER", callback_data=f"stage5:reject:{member_id}")],
-        ])
-        updated = False
-        # Hanya ubah tombol pada kartu PENGERJAAN ORDER yang diklik.
-        # Kartu ORDER MASUK sengaja tidak disentuh agar tetap read-only.
-        targets = [{"chat_id": int(query.message.chat_id), "message_id": int(query.message.message_id)}]
-        for item in targets:
-            try:
-                await context.bot.edit_message_reply_markup(
-                    chat_id=int(item["chat_id"]), message_id=int(item["message_id"]),
-                    reply_markup=accepted_kb,
-                )
-                updated = True
-            except Exception as exc:
-                logger.warning("Gagal memperbarui tombol order %s pada %s: %s", member_id, item, exc)
-        try:
+        minimum_dp = int(order.get("minimum_dp") or ((int(order.get("total") or 0) + 1) // 2))
+        current_balance = get_balance(member_id)
+        if current_balance < minimum_dp:
             await query.message.reply_text(
-                "✅ <b>PESANAN BERHASIL DITERIMA</b>\n"
-                "Status sudah tersimpan. Admin dapat menekan <b>MULAI PROSES</b> saat siap mengerjakan.",
-                parse_mode=ParseMode.HTML,
+                f"⚠️ DP belum memenuhi syarat. Minimal: {rupiah(minimum_dp)}; saldo terverifikasi: {rupiah(current_balance)}. "
+                "Minta member menyelesaikan pembayaran DP terlebih dahulu."
+            )
+            return
+        queued_at = now_jakarta_iso()
+        order["status"] = "WAITING_ADMIN"
+        order["confirmed_at"] = queued_at
+        order["confirmed_by"] = int(query.from_user.id)
+        order["queue_started_at"] = queued_at
+        order["balance"] = current_balance
+        order["remaining"] = max(0, int(order.get("total") or 0) - current_balance)
+        save_order_queue_started(
+            str(order.get("order_ref") or ""), member_id,
+            str(order.get("name") or "Member"), queued_at,
+        )
+        persist_pending("order", member_id, order)
+        log_admin_activity(query.from_user.id, "ORDER_PROCESS_CONFIRMED", member_id, str(order.get("order_ref") or ""))
+        try:
+            await context.bot.send_message(
+                chat_id=member_id,
+                text=(
+                    "✅ KONFIRMASI PROSES DARI ADMIN BERHASIL\n"
+                    "━━━━━━━━━━━━━━━━━━\n"
+                    f"Referensi: {str(order.get('order_ref') or '-')}\n"
+                    f"Minimal DP 50%: {rupiah(minimum_dp)}\n"
+                    f"Saldo terverifikasi: {rupiah(current_balance)}\n"
+                    "📥 LIST ANDA SEKARANG SUDAH MASUK ANTREAN BIOMETRIK DSE.\n"
+                    "Waktu antrean mulai dihitung sejak konfirmasi admin."
+                )
             )
         except Exception:
-            logger.exception("Konfirmasi penerimaan order %s gagal dikirim; status tetap tersimpan.", member_id)
-        if not updated:
-            logger.warning("Order %s diterima tetapi tidak ada tombol admin yang berhasil diperbarui.", member_id)
+            logger.exception("Gagal mengirim status masuk antrean ke member %s", member_id)
+        try:
+            await context.bot.edit_message_reply_markup(
+                chat_id=int(query.message.chat_id),
+                message_id=int(query.message.message_id),
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("▶️ MULAI PROSES", callback_data=f"stage5:process:{member_id}")],
+                    [InlineKeyboardButton("📋 SALIN LIST BERSIH", callback_data=f"stage5:copy:{member_id}")],
+                ]),
+            )
+        except Exception:
+            logger.warning("Tombol konfirmasi order %s tersimpan, tetapi kartu admin tidak dapat diperbarui.", member_id)
+        await query.message.reply_text(
+            "✅ <b>ORDER DIKONFIRMASI DAN MASUK ANTREAN</b>\n"
+            "Waktu antrean sudah mulai dihitung. Admin dapat menekan MULAI PROSES saat siap mengerjakan.",
+            parse_mode=ParseMode.HTML,
+        )
         return
     if action == "process":
         order_state = PENDING_STAGE8_ORDERS.get(member_id)
         if not order_state:
             await query.message.reply_text("Data order tidak tersedia.")
             return
-        if order_state.get("status") not in ("ACCEPTED", "PROCESSING"):
-            await query.answer("Terima pesanan terlebih dahulu sebelum mulai proses.", show_alert=True)
+        if order_state.get("status") not in ("WAITING_ADMIN", "ACCEPTED", "PROCESSING"):
+            await query.answer("Konfirmasi admin dan antrekan order terlebih dahulu.", show_alert=True)
             return
         if member_id not in PENDING_STAGE8_ORDERS:
             await query.message.reply_text("Data order tidak tersedia.")
@@ -5654,7 +5718,7 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 PENDING_STAGE8_ORDERS[member_id]["processing_notified"] = True
                 PENDING_STAGE8_ORDERS[member_id]["status"] = "PROCESSING"
                 persist_pending("order", member_id, PENDING_STAGE8_ORDERS[member_id])
-                await query.message.reply_text("✅ Notifikasi ORDERAN ANDA SEDANG DIPROSES berhasil dikirim ke member.")
+                await query.message.reply_text("✅ Pemberitahuan proses berhasil dikirim ke grup.")
             except Exception as exc:
                 logger.exception("Gagal mengirim notifikasi PROSES ke member %s", member_id)
                 await query.message.reply_text(
@@ -5811,18 +5875,9 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await q.message.reply_text("✅ Rekap terakhir berhasil dikirim ulang.")
         return
     if action == "paidconfirm":
-        import sqlite3
-        with sqlite3.connect(DB_PATH) as conn:
-            row = conn.execute("SELECT remaining_due,is_paid FROM stage8_recap WHERE id=?", (member_id,)).fetchone()
-        if not row or row[1] or int(row[0] or 0) <= 0:
-            await q.message.reply_text("Tagihan tidak ditemukan atau sudah lunas.")
-            return
         await q.message.reply_text(
-            f"Konfirmasi pelunasan rekap #{member_id} sebesar {rupiah(row[0])}. Pastikan dana benar-benar diterima.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("✅ YA, KONFIRMASI LUNAS", callback_data=f"stage8:paid:{member_id}")],
-                [InlineKeyboardButton("↩️ BATAL", callback_data=f"stage8:cancelpaid:{member_id}")],
-            ]),
+            "Pelunasan tidak dapat ditandai manual dari menu ini. Member harus mengirim bukti pembayaran; "
+            "admin memeriksanya melalui menu VERIFIKASI DP."
         )
         return
     if action == "cancelpaid":
@@ -5958,6 +6013,12 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     remaining_balance = max(0, bal - wallet_used)
     success_list = "\n".join(html.escape(str(item)) for item in success) or "Tidak ada"
     failed_list = "\n".join(html.escape(str(item)) for item in failed) or "Tidak ada"
+    thank_you = (
+        "\n\n🎉 <b>PEMBAYARAN ANDA SUDAH LUNAS.</b>\n"
+        "Terima kasih telah mempercayakan layanan BIOMETRIK DSE kepada kami. 🙏"
+        if due == 0 else
+        "\n\n⚠️ Pelunasan masih diperlukan. Terima kasih atas kerja sama Anda."
+    )
     text = (
         "📋 <b>REKAP ORDER BIOMETRIK DSE</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
@@ -5980,6 +6041,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         f"💰 Sisa saldo: <b>{format_rupiah(remaining_balance)}</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
         + payment_message
+        + thank_you
     )
     # Jangan potong saldo sebelum Telegram mengonfirmasi rekap terkirim.
     if member_id in STAGE8_SENDING:
@@ -6041,7 +6103,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         f"Sisa pembayaran : {format_rupiah(due)}",
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("📤 KIRIM ULANG REKAP", callback_data=f"stage8:resend:{member_id}")],
-            [InlineKeyboardButton("💰 KONFIRMASI PELUNASAN", callback_data=f"stage8:paidconfirm:{recap_id}")],
+            # Pelunasan harus melalui bukti pembayaran member dan verifikasi admin.
             [InlineKeyboardButton("📜 RIWAYAT HASIL ORDER", callback_data=f"stage8:history:{member_id}")],
         ])
     )
@@ -6064,20 +6126,12 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
 def stage8_dues_keyboard(rows: list[tuple], page: int = 0) -> InlineKeyboardMarkup:
     page_size = 6
-    start = page * page_size
-    current = rows[start:start + page_size]
-    buttons = []
-    for rid, member_id, name, due, created_at in current:
-        label = (name or f"Member {member_id}")[:18]
-        buttons.append([InlineKeyboardButton(
-            f"🧾 {label} · {format_rupiah(int(due))}",
-            callback_data=f"stage8:paid:{rid}",
-        )])
     nav = []
     if page > 0:
         nav.append(InlineKeyboardButton("⬅️ Sebelumnya", callback_data=f"stage8:dues:{page-1}"))
-    if start + page_size < len(rows):
+    if (page + 1) * page_size < len(rows):
         nav.append(InlineKeyboardButton("Berikutnya ➡️", callback_data=f"stage8:dues:{page+1}"))
+    buttons = []
     if nav:
         buttons.append(nav)
     buttons.append([InlineKeyboardButton("📜 RIWAYAT PELUNASAN", callback_data="stage8:dues:history")])
@@ -6215,6 +6269,8 @@ async def stage8_member_paydue_callback(update: Update, context: ContextTypes.DE
     context.user_data["minimum_topup_required"] = due
     context.user_data["payment_recap_id"] = recap_id
     context.user_data["payment_order_ref"] = str(row[2] or "")
+    context.user_data["payment_total"] = due
+    context.user_data["minimum_topup_required"] = due
     await q.answer()
     await q.message.reply_text(
         "💳 <b>PELUNASAN TAGIHAN ORDER</b>\n"
@@ -6402,14 +6458,14 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
         "━━━━━━━━━━━━━━━━━━\n"
         f"🆔 ID TRANSAKSI: {payment_ref}\n"
         f"🕒 Waktu diterima: {received_at}\n\n"
-        f"Jenis: {'TOP UP SALDO MANDIRI' if payment_kind == 'standalone_topup' else 'DP ORDER'}\n"
+        f"Jenis: {'TOP UP SALDO MANDIRI' if payment_kind == 'standalone_topup' else 'PELUNASAN TAGIHAN' if payment_kind == 'dues_repayment' else 'DP ORDER'}\n"
         f"Member: {user.full_name if user else 'Tidak diketahui'}\n"
         f"Telegram ID: {user.id if user else message.from_user.id}\n"
         f"Username: @{user.username if user and user.username else '-'}\n"
         f"Provider: {provider_text}\n"
         f"Jumlah nomor: {len(context.user_data.get('submitted_number_list', []))}\n"
         f"Total tagihan: Rp{total:,}.\n".replace(",", ".") +
-        (f"Nominal top up diminta: Rp{requested_amount:,}\n".replace(",", ".") if payment_kind == "standalone_topup" else f"Minimal DP 50%: Rp{minimum_payment:,}\n".replace(",", ".")) +
+        (f"Nominal top up diminta: Rp{requested_amount:,}\n".replace(",", ".") if payment_kind == "standalone_topup" else f"{'Sisa tagihan' if payment_kind == 'dues_repayment' else 'Minimal DP 50%'}: Rp{minimum_payment:,}\n".replace(",", ".")) +
         f"File bukti: {image_format}, {image_width} × {image_height} px, {len(image_bytes):,} byte.\n".replace(",", ".") +
         f"Nominal kandidat OCR: {('Rp' + format(ocr_amount, ',d').replace(',', '.')) if ocr_amount is not None else 'Tidak terbaca/ambigu'}.\n" +
         f"Penerima terdeteksi OCR: {'indikasi DANA/QRIS DSE' if recipient_found else 'belum terkonfirmasi; periksa foto'}.\n" +
@@ -6443,7 +6499,8 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
         "received_at": received_at,
         "ocr_amount": int(ocr_amount) if ocr_amount is not None else 0,
         "ocr_recipient_found": bool(recipient_found),
-        "order_ref": str(context.user_data.get("stage5_order", {}).get("order_ref") or uuid.uuid4().hex),
+        "order_ref": str(context.user_data.get("stage5_order", {}).get("order_ref") or context.user_data.get("payment_order_ref") or uuid.uuid4().hex),
+        "recap_id": int(context.user_data.get("payment_recap_id") or 0),
     }
     persist_pending("payment", user.id, PENDING_STAGE6[user.id])
     admin_keyboard = InlineKeyboardMarkup([
@@ -6539,6 +6596,62 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         if amount <= 0:
             await query.message.reply_text("Nominal belum dimasukkan. Tekan INPUT NOMINAL SALDO terlebih dahulu.")
             return
+        if record.get("kind") == "dues_repayment":
+            recap_id = int(record.get("recap_id") or 0)
+            expected_amount = int(record.get("minimum_due") or 0)
+            if recap_id <= 0 or amount != expected_amount:
+                await query.message.reply_text("Data pelunasan tidak cocok. Periksa kembali nominal dan referensi tagihan.")
+                return
+            import sqlite3
+            with sqlite3.connect(DB_PATH, timeout=30) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT member_id,member_name,remaining_due,is_paid FROM stage8_recap WHERE id=?",
+                    (recap_id,),
+                ).fetchone()
+                if not row or int(row[0]) != member_id or row[3] or int(row[2] or 0) != amount:
+                    conn.rollback()
+                    await query.message.reply_text("Tagihan tidak ditemukan, nominal berubah, atau sudah lunas. Tidak ada perubahan.")
+                    return
+                paid_at = now_jakarta_iso()
+                conn.execute(
+                    "UPDATE stage8_recap SET is_paid=1,remaining_due=0 WHERE id=? AND is_paid=0",
+                    (recap_id,),
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO stage8_dues_payments(recap_id,member_id,amount,admin_id,paid_at) VALUES(?,?,?,?,?)",
+                    (recap_id, member_id, amount, int(query.from_user.id), paid_at),
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO finance_income(ref,member_id,member_name,amount,category,note) VALUES(?,?,?,?,?,?)",
+                    (f"dues:{recap_id}", member_id, row[1] or record.get("name", "Member"), amount, "PELUNASAN ORDER", f"Pelunasan rekap #{recap_id}"),
+                )
+                proof_ref = str(record.get("payment_ref") or record.get("proof_ref") or f"dues:{recap_id}:{member_id}")
+                conn.execute(
+                    "INSERT OR IGNORE INTO payment_verification_audit(proof_ref,member_id,order_ref,action,amount,admin_id,reason) VALUES(?,?,?,?,?,?,?)",
+                    (proof_ref, member_id, str(record.get("order_ref") or ""), "APPROVED", amount, int(query.from_user.id), "Bukti pelunasan diverifikasi admin"),
+                )
+                conn.commit()
+            PENDING_STAGE6.pop(member_id, None)
+            persist_pending("payment", member_id, None)
+            log_admin_activity(query.from_user.id, "ORDER_DUES_PAID", member_id, f"rekap #{recap_id} · {amount}")
+            await context.bot.send_message(
+                chat_id=member_id,
+                text=(
+                    "✅ PELUNASAN BERHASIL DIVERIFIKASI ADMIN\n"
+                    "━━━━━━━━━━━━━━━━━━\n"
+                    f"Referensi rekap: #{recap_id}\n"
+                    f"Nominal diterima: {rupiah(amount)}\n"
+                    "Sisa tagihan: Rp0\n"
+                    "Status: ✅ LUNAS\n\n"
+                    "🎉 Terima kasih telah menyelesaikan pelunasan dan menggunakan layanan BIOMETRIK DSE. 🙏"
+                ),
+            )
+            await query.message.reply_text(
+                f"✅ Pelunasan member {member_id} untuk rekap #{recap_id} terverifikasi. Tagihan ditutup."
+            )
+            return
+
         # Satu bukti pembayaran hanya boleh menambah saldo dan kas sekali.
         proof_ref = record.get("payment_ref") or record.get("proof_file_id") or f"stage6:{member_id}:{record.get('chat_id')}:{record.get('total')}"
         balance, credited_now = credit_member_topup_once(
@@ -6603,14 +6716,14 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                     f"Total order: {format_rupiah(int(order_record.get('total', 0)))}\n"
                     f"Saldo setelah top up: {format_rupiah(balance)}\n"
                     f"Sisa pembayaran: {format_rupiah(remaining)}\n\n"
-                    "Pembayaran/DP sudah disetujui dan saldo berhasil ditambahkan. "
-                    "Pesanan sekarang menunggu admin menekan TERIMA PESANAN. "
-                    "Pengerjaan baru dimulai setelah admin menekan MULAI PROSES."
+                    "DP sudah diverifikasi dan saldo berhasil ditambahkan. "
+                    "Pesanan sekarang menunggu admin menekan KONFIRMASI PROSES. "
+                    "LIST belum masuk antrean; antrean dimulai setelah admin mengonfirmasi."
                 ).replace(",", ".")
             )
             await query.message.reply_text(
-                f"Saldo member {member_id} berhasil ditambahkan. Order masuk antrean dengan status WAITING_ADMIN; "
-                "admin harus menekan TERIMA PESANAN sebelum MULAI PROSES."
+                f"Saldo member {member_id} berhasil ditambahkan. Order menunggu KONFIRMASI PROSES admin; "
+                "order belum masuk antrean sampai admin menyetujui."
             )
         else:
             # The top-up is already credited idempotently. Keep the payment record for safe recovery.
@@ -6662,7 +6775,13 @@ async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYP
         return True
     amount = int(raw)
     minimum_due = int(record.get("minimum_due", 0) or 0)
-    if record.get("kind") != "standalone_topup" and amount < minimum_due:
+    if record.get("kind") == "dues_repayment" and amount != minimum_due:
+        await message.reply_text(
+            f"Nominal harus tepat sebesar sisa tagihan, yaitu {rupiah(minimum_due)}.",
+            reply_markup=cancel_keyboard(),
+        )
+        return
+    if record.get("kind") not in ("standalone_topup", "dues_repayment") and amount < minimum_due:
         await message.reply_text(f"Nominal terlalu kecil. Minimal kredit untuk memenuhi DP 50% adalah Rp{minimum_due:,}.".replace(",", "."), reply_markup=cancel_keyboard())
         return True
     record["approved_amount"] = amount
@@ -6955,11 +7074,10 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(provider_selected, pattern=r"^provider:"))
     app.add_handler(CallbackQueryHandler(stage6_admin_callback, pattern=r"^stage6:(amount|approve|reject):\d+$"))
     app.add_handler(CallbackQueryHandler(stage6_history_callback, pattern=r"^stage6:history$"))
-    app.add_handler(CallbackQueryHandler(stage5_admin_callback, pattern=r"^stage5:(copy|accept|process|cancel|reject):\d+$"))
+    app.add_handler(CallbackQueryHandler(stage5_admin_callback, pattern=r"^stage5:(copy|confirm|process|cancel|reject):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail|preview|copy|history|resend|paidconfirm|cancelpaid):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:(0|[1-9][0-9]*|history)$"))
     app.add_handler(CallbackQueryHandler(stage8_member_paydue_callback, pattern=r"^stage8:paydue:\d+$"))
-    app.add_handler(CallbackQueryHandler(stage8_paid_callback, pattern=r"^stage8:paid:\d+$"))
     app.add_handler(MessageHandler(filters.Regex(r"^(📥 ORDER MASUK|⚙️ PENGERJAAN ORDER|💳 VERIFIKASI DP|👥 DATA MEMBER|💰 SALDO MEMBER|🧾 TAGIHAN MEMBER|📊 LAPORAN KEUANGAN|📜 RIWAYAT TRANSAKSI|⚙️ HARGA PROVIDER|🚦 STATUS PROVIDER|🚨 MODE DARURAT|🎁 KELOLA PROMO|🏅 KELOLA HADIAH|🔎 CARI MEMBER|🛡 LOG AKTIVITAS)$"), admin_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.Regex(r"^(🟦 PANEL MENU|🟨 PANEL ORDER)$"), member_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
