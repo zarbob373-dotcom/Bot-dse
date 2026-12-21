@@ -6282,6 +6282,12 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     with sqlite3.connect(DB_PATH) as conn:
         recap_row = conn.execute("SELECT id FROM stage8_recap WHERE order_ref=?", (order_ref,)).fetchone()
     recap_id = int(recap_row[0]) if recap_row else 0
+    if due > 0:
+        await context.bot.send_message(
+            chat_id=member_id,
+            text=f"💳 Untuk melunasi sisa tagihan {format_rupiah(due)}, tekan tombol di bawah. Pembayaran akan diverifikasi admin.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💳 BAYAR SISA TAGIHAN", callback_data=f"stage8:paydue:{recap_id}")]]),
+        )
     panel_state = {
         "member_id": int(member_id),
         "member_name": str(order.get("name") or "Member"),
@@ -6304,12 +6310,6 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         parse_mode=ParseMode.HTML,
         reply_markup=stage8_admin_panel_keyboard(int(member_id), recap_sent=True),
     )
-    if due > 0:
-        await context.bot.send_message(
-            chat_id=member_id,
-            text=f"💳 Untuk melunasi sisa tagihan {format_rupiah(due)}, tekan tombol di bawah. Pembayaran akan diverifikasi admin.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💳 BAYAR SISA TAGIHAN", callback_data=f"stage8:paydue:{recap_id}")]]),
-        )
     try:
         await process_member_reward_milestones(context.bot, member_id)
     except Exception:
