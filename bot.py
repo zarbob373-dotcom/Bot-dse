@@ -231,6 +231,27 @@ def init_db() -> None:
 
 
 
+def log_admin_activity(admin_id: int, action: str, target_member_id: int | None = None, detail: str = "") -> None:
+    """Catat aktivitas admin tanpa pernah menggagalkan aksi utama bot."""
+    import sqlite3
+    try:
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute("""CREATE TABLE IF NOT EXISTS admin_activity_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                admin_id INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                target_member_id INTEGER,
+                detail TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )""")
+            conn.execute(
+                "INSERT INTO admin_activity_log(admin_id,action,target_member_id,detail) VALUES(?,?,?,?)",
+                (int(admin_id), str(action), int(target_member_id) if target_member_id is not None else None, str(detail or "")[:500]),
+            )
+    except Exception:
+        logger.exception("Gagal menyimpan log aktivitas admin (%s).", action)
+
+
 def persist_pending(kind: str, user_id: int, record: dict | None) -> None:
     """Persist critical pending workflows so they survive process restarts."""
     import sqlite3
@@ -5930,21 +5951,22 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         )
         persist_pending("order", member_id, order)
         log_admin_activity(query.from_user.id, "ORDER_PROCESS_CONFIRMED", member_id, str(order.get("order_ref") or ""))
-        try:
-            await context.bot.send_message(
-                chat_id=member_id,
-                text=(
-                    "✅ KONFIRMASI PROSES DARI ADMIN BERHASIL\n"
-                    "━━━━━━━━━━━━━━━━━━\n"
-                    f"Referensi: {str(order.get('order_ref') or '-')}\n"
-                    f"Minimal DP 50%: {rupiah(minimum_dp)}\n"
-                    f"Saldo terverifikasi: {rupiah(current_balance)}\n"
-                    "📥 LIST ANDA SEKARANG SUDAH MASUK ANTREAN BIOMETRIK DSE.\n"
-                    "Waktu antrean mulai dihitung sejak konfirmasi admin."
+        # GIF dikirim pada tahap KONFIRMASI, bukan menunggu tombol MULAI PROSES.
+        if not order.get("processing_notified"):
+            try:
+                await send_processing_status(context, member_id)
+                order["processing_notified"] = True
+                STAGE5_PROCESS_NOTIFIED.add(member_id)
+                persist_pending("order", member_id, order)
+                await query.message.reply_text(
+                    "✅ GIF status proses berhasil dikirim ke chat pribadi member."
                 )
-            )
-        except Exception:
-            logger.exception("Gagal mengirim status masuk antrean ke member %s", member_id)
+            except Exception as exc:
+                logger.exception("GIF konfirmasi gagal dikirim ke member %s", member_id)
+                await query.message.reply_text(
+                    "⚠️ Order sudah masuk antrean, tetapi GIF belum berhasil dikirim ke member. "
+                    f"Detail: {str(exc)[:220]}"
+                )
         try:
             await context.bot.edit_message_reply_markup(
                 chat_id=int(query.message.chat_id),
@@ -5990,21 +6012,19 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             log_admin_activity(query.from_user.id, "ORDER_PROCESS_STARTED", member_id, str(order.get("order_ref") or ""))
             mark_order_queue_processing(str(order.get("order_ref") or ""), order["process_started_at"])
             persist_pending("order", member_id, order)
-        # Notifikasi dipicu tepat saat admin menekan tombol PROSES.
-        if member_id not in STAGE5_PROCESS_NOTIFIED and not PENDING_STAGE8_ORDERS[member_id].get("processing_notified", False):
+        # Fallback satu kali: bila GIF gagal pada konfirmasi, coba lagi saat admin mulai mengerjakan.
+        if not PENDING_STAGE8_ORDERS[member_id].get("processing_notified"):
             try:
                 await send_processing_status(context, member_id)
-                STAGE5_PROCESS_NOTIFIED.add(member_id)
                 PENDING_STAGE8_ORDERS[member_id]["processing_notified"] = True
-                PENDING_STAGE8_ORDERS[member_id]["status"] = "PROCESSING"
+                STAGE5_PROCESS_NOTIFIED.add(member_id)
                 persist_pending("order", member_id, PENDING_STAGE8_ORDERS[member_id])
-                await query.message.reply_text("✅ GIF <b>MOHON TUNGGU — ORDERAN ANDA SEDANG DALAM PROSES</b> berhasil dikirim ke chat pribadi member.", parse_mode=ParseMode.HTML)
+                await query.message.reply_text("✅ GIF status proses berhasil dikirim ke chat pribadi member.")
             except Exception as exc:
-                logger.exception("Gagal mengirim notifikasi PROSES ke member %s", member_id)
+                logger.exception("Pengiriman ulang GIF proses gagal untuk member %s", member_id)
                 await query.message.reply_text(
-                    "⚠️ GIF status proses gagal dikirim ke chat pribadi member. "
-                    f"Telegram: {str(exc)[:250]}\nPastikan member sudah membuka chat pribadi bot dan menekan /start. "
-                    "Admin tetap dapat melanjutkan input hasil."
+                    "⚠️ GIF belum dapat dikirim ke member. "
+                    f"Detail: {str(exc)[:220]}"
                 )
         PENDING_STAGE8_COLLECTING.add(member_id)
         PENDING_STAGE8_ORDERS[member_id]["status"] = "PROCESSING"
