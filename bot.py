@@ -1896,27 +1896,86 @@ async def group_order_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def group_order_mode_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
-    if query is None or query.message is None or query.message.chat.type == "private":
-        if query:
-            await query.answer("Gunakan pilihan ini di grup resmi.", show_alert=True)
+    q = update.callback_query
+    if not q or not q.message or q.message.chat.type == "private":
+        if q: await q.answer("Gunakan pilihan ini di grup.", show_alert=True)
         return
-    await query.answer()
-    reset_group_panel_idle_timer(context, query.message.chat_id)
-    mode = query.data.split(":", 1)[1]
-    normal_keyboard, vip_keyboard = group_order_keyboards()
-    keyboard = vip_keyboard if mode == "vip" else normal_keyboard
-    title = "VIP" if mode == "vip" else "NORMAL"
-    rows = list(keyboard.inline_keyboard)
-    rows.append([InlineKeyboardButton("⬅️ KEMBALI PILIH JENIS ORDER", callback_data="group:order")])
-    keyboard = InlineKeyboardMarkup(rows)
-    await send_member_activity_reply(
-        query.message, query.from_user.id,
-        f"🛒 <b>PILIH PROVIDER {title}</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        "Pilih satu provider di bawah. Bot akan membuka chat pribadi dan meminta LIST.",
-        parse_mode=ParseMode.HTML, reply_markup=keyboard,
-    )
+    await q.answer()
+    mode = q.data.split(":", 1)[1]
+    context.user_data["group_order_selection"] = {"mode": mode, "providers": []}
+    rows = []
+    for key, (label, _price) in PROVIDERS.items():
+        if not emergency_active() and provider_status(key) == "normal":
+            price = f"Rp{get_price(key, mode == 'vip'):,}".replace(",", ".")
+            rows.append([InlineKeyboardButton(f"{label} | {price}/PCS", callback_data=f"gselect:{mode}:{key}")])
+    await send_member_activity_reply(q.message, q.from_user.id, "🛒 <b>PILIH PROVIDER</b>\nPilih provider pertama di grup.", parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
+
+
+async def group_provider_select_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not q or not q.message or q.message.chat.type == "private":
+        if q: await q.answer("Pilih provider di grup.", show_alert=True)
+        return
+    await q.answer()
+    _, mode, key = q.data.split(":", 2)
+    if key not in PROVIDERS or emergency_active() or provider_status(key) != "normal":
+        await q.answer("Provider tidak tersedia.", show_alert=True)
+        return
+    state = context.user_data.get("group_order_selection") or {"mode": mode, "providers": []}
+    if state.get("mode") != mode: state = {"mode": mode, "providers": []}
+    if key not in state["providers"]: state["providers"].append(key)
+    context.user_data["group_order_selection"] = state
+    selected = state["providers"]
+    labels = "\n".join("• " + html.escape(PROVIDERS[k][0]) for k in selected)
+    rows = []
+    for k, (label, _price) in PROVIDERS.items():
+        if k not in selected and not emergency_active() and provider_status(k) == "normal":
+            price = f"Rp{get_price(k, mode == 'vip'):,}".replace(",", ".")
+            rows.append([InlineKeyboardButton(f"{label} | {price}/PCS", callback_data=f"gselect:{mode}:{k}")])
+    rows.append([InlineKeyboardButton("➕ TAMBAH PROVIDER LAIN", callback_data=f"gadd:{mode}")])
+    rows.append([InlineKeyboardButton("✅ SELESAI MEMILIH", callback_data=f"gdone:{mode}")])
+    await send_member_activity_reply(q.message, q.from_user.id, "✅ <b>PROVIDER DIPILIH</b>\n" + labels, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
+
+
+async def group_provider_add_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not q: return
+    await q.answer()
+    mode = q.data.split(":", 1)[1]
+    state = context.user_data.get("group_order_selection") or {}
+    if state.get("mode") != mode or not state.get("providers"):
+        await q.answer("Pilih provider pertama dahulu.", show_alert=True)
+        return
+    keys = state["providers"]
+    rows = []
+    for k, (label, _price) in PROVIDERS.items():
+        if k not in keys and not emergency_active() and provider_status(k) == "normal":
+            price = f"Rp{get_price(k, mode == 'vip'):,}".replace(",", ".")
+            rows.append([InlineKeyboardButton(f"{label} | {price}/PCS", callback_data=f"gselect:{mode}:{k}")])
+    rows.append([InlineKeyboardButton("✅ SELESAI MEMILIH", callback_data=f"gdone:{mode}")])
+    await send_member_activity_reply(q.message, q.from_user.id, "➕ <b>TAMBAH PROVIDER LAIN</b>", parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
+
+
+async def group_provider_done_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not q: return
+    await q.answer()
+    mode = q.data.split(":", 1)[1]
+    state = context.user_data.get("group_order_selection") or {}
+    keys = state.get("providers", []) if state.get("mode") == mode else []
+    if not keys:
+        await q.answer("Pilih provider dahulu.", show_alert=True)
+        return
+    payload = f"multi_{mode}_{','.join(keys)}"
+    context.user_data.pop("group_order_selection", None)
+    await send_member_activity_reply(q.message, q.from_user.id, "✅ <b>PILIHAN SELESAI</b>\nKirim LIST melalui chat pribadi.", parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📥 KIRIM LIST DI CHAT PRIBADI", url=f"https://t.me/{BOT_USERNAME}?start={payload}")]]))
+
+
+async def group_provider_cancel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not q: return
+    context.user_data.pop("group_order_selection", None)
+    await q.answer("Pilihan dibatalkan.")
 
 
 async def group_order_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -6375,6 +6434,10 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(group_panel_callback, pattern=r"^gpanel:(menu|promo|dpinfo|listformat)$"))
     app.add_handler(CallbackQueryHandler(group_order_callback, pattern=r"^group:order$"))
     app.add_handler(CallbackQueryHandler(group_order_mode_callback, pattern=r"^gpanel:(normal|vip)$"))
+    app.add_handler(CallbackQueryHandler(group_provider_select_callback, pattern=r"^gselect:(normal|vip):(im3|3id|smartfren|xl_axis)$"))
+    app.add_handler(CallbackQueryHandler(group_provider_add_callback, pattern=r"^gadd:(normal|vip)$"))
+    app.add_handler(CallbackQueryHandler(group_provider_done_callback, pattern=r"^gdone:(normal|vip)$"))
+    app.add_handler(CallbackQueryHandler(group_provider_cancel_callback, pattern=r"^gcancel:order$"))
     app.add_handler(CallbackQueryHandler(group_member_menu_callback, pattern=r"^gmenu:(topup|history|topup_history|queue|vip|stats|rewards|ranking|contact|service|notifications)$"))
     app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:"))
     app.add_handler(CallbackQueryHandler(order_panel_callback, pattern=r"^orderpanel:"))
