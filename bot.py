@@ -417,6 +417,51 @@ async def show_admin_orders_panel(q) -> None:
     )
 
 
+def clear_active_orders(admin_id: int) -> tuple[int, int]:
+    """Cancel pending/queued orders while preserving processing work and all financial history."""
+    import sqlite3, json
+    removed = []
+    preserved_processing = 0
+    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute(
+            "SELECT user_id,payload FROM pending_workflows WHERE kind='order'"
+        ).fetchall()
+        for user_id, payload in rows:
+            try:
+                record = json.loads(payload)
+            except Exception:
+                record = {}
+            status = str(record.get("status") or "WAITING_ADMIN").upper()
+            if status == "PROCESSING":
+                preserved_processing += 1
+                continue
+            member_id = int(user_id)
+            order_ref = str(record.get("order_ref") or "")
+            conn.execute(
+                "DELETE FROM pending_workflows WHERE kind='order' AND user_id=?", (member_id,)
+            )
+            if order_ref:
+                conn.execute(
+                    "UPDATE order_queue SET status='CANCELLED',updated_at=CURRENT_TIMESTAMP "
+                    "WHERE order_ref=? AND status NOT IN ('PROCESSING','COMPLETED','CANCELLED')",
+                    (order_ref,),
+                )
+                conn.execute("DELETE FROM order_claims WHERE member_id=? AND order_ref=?",
+                             (member_id, order_ref))
+                conn.execute(
+                    "INSERT INTO order_audit(order_ref,member_id,actor_id,action,detail) "
+                    "VALUES(?,?,?,'ADMIN_CLEAR','Order aktif dibersihkan oleh admin')",
+                    (order_ref, member_id, int(admin_id)),
+                )
+            removed.append(member_id)
+        conn.commit()
+    for member_id in removed:
+        PENDING_STAGE8_ORDERS.pop(member_id, None)
+        STAGE5_PROCESS_NOTIFIED.discard(member_id)
+    return len(removed), preserved_processing
+
+
 def claim_order(member_id: int, admin_id: int) -> bool:
     """Atomically lease a pending order to one admin; stale leases reset on restart."""
     import sqlite3
@@ -2133,6 +2178,7 @@ def admin_main_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("🚦 STATUS PROVIDER", callback_data="admin:providers"),
          InlineKeyboardButton("🚨 MODE DARURAT", callback_data="admin:emergency")],
         [InlineKeyboardButton("🎁 KELOLA PROMO", callback_data="admin:promos")],
+        [InlineKeyboardButton("🧹 BERSIHKAN ORDER AKTIF", callback_data="admin:clear_orders")],
         [InlineKeyboardButton("🏅 KELOLA HADIAH MEMBER", callback_data="admin:rewards")],
         [InlineKeyboardButton("🔎 CARI MEMBER", callback_data="admin:member_search"),
          InlineKeyboardButton("🛡 LOG AKTIVITAS", callback_data="admin:activity")],
@@ -3321,6 +3367,50 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     action = q.data.split(":", 1)[1]
     if action == "orders":
         await show_admin_orders_panel(q)
+    elif action == "clear_orders":
+        import sqlite3, json
+        with sqlite3.connect(DB_PATH) as conn:
+            rows = conn.execute(
+                "SELECT user_id,payload FROM pending_workflows WHERE kind='order'"
+            ).fetchall()
+        removable = 0
+        processing = 0
+        for _uid, payload in rows:
+            try:
+                status = str(json.loads(payload).get("status") or "WAITING_ADMIN").upper()
+            except Exception:
+                status = "WAITING_ADMIN"
+            if status == "PROCESSING":
+                processing += 1
+            else:
+                removable += 1
+        await q.message.edit_text(
+            "🧹 <b>BERSIHKAN ORDER AKTIF</b>\\n"
+            "━━━━━━━━━━━━━━━━━━\\n"
+            f"📥 Order tertunda/antrean yang akan dibersihkan: <b>{removable}</b>\\n"
+            f"⚙️ Order yang sedang diproses dan akan dipertahankan: <b>{processing}</b>\\n\\n"
+            "Order tertunda akan dibatalkan dan dikeluarkan dari antrean. "
+            "Riwayat rekap selesai, saldo member, bukti/verifikasi pembayaran, dan catatan keuangan tidak dihapus.\\n\\n"
+            "Lanjutkan pembersihan?",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ YA, BERSIHKAN ORDER AKTIF", callback_data="admin:clear_orders_confirm")],
+                [InlineKeyboardButton("❌ BATAL", callback_data="admin:home")],
+            ]),
+        )
+    elif action == "clear_orders_confirm":
+        removed, preserved = clear_active_orders(q.from_user.id)
+        await q.message.edit_text(
+            "🧹 <b>PEMBERSIHAN ORDER SELESAI</b>\\n"
+            "━━━━━━━━━━━━━━━━━━\\n"
+            f"✅ Order tertunda dibersihkan: <b>{removed}</b>\\n"
+            f"⚙️ Order yang sedang diproses dipertahankan: <b>{preserved}</b>\\n\\n"
+            "Riwayat transaksi, saldo member, bukti pembayaran, dan rekap selesai tetap aman.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+            ]),
+        )
     elif action == "workorders":
         await show_admin_workorders_panel(q)
     elif action.startswith("workorder:"):
