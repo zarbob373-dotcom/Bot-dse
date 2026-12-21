@@ -5790,15 +5790,25 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     await q.message.reply_text(
         "📋 RINGKASAN ORDER ADMIN\n"
         "━━━━━━━━━━━━━━━━━━\n"
-        f"Member : {order['name']}\n"
+        f"Referensi : {html.escape(order_ref)}\n"
+        f"Waktu selesai : {html.escape(now_jakarta_iso())} WIB\n"
+        f"Member : {html.escape(str(order['name']))}\n"
         f"ID Member : {member_id}\n"
+        f"Provider : {html.escape(', '.join(PROVIDERS[k][0] for k in order.get('providers', []) if k in PROVIDERS) or '-')}\n"
+        f"Mode : {'VIP' if order.get('vip') else 'NORMAL'}\n"
         f"Nomor berhasil : {len(success)}\n"
         f"Nomor gagal : {len(failed)}\n"
-        f"Biaya nomor sukses : {format_rupiah(charge)}\n"
+        f"Biaya normal : {format_rupiah(raw_charge)}\n"
+        f"Bonus : {free_pcs_used} PCS ({format_rupiah(free_discount)})\n"
+        f"Biaya setelah bonus : {format_rupiah(charge)}\n"
         f"Saldo terpakai : {format_rupiah(wallet_used)}\n"
         f"Status : {'✅ LUNAS' if due == 0 else '⚠️ BELUM LUNAS'}\n"
         f"Sisa pembayaran : {format_rupiah(due)}",
-        reply_markup=admin_kb
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("📤 KIRIM ULANG REKAP", callback_data=f"stage8:resend:{member_id}")],
+            [InlineKeyboardButton("💰 KONFIRMASI PELUNASAN", callback_data=f"stage8:paidconfirm:{recap_id}")],
+            [InlineKeyboardButton("📜 RIWAYAT HASIL ORDER", callback_data=f"stage8:history:{member_id}")],
+        ])
     )
     try:
         await process_member_reward_milestones(context.bot, member_id)
