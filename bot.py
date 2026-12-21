@@ -3384,10 +3384,10 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             await q.message.reply_text(f"💳 VERIFIKASI PEMBAYARAN\nMenunggu pemeriksaan: {len(PENDING_STAGE6)} transaksi")
             for mid, rec in pending_items:
                 await q.message.reply_text(
-                    f"🧾 {'TOP UP SALDO' if rec.get('kind') == 'standalone_topup' else 'DP ORDER'}\n"
+                    f"🧾 {'TOP UP SALDO' if rec.get('kind') == 'standalone_topup' else 'PELUNASAN TAGIHAN' if rec.get('kind') == 'dues_repayment' else 'DP ORDER'}\n"
                     f"Member: {rec.get('name','Member')}\nID: {mid}\nOrder: {str(rec.get('order_ref') or '-')[:24]}\n"
-                    f"Total order: {rupiah(int(rec.get('total') or 0))}\nNominal pengajuan: {rupiah(int(rec.get('requested_amount') or rec.get('minimum_due') or 0))}\n"
-                    f"Minimum DP: {rupiah(int(rec.get('minimum_due') or 0))}\nJumlah nomor: {int(rec.get('quantity') or 0)}\n"
+                    f"Total order/tagihan: {rupiah(int(rec.get('total') or 0))}\nNominal pengajuan: {rupiah(int(rec.get('requested_amount') or rec.get('minimum_due') or 0))}\n"
+                    f"{'Sisa tagihan' if rec.get('kind') == 'dues_repayment' else 'Minimal DP'}: {rupiah(int(rec.get('minimum_due') or 0))}\nJumlah nomor: {int(rec.get('quantity') or 0)}\n"
                     "Status: MENUNGGU VERIFIKASI\nPeriksa foto bukti yang diteruskan bot sebelum menyetujui.",
                     reply_markup=InlineKeyboardMarkup([
                         [InlineKeyboardButton("💰 INPUT NOMINAL HASIL CEK", callback_data=f"stage6:amount:{mid}")],
@@ -6201,7 +6201,7 @@ async def stage8_dues_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         f"Belum lunas: {len(rows)} tagihan",
         f"Total sisa tagihan: {format_rupiah(total_due)}",
         "",
-        "Pilih tagihan di bawah untuk memproses pelunasan:",
+        "Daftar ini hanya untuk melihat tagihan. Member membayar melalui tombol BAYAR SISA TAGIHAN dan mengirim foto bukti; admin memverifikasinya di menu VERIFIKASI DP.",
     ]
     for rid, member_id, name, due, created_at in rows[page*page_size:(page+1)*page_size]:
         lines.append(
@@ -6269,8 +6269,6 @@ async def stage8_member_paydue_callback(update: Update, context: ContextTypes.DE
     context.user_data["minimum_topup_required"] = due
     context.user_data["payment_recap_id"] = recap_id
     context.user_data["payment_order_ref"] = str(row[2] or "")
-    context.user_data["payment_total"] = due
-    context.user_data["minimum_topup_required"] = due
     await q.answer()
     await q.message.reply_text(
         "💳 <b>PELUNASAN TAGIHAN ORDER</b>\n"
@@ -6425,11 +6423,17 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
     # Tolak otomatis hanya jika OCR menemukan satu nominal secara tidak ambigu
     # dan nilainya jelas di bawah 50%. Ketidakjelasan diarahkan ke admin, bukan ditebak.
     if payment_kind != "standalone_topup" and ocr_amount is not None and ocr_amount < minimum_payment:
+        minimum_label = "Nominal pelunasan harus tepat sebesar sisa tagihan" if payment_kind == "dues_repayment" else "Minimal pembayaran 50%"
+        instruction = (
+            "Silakan transfer tepat sebesar sisa tagihan dan kirim bukti yang benar."
+            if payment_kind == "dues_repayment"
+            else "Silakan bayar minimal 50% dari total tagihan lalu kirim bukti yang benar."
+        )
         await progress.edit_text(
             "❌ <b>BUKTI TRANSFER DITOLAK</b>\n\n"
             f"Nominal yang terbaca: <b>Rp{ocr_amount:,}</b>\n".replace(",", ".") +
-            f"Minimal pembayaran 50%: <b>Rp{minimum_payment:,}</b>\n\n".replace(",", ".") +
-            "Silakan bayar minimal 50% dari total tagihan lalu kirim bukti yang benar.\n"
+            f"{minimum_label}: <b>Rp{minimum_payment:,}</b>\n\n".replace(",", ".") +
+            instruction + "\n"
             "Jika hasil pembacaan OCR keliru, hubungi admin untuk pemeriksaan manual.",
             parse_mode=ParseMode.HTML,
             reply_markup=cancel_keyboard(),
@@ -6780,23 +6784,25 @@ async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYP
             f"Nominal harus tepat sebesar sisa tagihan, yaitu {rupiah(minimum_due)}.",
             reply_markup=cancel_keyboard(),
         )
-        return
+        return True
     if record.get("kind") not in ("standalone_topup", "dues_repayment") and amount < minimum_due:
         await message.reply_text(f"Nominal terlalu kecil. Minimal kredit untuk memenuhi DP 50% adalah Rp{minimum_due:,}.".replace(",", "."), reply_markup=cancel_keyboard())
         return True
     record["approved_amount"] = amount
     persist_pending("payment", int(member_id), record)
     context.user_data.pop("stage6_amount_for", None)
+    approval_label = "✅ SETUJUI PELUNASAN" if record.get("kind") == "dues_repayment" else "✅ SETUJU — TAMBAHKAN SALDO"
     keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ SETUJU — TAMBAHKAN SALDO", callback_data=f"stage6:approve:{member_id}")],
+        [InlineKeyboardButton(approval_label, callback_data=f"stage6:approve:{member_id}")],
         [InlineKeyboardButton("❌ BATAL", callback_data=f"stage6:reject:{member_id}")],
     ])
     ocr_amount = int(record.get("ocr_amount") or 0)
     ocr_note = f"\nNominal terbaca OCR: {rupiah(ocr_amount)}" if ocr_amount else "\nNominal OCR: tidak terbaca/ambigu"
     await message.reply_text(
         f"⚠️ KONFIRMASI VERIFIKASI PEMBAYARAN\nMember: {record.get('name','Member')} (ID {member_id})\n"
-        f"Jenis: {'TOP UP SALDO' if record.get('kind') == 'standalone_topup' else 'DP ORDER'}\n"
-        f"Nominal yang akan dikreditkan: {rupiah(amount)}\nMinimum DP: {rupiah(minimum_due)}{ocr_note}\n\n"
+        f"Jenis: {'TOP UP SALDO' if record.get('kind') == 'standalone_topup' else 'PELUNASAN TAGIHAN' if record.get('kind') == 'dues_repayment' else 'DP ORDER'}\n"
+        f"Nominal yang akan diverifikasi: {rupiah(amount)}\n"
+        f"{'Sisa tagihan' if record.get('kind') == 'dues_repayment' else 'Minimal DP'}: {rupiah(minimum_due)}{ocr_note}\n\n"
         "Pastikan foto bukti, nama penerima, nominal, waktu, dan mutasi rekening sudah cocok.",
         reply_markup=keyboard)
     return True
