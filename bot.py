@@ -6624,8 +6624,6 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             except Exception:
                 logger.exception("Gagal memperbarui status rekap grup order %s.", order_ref)
             logger.exception("GIF rekap sukses grup gagal untuk order %s; order dapat dicoba ulang.", order_ref)
-f),))
-        logger.exception("GIF rekap sukses grup gagal untuk order %s.",order_ref)
 
 
 async def cleanup_daily_success_recap(context: ContextTypes.DEFAULT_TYPE) -> None:
