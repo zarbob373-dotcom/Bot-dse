@@ -5601,6 +5601,49 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     await q.answer()
     _, action, raw_id = q.data.split(":")
     member_id = int(raw_id)
+    if action == "resend":
+        import sqlite3
+        with sqlite3.connect(DB_PATH) as conn:
+            row = conn.execute("SELECT order_ref,member_name,total_charge,wallet_used,remaining_due,success_count,failed_count,details,is_paid FROM stage8_recap WHERE member_id=? ORDER BY id DESC LIMIT 1", (member_id,)).fetchone()
+        if not row:
+            await q.message.reply_text("Rekap tersimpan tidak ditemukan.")
+            return
+        ref, name, charge, wallet, due, ok_count, fail_count, details, paid = row
+        sections = details.split("\\nGAGAL\\n", 1)
+        ok_text = sections[0].removeprefix("SUKSES\\n")
+        fail_text = sections[1] if len(sections) > 1 else "Tidak ada"
+        body = (
+            "📋 <b>REKAP ORDER BIOMETRIK DSE — KIRIM ULANG</b>\\n"
+            f"Referensi: <code>{html.escape(str(ref or '-'))}</code>\\n"
+            f"Member: {html.escape(str(name or 'Member'))} · ID: {member_id}\\n"
+            f"✅ <b>SUKSES ({ok_count})</b>\\n{html.escape(ok_text or 'Tidak ada')}\\n"
+            f"❌ <b>GAGAL ({fail_count})</b>\\n{html.escape(fail_text)}\\n"
+            "━━━━━━━━━━━━━━━━━━\\n"
+            "💳 <b>RINCIAN PEMBAYARAN</b>\\n"
+            f"Biaya setelah bonus: {rupiah(charge)}\\nSaldo terpakai: {rupiah(wallet)}\\n"
+            f"Sisa pembayaran: {rupiah(due)}\\nStatus: {'✅ LUNAS' if paid else '⚠️ BELUM LUNAS'}"
+        )
+        await context.bot.send_message(chat_id=member_id, text=body, parse_mode=ParseMode.HTML)
+        await q.message.reply_text("✅ Rekap terakhir berhasil dikirim ulang.")
+        return
+    if action == "paidconfirm":
+        import sqlite3
+        with sqlite3.connect(DB_PATH) as conn:
+            row = conn.execute("SELECT remaining_due,is_paid FROM stage8_recap WHERE id=?", (member_id,)).fetchone()
+        if not row or row[1] or int(row[0] or 0) <= 0:
+            await q.message.reply_text("Tagihan tidak ditemukan atau sudah lunas.")
+            return
+        await q.message.reply_text(
+            f"Konfirmasi pelunasan rekap #{member_id} sebesar {rupiah(row[0])}. Pastikan dana benar-benar diterima.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ YA, KONFIRMASI LUNAS", callback_data=f"stage8:paid:{member_id}")],
+                [InlineKeyboardButton("↩️ BATAL", callback_data=f"stage8:cancelpaid:{member_id}")],
+            ]),
+        )
+        return
+    if action == "cancelpaid":
+        await q.message.reply_text("Pelunasan tidak diubah.")
+        return
     if action in ("allok", "allfail"):
         order = PENDING_STAGE8_ORDERS.get(member_id)
         if not order:
@@ -5786,6 +5829,10 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         release_order_claim(member_id)
         await q.message.reply_text("⚠️ Order ini sudah pernah diselesaikan. Tidak ada pemotongan saldo ulang.")
         return
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        recap_row = conn.execute("SELECT id FROM stage8_recap WHERE order_ref=?", (order_ref,)).fetchone()
+    recap_id = int(recap_row[0]) if recap_row else 0
     admin_kb = InlineKeyboardMarkup([[InlineKeyboardButton("💰 CEK SALDO", url=f"https://t.me/{BOT_USERNAME}?start=panel_balance")]])
     await q.message.reply_text(
         "📋 RINGKASAN ORDER ADMIN\n"
@@ -6632,7 +6679,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(stage6_admin_callback, pattern=r"^stage6:(amount|approve|reject):\d+$"))
     app.add_handler(CallbackQueryHandler(stage6_history_callback, pattern=r"^stage6:history$"))
     app.add_handler(CallbackQueryHandler(stage5_admin_callback, pattern=r"^stage5:(copy|process|cancel|reject):\d+$"))
-    app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail|preview|copy|history):\d+$"))
+    app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail|preview|copy|history|resend|paidconfirm|cancelpaid):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:(0|[1-9][0-9]*|history)$"))
     app.add_handler(CallbackQueryHandler(stage8_paid_callback, pattern=r"^stage8:paid:\d+$"))
     app.add_handler(MessageHandler(filters.Regex(r"^(📥 ORDER MASUK|💳 VERIFIKASI DP|👥 DATA MEMBER|💰 SALDO MEMBER|🧾 TAGIHAN MEMBER|📊 LAPORAN KEUANGAN|📜 RIWAYAT TRANSAKSI|⚙️ HARGA PROVIDER|🚦 STATUS PROVIDER|🚨 MODE DARURAT|🎁 KELOLA PROMO|🏅 KELOLA HADIAH|🔎 CARI MEMBER|🛡 LOG AKTIVITAS)$"), admin_reply_keyboard_handler))
