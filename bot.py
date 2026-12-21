@@ -240,6 +240,105 @@ def persist_pending(kind: str, user_id: int, record: dict | None) -> None:
                          "ON CONFLICT(kind,user_id) DO UPDATE SET payload=excluded.payload,updated_at=CURRENT_TIMESTAMP",
                          (kind, int(user_id), payload))
 
+def load_stage8_admin_panel(member_id: int) -> dict | None:
+    """Load the durable admin recap tracker for one member."""
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute(
+            "SELECT payload FROM pending_workflows WHERE kind='stage8_panel' AND user_id=?",
+            (int(member_id),),
+        ).fetchone()
+    if not row:
+        return None
+    try:
+        data = json.loads(row[0])
+        return data if isinstance(data, dict) else None
+    except Exception:
+        logger.exception("Data panel rekap admin rusak untuk member %s", member_id)
+        return None
+
+
+def stage8_admin_panel_text(state: dict) -> str:
+    member_id = int(state.get("member_id") or 0)
+    member_name = html.escape(str(state.get("member_name") or "Member"))
+    success_count = int(state.get("success_count") or 0)
+    failed_count = int(state.get("failed_count") or 0)
+    recap_title = html.escape(str(state.get("recap_title") or "REKAP HASIL ORDER"))
+    sent = bool(state.get("recap_sent"))
+    due = int(state.get("due") or 0)
+    paid = bool(state.get("paid")) or due <= 0
+
+    step3 = "✅ REKAP BERHASIL DIKIRIM KE MEMBER" if sent else "⏳ MENUNGGU ADMIN MENGIRIM REKAP"
+    if not sent:
+        step4 = "⏳ KONFIRMASI PELUNASAN MENUNGGU REKAP TERKIRIM"
+    elif due > 0 and not paid:
+        step4 = f"✅ PERMINTAAN PELUNASAN TERKIRIM — MENUNGGU VERIFIKASI ({rupiah(due)})"
+    elif due > 0 and paid:
+        step4 = "✅ PELUNASAN DIKONFIRMASI KE MEMBER"
+    else:
+        step4 = "✅ TAGIHAN SUDAH LUNAS — TIDAK PERLU PELUNASAN"
+    if not sent:
+        step5 = "⏳ MENUNGGU REKAP DAN STATUS PEMBAYARAN"
+    elif paid:
+        step5 = "✅ UCAPAN TERIMA KASIH TERKIRIM"
+    else:
+        step5 = "⏳ UCAPAN TERIMA KASIH DIKIRIM SETELAH PELUNASAN"
+
+    lines = [
+        "📋 <b>NOTIFIKASI ADMIN — REKAP SUKSES</b>",
+        "━━━━━━━━━━━━━━━━━━",
+        f"Member: <b>{member_name}</b>",
+        f"ID Member: <code>{member_id}</code>",
+        f"Jenis rekap: <b>{recap_title}</b>",
+        f"✅ List sukses: <b>{success_count}</b> | ❌ List gagal: <b>{failed_count}</b>",
+        "━━━━━━━━━━━━━━━━━━",
+        "1. ✅ <b>LIST GAGAL DAN SUKSES DITERIMA &amp; DIPERIKSA</b>",
+        "2. ✅ <b>BOT SELESAI MEMBUAT REKAP</b>",
+        f"3. {step3}",
+        f"4. {step4}",
+        f"5. {step5}",
+        "━━━━━━━━━━━━━━━━━━",
+    ]
+    if sent:
+        lines.append(f"💳 Sisa tagihan: <b>{rupiah(due)}</b>")
+    if state.get("order_ref"):
+        lines.append(f"🧾 Referensi: <code>{html.escape(str(state['order_ref']))}</code>")
+    return "\n".join(lines)
+
+
+def stage8_admin_panel_keyboard(member_id: int, recap_sent: bool = False) -> InlineKeyboardMarkup:
+    if recap_sent:
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton("📤 KIRIM ULANG REKAP", callback_data=f"stage8:resend:{member_id}")],
+            [InlineKeyboardButton("📜 RIWAYAT HASIL ORDER", callback_data=f"stage8:history:{member_id}")],
+        ])
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✏️ UBAH HASIL", callback_data=f"stage8:inputall:{member_id}")],
+        [InlineKeyboardButton("📨 KIRIM REKAP KE MEMBER", callback_data=f"stage8:send:{member_id}")],
+        [InlineKeyboardButton("❌ BATAL", callback_data=f"stage8:cancel:{member_id}")],
+    ])
+
+
+async def refresh_stage8_admin_panel(bot, member_id: int, paid: bool | None = None) -> None:
+    """Refresh the same admin tracker after the remaining payment is verified."""
+    state = load_stage8_admin_panel(member_id)
+    if not state:
+        return
+    if paid is not None:
+        state["paid"] = bool(paid)
+    persist_pending("stage8_panel", int(member_id), state)
+    try:
+        await bot.edit_message_text(
+            chat_id=int(state["chat_id"]),
+            message_id=int(state["message_id"]),
+            text=stage8_admin_panel_text(state),
+            parse_mode=ParseMode.HTML,
+            reply_markup=stage8_admin_panel_keyboard(member_id, recap_sent=bool(state.get("recap_sent"))),
+        )
+    except Exception:
+        logger.exception("Gagal memperbarui panel rekap admin untuk member %s", member_id)
+
+
 
 def restore_pending_workflows() -> None:
     import sqlite3
@@ -5901,18 +6000,23 @@ async def receive_stage8_admin_text(update: Update, context: ContextTypes.DEFAUL
     context.user_data["stage8_draft"] = draft
     save_stage8_draft(int(member_id), draft)
     recap_label = "REKAP SUKSES" if recap_mode == "success" else ("REKAP GAGAL" if recap_mode == "failed" else "REKAP GABUNGAN")
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("✏️ UBAH HASIL", callback_data=f"stage8:inputall:{member_id}")],
-        [InlineKeyboardButton("📨 KIRIM REKAP KE MEMBER", callback_data=f"stage8:send:{member_id}")],
-        [InlineKeyboardButton("❌ BATAL", callback_data=f"stage8:cancel:{member_id}")],
-    ])
+    panel_state = {
+        "member_id": int(member_id),
+        "member_name": str((PENDING_STAGE8_ORDERS.get(int(member_id)) or {}).get("name") or "Member"),
+        "success_count": len(success),
+        "failed_count": len(failed),
+        "recap_title": recap_label,
+        "results_validated": True,
+        "recap_created": True,
+        "recap_sent": False,
+        "due": 0,
+        "paid": False,
+        "order_ref": str((PENDING_STAGE8_ORDERS.get(int(member_id)) or {}).get("order_ref") or ""),
+    }
     await message.reply_text(
-        f"✅ HASIL ORDER SUDAH DIPERIKSA\n"
-        f"Jenis otomatis: {recap_label}\n"
-        f"✅ Sukses: {len(success)} nomor\n❌ Gagal: {len(failed)} nomor\n"
-        "Periksa pesan daftar hasil yang baru dikirim. Tekan UBAH HASIL bila ada koreksi, "
-        "atau KIRIM REKAP untuk mengirim hasil yang sama persis ke member.",
-        reply_markup=kb
+        stage8_admin_panel_text(panel_state),
+        parse_mode=ParseMode.HTML,
+        reply_markup=stage8_admin_panel_keyboard(int(member_id), recap_sent=False),
     )
     context.user_data.pop("stage8_collect_member", None)
     context.user_data.pop("stage8_input_section", None)
@@ -6178,29 +6282,27 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     with sqlite3.connect(DB_PATH) as conn:
         recap_row = conn.execute("SELECT id FROM stage8_recap WHERE order_ref=?", (order_ref,)).fetchone()
     recap_id = int(recap_row[0]) if recap_row else 0
-    admin_kb = InlineKeyboardMarkup([[InlineKeyboardButton("💰 CEK SALDO", url=f"https://t.me/{BOT_USERNAME}?start=panel_balance")]])
-    await q.message.reply_text(
-        "📋 RINGKASAN ORDER ADMIN\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        f"Referensi : {html.escape(order_ref)}\n"
-        f"Waktu selesai : {html.escape(now_jakarta_iso())} WIB\n"
-        f"Member : {html.escape(str(order['name']))}\n"
-        f"ID Member : {member_id}\n"
-        f"Provider : {html.escape(', '.join(PROVIDERS[k][0] for k in order.get('providers', []) if k in PROVIDERS) or '-')}\n"
-        f"Mode : {'VIP' if order.get('vip') else 'NORMAL'}\n"
-        f"Nomor berhasil : {len(success)}\n"
-        f"Nomor gagal : {len(failed)}\n"
-        f"Biaya normal : {format_rupiah(raw_charge)}\n"
-        f"Bonus : {free_pcs_used} PCS ({format_rupiah(free_discount)})\n"
-        f"Biaya setelah bonus : {format_rupiah(charge)}\n"
-        f"Saldo terpakai : {format_rupiah(wallet_used)}\n"
-        f"Status : {'✅ LUNAS' if due == 0 else '⚠️ BELUM LUNAS'}\n"
-        f"Sisa pembayaran : {format_rupiah(due)}",
-        reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("📤 KIRIM ULANG REKAP", callback_data=f"stage8:resend:{member_id}")],
-            # Pelunasan harus melalui bukti pembayaran member dan verifikasi admin.
-            [InlineKeyboardButton("📜 RIWAYAT HASIL ORDER", callback_data=f"stage8:history:{member_id}")],
-        ])
+    panel_state = {
+        "member_id": int(member_id),
+        "member_name": str(order.get("name") or "Member"),
+        "success_count": len(success),
+        "failed_count": len(failed),
+        "recap_title": recap_title,
+        "results_validated": True,
+        "recap_created": True,
+        "recap_sent": True,
+        "due": int(due),
+        "paid": int(due) == 0,
+        "order_ref": order_ref,
+        "recap_id": int(recap_id),
+        "chat_id": int(q.message.chat_id),
+        "message_id": int(q.message.message_id),
+    }
+    persist_pending("stage8_panel", int(member_id), panel_state)
+    await q.message.edit_text(
+        stage8_admin_panel_text(panel_state),
+        parse_mode=ParseMode.HTML,
+        reply_markup=stage8_admin_panel_keyboard(int(member_id), recap_sent=True),
     )
     if due > 0:
         await context.bot.send_message(
@@ -6746,6 +6848,7 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                     "🎉 Terima kasih telah menyelesaikan pelunasan dan menggunakan layanan BIOMETRIK DSE. 🙏"
                 ),
             )
+            await refresh_stage8_admin_panel(context.bot, member_id, paid=True)
             await query.message.reply_text(
                 f"✅ Pelunasan member {member_id} untuk rekap #{recap_id} terverifikasi. Tagihan ditutup."
             )
