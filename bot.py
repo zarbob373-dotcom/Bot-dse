@@ -6463,7 +6463,12 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     context.user_data.pop("stage8_draft", None)
     remove_stage8_draft(member_id)
     release_order_claim(member_id)
-    PENDasync def send_group_order_recap_once(bot, order_ref: str, member_id: int,
+    PENDING_STAGE8_ORDERS.pop(member_id, None)
+    persist_pending("order", member_id, None)
+
+
+
+async def send_group_order_recap_once(bot, order_ref: str, member_id: int,
                                       success_count: int, failed_count: int,
                                       remaining_balance: int) -> None:
     """Send one cumulative daily success GIF recap in the group, safely retryable."""
@@ -6489,8 +6494,6 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     day_key = now.strftime("%Y-%m-%d")
     chat_id = int(PROMO_GROUP_ID)
 
-    # Serialkan pengiriman agar dua order yang selesai berdekatan tidak saling
-    # menimpa pesan rekap kumulatif yang baru.
     async with GROUP_SUCCESS_RECAP_LOCK:
         try:
             with sqlite3.connect(DB_PATH, timeout=30) as conn:
@@ -6512,14 +6515,12 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                     if age is not None and float(age) < 300:
                         logger.info("Pengiriman rekap order %s masih berlangsung; duplikasi dilewati.", order_ref)
                         return
-                    # Pulihkan klaim 'sending' yang tertinggal akibat proses bot mati.
                     conn.execute(
                         "UPDATE group_order_recap_notices SET status='sending', chat_id=?, "
                         "created_at=CURRENT_TIMESTAMP, sent_at=NULL, message_id=NULL WHERE order_ref=?",
                         (chat_id, str(order_ref)),
                     )
                 elif existing:
-                    # Status failed dapat dikirim ulang dengan order_ref yang sama.
                     conn.execute(
                         "UPDATE group_order_recap_notices SET status='sending', chat_id=?, "
                         "created_at=CURRENT_TIMESTAMP, sent_at=NULL, message_id=NULL WHERE order_ref=?",
@@ -6570,8 +6571,8 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 "BIOMETRIK DSE",
             ])
 
-            # Kirim pesan baru terlebih dahulu. Jangan hapus rekap lama sebelum
-            # Telegram mengonfirmasi GIF dan caption yang baru berhasil dikirim.
+            # Kirim GIF baru dahulu. Rekap lama tetap ada sampai Telegram
+            # mengonfirmasi pesan pengganti berhasil dikirim.
             with gif.open("rb") as gif_file:
                 sent = await bot.send_animation(
                     chat_id=chat_id,
@@ -6580,6 +6581,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                     parse_mode=ParseMode.HTML,
                 )
 
+            # Simpan ID pesan baru dan status terkirim setelah Telegram sukses.
             with sqlite3.connect(DB_PATH, timeout=30) as conn:
                 conn.execute(
                     "INSERT INTO daily_success_recap_message(slot,day_key,chat_id,message_id) "
@@ -6593,15 +6595,12 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                     (int(sent.message_id), str(order_ref)),
                 )
 
-            # Setelah pesan baru tercatat sebagai terkirim, baru hapus pesan lama.
+            # Hapus pesan lama hanya setelah pesan baru tersimpan.
             if old and old[0] == day_key and (
                 int(old[1]) != int(sent.chat_id) or int(old[2]) != int(sent.message_id)
             ):
                 try:
-                    await bot.delete_message(
-                        chat_id=int(old[1]),
-                        message_id=int(old[2]),
-                    )
+                    await bot.delete_message(chat_id=int(old[1]), message_id=int(old[2]))
                 except Exception:
                     logger.warning(
                         "Rekap GIF grup lama %s tidak dapat dihapus; rekap baru sudah terkirim.",
@@ -6623,7 +6622,10 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                     )
             except Exception:
                 logger.exception("Gagal memperbarui status rekap grup order %s.", order_ref)
-            logger.exception("GIF rekap sukses grup gagal untuk order %s; order dapat dicoba ulang.", order_ref)
+            logger.exception(
+                "GIF rekap sukses grup gagal untuk order %s; order dapat dicoba ulang.",
+                order_ref,
+            )
 
 
 async def cleanup_daily_success_recap(context: ContextTypes.DEFAULT_TYPE) -> None:
