@@ -5815,6 +5815,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     bal = get_balance(member_id)
     wallet_used = min(bal, charge)
     due = charge - wallet_used
+    order_ref = str(order.get("order_ref") or f"order:{member_id}:{q.message.message_id}")
     details = "SUKSES\n" + "\n".join(success) + "\nGAGAL\n" + "\n".join(failed)
     if free_pcs_used:
         details += f"\nBONUS_GRATIS_DIPAKAI={free_pcs_used} PCS; POTONGAN={free_discount}"
@@ -5886,7 +5887,6 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         STAGE8_SENDING.discard(member_id)
 
     # Hanya setelah pengiriman sukses, saldo dipotong dan rekap disimpan.
-    order_ref = str(order.get("order_ref") or f"order:{member_id}:{q.message.message_id}")
     try:
         _new_balance, finalized = finalize_order_once(
             f"debit:{order_ref}", member_id, wallet_used,
