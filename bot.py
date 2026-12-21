@@ -3477,12 +3477,30 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     action = q.data.split(":", 1)[1]
     if action in ("group_member", "group_provider", "group_order"):
         group_key = action.replace("group_", "", 1)
+        group_description = None
+        if group_key == "order":
+            refresh_pending_orders_from_db()
+            waiting_confirm = sum(1 for rec in PENDING_STAGE8_ORDERS.values() if str(rec.get("status") or "").upper() == "AWAITING_ADMIN_CONFIRMATION")
+            active_orders = sum(1 for rec in PENDING_STAGE8_ORDERS.values() if str(rec.get("status") or "").upper() in ("WAITING_ADMIN", "ACCEPTED", "PROCESSING"))
+            pending_payments = len(PENDING_STAGE6)
+            group_description = (
+                "📥 Order menunggu konfirmasi proses: "
+                f"<b>{waiting_confirm}</b>\n"
+                "⚙️ Order dalam antrean/pengerjaan: "
+                f"<b>{active_orders}</b>\n"
+                "💳 Bukti pembayaran menunggu verifikasi: "
+                f"<b>{pending_payments}</b>\n\n"
+                "Tindakan KONFIRMASI / TOLAK order dan INPUT NOMINAL / SETUJUI / TOLAK pembayaran "
+                "tetap dilakukan dari kartu notifikasi pribadi admin yang dikirim bot."
+            )
         group_titles = {
             "member": ("👥 PANEL MEMBER & KEUANGAN", "Data member, saldo, hadiah, laporan, riwayat, dan aktivitas admin."),
             "provider": ("⚙️ PANEL PROVIDER & PROMO", "Pengaturan harga, status layanan, mode darurat, dan promo provider."),
             "order": ("📋 PANEL ORDER & PEMBAYARAN", "Pantau order, rekap hasil, tagihan, pembayaran, dan pembersihan order aktif."),
         }
         title, description = group_titles[group_key]
+        if group_description is not None:
+            description = group_description
         await q.message.edit_text(
             f"<b>{title}</b>\n━━━━━━━━━━━━━━━━━━\n{description}\n\nPilih menu yang ingin dibuka:",
             parse_mode=ParseMode.HTML,
@@ -3574,17 +3592,43 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             lines.append(f"\n🕒 {html.escape(str(created))}\nAdmin: <code>{aid}</code> · {html.escape(str(act))}\nMember: <code>{target or '-'}</code>\n{html.escape(str(detail or '-'))}")
         await q.message.edit_text("\n".join(lines), parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 MUAT ULANG", callback_data="admin:activity")],[InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")]]))
     elif action == "payments":
-        # Panel hanya menampilkan ringkasan dan riwayat; tidak menyediakan aksi verifikasi.
-        pending_count = len(PENDING_STAGE6)
+        # Panel status saja; persetujuan tetap dilakukan dari kartu notifikasi foto bukti.
+        pending_items = sorted(
+            PENDING_STAGE6.items(),
+            key=lambda item: str(item[1].get("received_at") or ""),
+            reverse=True,
+        )
+        lines = [
+            "💳 <b>PEMBAYARAN MENUNGGU VERIFIKASI</b>",
+            "━━━━━━━━━━━━━━━━━━",
+            f"⏳ Bukti menunggu pemeriksaan: <b>{len(pending_items)}</b>",
+            "",
+        ]
+        for mid, payment in pending_items[:20]:
+            kind = str(payment.get("kind") or "order")
+            kind_label = (
+                "TOP UP SALDO" if kind == "standalone_topup"
+                else "PELUNASAN TAGIHAN" if kind == "dues_repayment"
+                else "DP ORDER"
+            )
+            lines.append(
+                f"👤 {html.escape(str(payment.get('name') or 'Member'))} · ID <code>{int(mid)}</code>\\n"
+                f"Jenis: <b>{kind_label}</b> · Diterima: {html.escape(str(payment.get('received_at') or '-'))}\\n"
+                f"Nominal acuan: <b>{rupiah(int(payment.get('minimum_due') or payment.get('requested_amount') or 0))}</b>"
+            )
+            lines.append("— — —")
+        if not pending_items:
+            lines.append("✅ Tidak ada bukti pembayaran yang menunggu verifikasi.")
+        lines += [
+            "",
+            "📩 Foto bukti dan tombol INPUT NOMINAL / SETUJUI / TOLAK dikirim sebagai notifikasi pribadi admin.",
+            "Buka kartu notifikasi terbaru untuk melakukan verifikasi. Panel ini hanya menampilkan status.",
+        ]
         await q.message.edit_text(
-            "💳 <b>PEMBAYARAN MENUNGGU VERIFIKASI</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            f"Menunggu pemeriksaan: <b>{pending_count}</b> transaksi\n\n"
-            "Verifikasi dilakukan dari notifikasi foto bukti yang dikirim bot langsung kepada admin. "
-            "Gunakan tombol pada notifikasi untuk input nominal, setujui, atau tolak. "
-            "Panel ini hanya untuk melihat ringkasan dan riwayat.",
+            "\\n".join(lines),
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔄 MUAT ULANG STATUS", callback_data="admin:payments")],
                 [InlineKeyboardButton("📜 RIWAYAT VERIFIKASI", callback_data="stage6:history")],
                 [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
             ]),
