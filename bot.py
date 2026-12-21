@@ -5719,20 +5719,21 @@ async def list_review_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def send_processing_status(context: ContextTypes.DEFAULT_TYPE, member_id: int, remaining: int | None = None) -> None:
-    """Umumkan aktivitas proses secara umum di grup; jangan kirim notifikasi pribadi."""
-    if not PROMO_GROUP_ID:
-        logger.warning("Status proses tidak diumumkan: PROMO_GROUP_ID belum diatur.")
-        return
-    sent = await context.bot.send_message(
-        chat_id=int(PROMO_GROUP_ID),
-        text="⏳ <b>PEMBARUAN ANTREAN BIOMETRIK DSE</b>\n\nAdmin sedang memproses pesanan member. Silakan cek antrean melalui PANEL MENU.",
-        parse_mode=ParseMode.HTML,
+    """Kirim GIF status proses langsung ke chat pribadi member setelah admin mengonfirmasi order."""
+    gif_path = BASE_DIR / "ORDERAN DIPROSES.gif"
+    caption = (
+        "💎 <b>MOHON TUNGGU</b>\n"
+        "<b>ORDERAN ANDA SEDANG DALAM PROSES</b>"
     )
-    if context.job_queue:
-        context.job_queue.run_once(
-            delete_group_promo, when=60,
-            data={"chat_id": int(sent.chat_id), "message_id": int(sent.message_id)},
-            name=f"delete_queue_notice_{sent.message_id}",
+    if not gif_path.is_file():
+        logger.error("GIF status proses tidak ditemukan: %s", gif_path)
+        raise FileNotFoundError(f"File GIF tidak ditemukan: {gif_path.name}")
+    with gif_path.open("rb") as gif_file:
+        await context.bot.send_animation(
+            chat_id=int(member_id),
+            animation=gif_file,
+            caption=caption,
+            parse_mode=ParseMode.HTML,
         )
 
 async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: int, total: int, remaining: int) -> bool:
@@ -5997,11 +5998,11 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 PENDING_STAGE8_ORDERS[member_id]["processing_notified"] = True
                 PENDING_STAGE8_ORDERS[member_id]["status"] = "PROCESSING"
                 persist_pending("order", member_id, PENDING_STAGE8_ORDERS[member_id])
-                await query.message.reply_text("✅ Pemberitahuan proses berhasil dikirim ke grup.")
+                await query.message.reply_text("✅ GIF <b>MOHON TUNGGU — ORDERAN ANDA SEDANG DALAM PROSES</b> berhasil dikirim ke chat pribadi member.", parse_mode=ParseMode.HTML)
             except Exception as exc:
                 logger.exception("Gagal mengirim notifikasi PROSES ke member %s", member_id)
                 await query.message.reply_text(
-                    "⚠️ Notifikasi pribadi gagal dikirim ke member. "
+                    "⚠️ GIF status proses gagal dikirim ke chat pribadi member. "
                     f"Telegram: {str(exc)[:250]}\nPastikan member sudah membuka chat pribadi bot dan menekan /start. "
                     "Admin tetap dapat melanjutkan input hasil."
                 )
