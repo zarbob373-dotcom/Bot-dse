@@ -3279,17 +3279,8 @@ async def show_admin_workorder_detail(q, member_id: int) -> None:
         )
         return
     status = str(order.get("status") or "WAITING_ADMIN")
-    buttons = []
-    if status == "AWAITING_ADMIN_CONFIRMATION":
-        buttons.append([InlineKeyboardButton("✅ KONFIRMASI PROSES & MASUKKAN ANTREAN", callback_data=f"stage5:confirm:{member_id}")])
-        buttons.append([InlineKeyboardButton("❌ TOLAK ORDER", callback_data=f"stage5:reject:{member_id}")])
-    elif status == "WAITING_ADMIN":
-        buttons.append([InlineKeyboardButton("▶️ MULAI PROSES", callback_data=f"stage5:process:{member_id}")])
-        buttons.append([InlineKeyboardButton("❌ BATALKAN ORDER", callback_data=f"stage5:reject:{member_id}")])
-    elif status in ("ACCEPTED", "PROCESSING"):
-        buttons.append([InlineKeyboardButton("▶️ MULAI / LANJUTKAN PROSES", callback_data=f"stage5:process:{member_id}")])
-    buttons += [
-        [InlineKeyboardButton("📋 SALIN LIST BERSIH", callback_data=f"stage5:copy:{member_id}")],
+    # Panel pengerjaan hanya untuk melihat status; semua tindakan order melalui notifikasi admin.
+    buttons = [
         [InlineKeyboardButton("🔙 DAFTAR PENGERJAAN", callback_data="admin:workorders")],
     ]
     number_list = "\n".join(f"{phone} {iccid}" for phone, iccid in order.get("number_list", []))
@@ -3351,35 +3342,21 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             lines.append(f"\n🕒 {html.escape(str(created))}\nAdmin: <code>{aid}</code> · {html.escape(str(act))}\nMember: <code>{target or '-'}</code>\n{html.escape(str(detail or '-'))}")
         await q.message.edit_text("\n".join(lines), parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 MUAT ULANG", callback_data="admin:activity")],[InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")]]))
     elif action == "payments":
-        pending_items = list(PENDING_STAGE6.items())[:30]
-        if not pending_items:
-            await q.message.edit_text("💳 VERIFIKASI PEMBAYARAN\n━━━━━━━━━━━━━━━━━━\n✅ Tidak ada pembayaran yang menunggu verifikasi.", reply_markup=InlineKeyboardMarkup([
+        # Panel hanya menampilkan ringkasan dan riwayat; tidak menyediakan aksi verifikasi.
+        pending_count = len(PENDING_STAGE6)
+        await q.message.edit_text(
+            "💳 <b>PEMBAYARAN MENUNGGU VERIFIKASI</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"Menunggu pemeriksaan: <b>{pending_count}</b> transaksi\n\n"
+            "Verifikasi dilakukan dari notifikasi foto bukti yang dikirim bot langsung kepada admin. "
+            "Gunakan tombol pada notifikasi untuk input nominal, setujui, atau tolak. "
+            "Panel ini hanya untuk melihat ringkasan dan riwayat.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("📜 RIWAYAT VERIFIKASI", callback_data="stage6:history")],
-                [InlineKeyboardButton("🔄 MUAT ULANG", callback_data="admin:payments")],
                 [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
-            ]))
-        else:
-            try:
-                await q.message.delete()
-            except Exception:
-                pass
-            await q.message.reply_text(f"💳 VERIFIKASI PEMBAYARAN\nMenunggu pemeriksaan: {len(PENDING_STAGE6)} transaksi")
-            for mid, rec in pending_items:
-                await q.message.reply_text(
-                    f"🧾 {'TOP UP SALDO' if rec.get('kind') == 'standalone_topup' else 'PELUNASAN TAGIHAN' if rec.get('kind') == 'dues_repayment' else 'DP ORDER'}\n"
-                    f"Member: {rec.get('name','Member')}\nID: {mid}\nOrder: {str(rec.get('order_ref') or '-')[:24]}\n"
-                    f"Total order/tagihan: {rupiah(int(rec.get('total') or 0))}\nNominal pengajuan: {rupiah(int(rec.get('requested_amount') or rec.get('minimum_due') or 0))}\n"
-                    f"{'Sisa tagihan' if rec.get('kind') == 'dues_repayment' else 'Kekurangan DP 50%'}: {rupiah(int(rec.get('minimum_due') or 0))}\nJumlah nomor: {int(rec.get('quantity') or 0)}\n"
-                    "Status: MENUNGGU VERIFIKASI\nPeriksa foto bukti yang diteruskan bot sebelum menyetujui.",
-                    reply_markup=InlineKeyboardMarkup([
-                        [InlineKeyboardButton("💰 INPUT NOMINAL HASIL CEK", callback_data=f"stage6:amount:{mid}")],
-                        [InlineKeyboardButton("❌ TOLAK DENGAN ALASAN", callback_data=f"stage6:reject:{mid}")],
-                    ]))
-            await q.message.reply_text("Navigasi:", reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📜 RIWAYAT VERIFIKASI", callback_data="stage6:history")],
-                [InlineKeyboardButton("🔄 MUAT ULANG", callback_data="admin:payments")],
-                [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
-            ]))
+            ]),
+        )
     elif action == "members":
         import sqlite3
         with sqlite3.connect(DB_PATH) as conn:
@@ -4331,8 +4308,7 @@ async def show_emergency_confirmation(message, action: str, reason: str = "") ->
             "Order baru akan kembali mengikuti status tiap provider. Provider yang masih GANGGUAN tetap tertutup. "
             "Antrean lama tetap tersimpan.\n\nLanjutkan?"
         )
-    # Kartu persetujuan dikirim terpisah sebagai notifikasi admin.
-    await message.reply_text(
+    await message.edit_text(
         body,
         parse_mode=ParseMode.HTML,
         reply_markup=emergency_confirmation_keyboard(action),
@@ -4706,8 +4682,10 @@ async def show_provider_status_confirmation(message, key: str, status: str, note
         [InlineKeyboardButton("✅ YA, KONFIRMASI", callback_data=f"adminprov:confirm:{key}")],
         [InlineKeyboardButton("❌ BATAL", callback_data=f"adminprov:cancel:{key}")],
     ])
-    # Konfirmasi selalu dikirim sebagai notifikasi baru, bukan mengganti tampilan panel.
-    await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+    if edit:
+        await message.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+    else:
+        await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
 
 
 async def receive_provider_status_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -5571,12 +5549,12 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     query = update.callback_query
     if query is None or not query.data:
         return
-    if query.from_user.id not in ADMIN_IDS:
+    if query.from_user.id not in ADMIN_IDS or not query.message or query.message.chat.type != "private":
         logger.warning(
-            "Callback TERIMA/PROSES order ditolak: user_id=%s chat_id=%s ADMIN_IDS=%s data=%s",
+            "Callback order ditolak: user_id=%s chat_id=%s ADMIN_IDS=%s data=%s",
             query.from_user.id, getattr(query.message, "chat_id", None), sorted(ADMIN_IDS), query.data,
         )
-        await query.answer("Akses admin tidak cocok. Periksa ADMIN_IDS di Railway.", show_alert=True)
+        await query.answer("Tindakan order hanya tersedia dari notifikasi pribadi admin.", show_alert=True)
         return
     # Ack segera agar Telegram tidak membiarkan tombol terlihat macet.
     await query.answer()
@@ -6577,8 +6555,8 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     query = update.callback_query
     if query is None or not query.data:
         return
-    if query.from_user.id not in ADMIN_IDS:
-        await query.answer("Khusus admin.", show_alert=True)
+    if query.from_user.id not in ADMIN_IDS or not query.message or query.message.chat.type != "private":
+        await query.answer("Verifikasi pembayaran hanya tersedia dari notifikasi pribadi admin.", show_alert=True)
         return
     await query.answer()
     _, action, raw_user_id = query.data.split(":")
