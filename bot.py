@@ -93,6 +93,12 @@ def init_db() -> None:
             key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS member_registry (
             user_id INTEGER PRIMARY KEY, first_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS member_directory (
+            user_id INTEGER PRIMARY KEY, full_name TEXT NOT NULL DEFAULT '', username TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS admin_activity_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, admin_id INTEGER NOT NULL, action TEXT NOT NULL,
+            target_member_id INTEGER, detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS member_notifications (
             user_id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
@@ -1716,7 +1722,10 @@ async def upsert_group_announcement(
 async def track_member_panel_activity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Hentikan notifikasi selama aktivitas member; jadwalkan kembali setelah 2 menit idle."""
     user = update.effective_user
-    if user is None or user.is_bot or user.id in ADMIN_IDS or not PROMO_GROUP_ID:
+    if user is None or user.is_bot:
+        return
+    remember_member_identity(user)
+    if user.id in ADMIN_IDS or not PROMO_GROUP_ID:
         return
     chat = update.effective_chat
     if chat is not None and chat.type in ("group", "supergroup"):
@@ -2067,6 +2076,7 @@ def admin_persistent_keyboard() -> ReplyKeyboardMarkup:
             [KeyboardButton("📜 RIWAYAT TRANSAKSI"), KeyboardButton("⚙️ HARGA PROVIDER")],
             [KeyboardButton("🚦 STATUS PROVIDER"), KeyboardButton("🚨 MODE DARURAT")],
             [KeyboardButton("🎁 KELOLA PROMO"), KeyboardButton("🏅 KELOLA HADIAH")],
+            [KeyboardButton("🔎 CARI MEMBER"), KeyboardButton("🛡 LOG AKTIVITAS")],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -2090,6 +2100,8 @@ def admin_main_keyboard() -> InlineKeyboardMarkup:
          InlineKeyboardButton("🚨 MODE DARURAT", callback_data="admin:emergency")],
         [InlineKeyboardButton("🎁 KELOLA PROMO", callback_data="admin:promos")],
         [InlineKeyboardButton("🏅 KELOLA HADIAH MEMBER", callback_data="admin:rewards")],
+        [InlineKeyboardButton("🔎 CARI MEMBER", callback_data="admin:member_search"),
+         InlineKeyboardButton("🛡 LOG AKTIVITAS", callback_data="admin:activity")],
     ])
 
 
@@ -2097,6 +2109,18 @@ def register_member(user_id: int) -> None:
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute("INSERT OR IGNORE INTO member_registry(user_id) VALUES(?)", (int(user_id),))
+
+
+def remember_member_identity(user) -> None:
+    if not user or user.is_bot:
+        return
+    import sqlite3
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "INSERT INTO member_directory(user_id,full_name,username) VALUES(?,?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET full_name=excluded.full_name,username=excluded.username,updated_at=CURRENT_TIMESTAMP",
+            (int(user.id), str(user.full_name or "")[:160], str(user.username or "")[:80]),
+        )
 
 
 def registered_member_ids() -> list[int]:
@@ -2801,6 +2825,8 @@ async def admin_reply_keyboard_handler(update: Update, context: ContextTypes.DEF
         "🚨 MODE DARURAT": "emergency",
         "🎁 KELOLA PROMO": "promos",
         "🏅 KELOLA HADIAH": "rewards",
+        "🔎 CARI MEMBER": "member_search",
+        "🛡 LOG AKTIVITAS": "activity",
     }
     label = (message.text or "").strip()
     if label == "🧾 TAGIHAN MEMBER":
@@ -3190,6 +3216,19 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     action = q.data.split(":", 1)[1]
     if action == "orders":
         await show_admin_orders_panel(q)
+    elif action == "member_search":
+        context.user_data["admin_member_search_waiting"] = True
+        await q.message.reply_text("🔎 <b>CARI MEMBER</b>\nKirim ID Telegram, username (dengan/tanpa @), atau nama member.\nKetik /batal untuk membatalkan.", parse_mode=ParseMode.HTML)
+    elif action == "activity":
+        import sqlite3
+        with sqlite3.connect(DB_PATH) as conn:
+            rows = conn.execute("SELECT admin_id,action,target_member_id,detail,created_at FROM admin_activity_log ORDER BY id DESC LIMIT 30").fetchall()
+        lines = ["🛡 <b>LOG AKTIVITAS ADMIN</b>", "━━━━━━━━━━━━━━━━━━"]
+        if not rows:
+            lines.append("Belum ada aktivitas admin yang tercatat.")
+        for aid, act, target, detail, created in rows:
+            lines.append(f"\n🕒 {html.escape(str(created))}\nAdmin: <code>{aid}</code> · {html.escape(str(act))}\nMember: <code>{target or '-'}</code>\n{html.escape(str(detail or '-'))}")
+        await q.message.edit_text("\n".join(lines), parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 MUAT ULANG", callback_data="admin:activity")],[InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")]]))
     elif action == "payments":
         pending_items = list(PENDING_STAGE6.items())[:30]
         if not pending_items:
@@ -4898,7 +4937,39 @@ async def receive_special_promo_photo(update: Update, context: ContextTypes.DEFA
     return True
 
 
+
+async def receive_admin_member_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    msg = update.effective_message
+    user = update.effective_user
+    if not context.user_data.get("admin_member_search_waiting") or not msg or not user or user.id not in ADMIN_IDS or msg.chat.type != "private":
+        return False
+    raw = (msg.text or "").strip()
+    if raw.lower() in {"/batal", "batal", "cancel"}:
+        context.user_data.pop("admin_member_search_waiting", None)
+        await msg.reply_text("Pencarian member dibatalkan.")
+        return True
+    import sqlite3
+    term = raw.lstrip("@").strip()
+    with sqlite3.connect(DB_PATH) as conn:
+        if term.isdigit():
+            rows = conn.execute("SELECT d.user_id,d.full_name,d.username,COALESCE(b.balance,0) FROM member_directory d LEFT JOIN member_balances b ON b.user_id=d.user_id WHERE d.user_id=? LIMIT 10", (int(term),)).fetchall()
+        else:
+            like = "%" + term.replace("%", "")[:80] + "%"
+            rows = conn.execute("SELECT d.user_id,d.full_name,d.username,COALESCE(b.balance,0) FROM member_directory d LEFT JOIN member_balances b ON b.user_id=d.user_id WHERE d.full_name LIKE ? OR d.username LIKE ? ORDER BY d.updated_at DESC LIMIT 15", (like, like)).fetchall()
+    context.user_data.pop("admin_member_search_waiting", None)
+    if not rows:
+        await msg.reply_text("Member belum ditemukan. Nama dan username tersimpan setelah member berinteraksi dengan bot.")
+        return True
+    lines = ["🔎 HASIL PENCARIAN MEMBER", "━━━━━━━━━━━━━━━━━━"]
+    for mid, name, username, balance in rows:
+        lines.append(f"\n👤 {html.escape(name or 'Member')}\n🆔 <code>{mid}</code>\nUsername: @{html.escape(username) if username else '-'}\n💰 Saldo: {rupiah(int(balance))}")
+    await msg.reply_text("\n".join(lines), parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💰 SALDO MEMBER", callback_data="admin:balance")],[InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")]]))
+    return True
+
+
 async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if await receive_admin_member_search(update, context):
+        return
     if await receive_member_reward_input(update, context):
         return
     if await receive_emergency_reason(update, context):
@@ -6512,7 +6583,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:(0|[1-9][0-9]*|history)$"))
     app.add_handler(CallbackQueryHandler(stage8_paid_callback, pattern=r"^stage8:paid:\d+$"))
-    app.add_handler(MessageHandler(filters.Regex(r"^(📥 ORDER MASUK|💳 VERIFIKASI DP|👥 DATA MEMBER|💰 SALDO MEMBER|🧾 TAGIHAN MEMBER|📊 LAPORAN KEUANGAN|📜 RIWAYAT TRANSAKSI|⚙️ HARGA PROVIDER|🚦 STATUS PROVIDER|🚨 MODE DARURAT|🎁 KELOLA PROMO|🏅 KELOLA HADIAH)$"), admin_reply_keyboard_handler))
+    app.add_handler(MessageHandler(filters.Regex(r"^(📥 ORDER MASUK|💳 VERIFIKASI DP|👥 DATA MEMBER|💰 SALDO MEMBER|🧾 TAGIHAN MEMBER|📊 LAPORAN KEUANGAN|📜 RIWAYAT TRANSAKSI|⚙️ HARGA PROVIDER|🚦 STATUS PROVIDER|🚨 MODE DARURAT|🎁 KELOLA PROMO|🏅 KELOLA HADIAH|🔎 CARI MEMBER|🛡 LOG AKTIVITAS)$"), admin_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.Regex(r"^(🟦 PANEL MENU|🟨 PANEL ORDER)$"), member_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
     app.add_handler(MessageHandler(filters.Document.ALL, receive_number_list))
