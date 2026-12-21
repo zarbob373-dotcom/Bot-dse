@@ -1947,13 +1947,17 @@ async def group_provider_select_callback(update: Update, context: ContextTypes.D
 
 async def group_provider_add_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
-    if not q: return
-    await q.answer()
+    if not q:
+        return
+    if not q.message or q.message.chat.type == "private":
+        await q.answer("Gunakan pilihan ini di grup.", show_alert=True)
+        return
     mode = q.data.split(":", 1)[1]
     state = context.user_data.get("group_order_selection") or {}
     if state.get("mode") != mode or not state.get("providers"):
         await q.answer("Pilih provider pertama dahulu.", show_alert=True)
         return
+    await q.answer()
     keys = state["providers"]
     rows = []
     for k, (label, _price) in PROVIDERS.items():
@@ -1993,7 +1997,11 @@ async def group_provider_done_callback(update: Update, context: ContextTypes.DEF
 
 async def group_provider_cancel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
-    if not q: return
+    if not q:
+        return
+    if not q.message or q.message.chat.type == "private":
+        await q.answer("Pembatalan pilihan hanya tersedia di grup.", show_alert=True)
+        return
     context.user_data.pop("group_order_selection", None)
     await q.answer("Pilihan dibatalkan.")
 
