@@ -5563,7 +5563,7 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         member_id = int(raw_member_id)
     except (ValueError, TypeError):
         logger.exception("Callback order admin tidak valid: %r", query.data)
-        await query.message.reply_text("⚠️ Tombol order tidak valid. Buka ulang PANEL ADMIN → ORDER MASUK.")
+        await query.message.reply_text("⚠️ Tombol order tidak valid. Gunakan notifikasi order terbaru dari bot.")
         return
     if action == "reject":
         if member_id not in PENDING_STAGE8_ORDERS:
@@ -5810,8 +5810,8 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     q = update.callback_query
     if not q:
         return
-    if q.from_user.id not in ADMIN_IDS:
-        await q.answer("Khusus admin.", show_alert=True); return
+    if q.from_user.id not in ADMIN_IDS or not q.message or q.message.chat.type != "private":
+        await q.answer("Tindakan rekap hanya tersedia dari notifikasi pribadi admin.", show_alert=True); return
     await q.answer()
     _, action, raw_id = q.data.split(":")
     member_id = int(raw_id)
