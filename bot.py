@@ -6641,6 +6641,42 @@ async def cleanup_daily_success_recap(context: ContextTypes.DEFAULT_TYPE) -> Non
     logger.info("Rekap sukses harian dihapus; pesan grup lain tetap.")
 
 
+async def retry_pending_group_success_recaps(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Retry failed or abandoned group recap GIF sends without creating duplicate daily items."""
+    import sqlite3
+
+    if not PROMO_GROUP_ID:
+        return
+    now = dt_datetime.now(JAKARTA_TZ)
+    if not (8 <= now.hour <= 23):
+        return
+
+    try:
+        with sqlite3.connect(DB_PATH, timeout=30) as conn:
+            rows = conn.execute(
+                "SELECT n.order_ref, i.member_id, i.success_count, i.failed_count, i.remaining_balance "
+                "FROM group_order_recap_notices AS n "
+                "JOIN daily_success_recap_items AS i ON i.order_ref=n.order_ref "
+                "WHERE n.status='failed' "
+                "OR (n.status='sending' AND n.created_at <= datetime('now','-5 minutes')) "
+                "ORDER BY n.created_at LIMIT 5"
+            ).fetchall()
+    except Exception:
+        logger.exception("Gagal membaca antrean percobaan ulang rekap GIF grup.")
+        return
+
+    for order_ref, member_id, success_count, failed_count, remaining_balance in rows:
+        logger.warning("Mencoba ulang GIF rekap grup untuk order %s.", order_ref)
+        await send_group_order_recap_once(
+            context.bot,
+            str(order_ref),
+            int(member_id),
+            int(success_count),
+            int(failed_count),
+            int(remaining_balance),
+        )
+
+
 def stage8_dues_keyboard(rows: list[tuple], page: int = 0) -> InlineKeyboardMarkup:
     page_size = 6
     nav = []
@@ -7523,6 +7559,12 @@ async def post_init(app: Application) -> None:
             interval=7200,
             first=7200,
             name="member_rewards_campaign_refresh_2h",
+        )
+        app.job_queue.run_repeating(
+            retry_pending_group_success_recaps,
+            interval=60,
+            first=60,
+            name="retry_pending_group_success_recaps_60s",
         )
         app.job_queue.run_repeating(
             cleanup_expired_group_provider_promo,
