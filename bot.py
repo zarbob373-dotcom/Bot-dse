@@ -5414,7 +5414,7 @@ async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: in
     )
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("📋 SALIN LIST BERSIH", callback_data=f"stage5:copy:{member_id}")],
-        [InlineKeyboardButton("▶️ MULAI PROSES", callback_data=f"stage5:process:{member_id}")],
+        [InlineKeyboardButton("✅ TERIMA PESANAN", callback_data=f"stage5:accept:{member_id}")],
         [InlineKeyboardButton("❌ TOLAK ORDER", callback_data=f"stage5:reject:{member_id}")],
     ])
     sent_admins = 0
@@ -5464,7 +5464,48 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         # Pesan ini sengaja hanya berisi list agar admin dapat menyalinnya sekaligus.
         await context.bot.send_message(chat_id=query.from_user.id, text=clean_list or " ")
         return
+    if action == "accept":
+        order = PENDING_STAGE8_ORDERS.get(member_id)
+        if not order:
+            await query.message.reply_text("Order tidak tersedia atau sudah selesai.")
+            return
+        if order.get("status") not in ("WAITING_ADMIN", "ACCEPTED"):
+            await query.message.reply_text("Order sudah masuk tahap proses dan tidak perlu diterima ulang.")
+            return
+        if order.get("status") == "ACCEPTED":
+            await query.answer("Pesanan sudah diterima admin.", show_alert=True)
+            return
+        order["status"] = "ACCEPTED"
+        order["accepted_at"] = now_jakarta_iso()
+        order["accepted_by"] = int(query.from_user.id)
+        log_admin_activity(query.from_user.id, "ORDER_ACCEPTED", member_id, str(order.get("order_ref") or ""))
+        persist_pending("order", member_id, order)
+        accepted_kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("📋 SALIN LIST BERSIH", callback_data=f"stage5:copy:{member_id}")],
+            [InlineKeyboardButton("▶️ MULAI PROSES", callback_data=f"stage5:process:{member_id}")],
+            [InlineKeyboardButton("❌ TOLAK ORDER", callback_data=f"stage5:reject:{member_id}")],
+        ])
+        for item in order.get("admin_message_ids", []):
+            try:
+                await context.bot.edit_message_reply_markup(
+                    chat_id=int(item["chat_id"]), message_id=int(item["message_id"]),
+                    reply_markup=accepted_kb,
+                )
+            except Exception:
+                logger.info("Tombol order admin tidak dapat diperbarui: %s", item)
+        try:
+            await query.message.reply_text("✅ PESANAN DITERIMA. Admin dapat menekan MULAI PROSES saat siap mengerjakan.")
+        except Exception:
+            logger.info("Konfirmasi penerimaan order tidak dapat dikirim.")
+        return
     if action == "process":
+        order_state = PENDING_STAGE8_ORDERS.get(member_id)
+        if not order_state:
+            await query.message.reply_text("Data order tidak tersedia.")
+            return
+        if order_state.get("status") != "ACCEPTED":
+            await query.answer("Terima pesanan terlebih dahulu sebelum mulai proses.", show_alert=True)
+            return
         if member_id not in PENDING_STAGE8_ORDERS:
             await query.message.reply_text("Data order tidak tersedia.")
             return
@@ -6776,7 +6817,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(provider_selected, pattern=r"^provider:"))
     app.add_handler(CallbackQueryHandler(stage6_admin_callback, pattern=r"^stage6:(amount|approve|reject):\d+$"))
     app.add_handler(CallbackQueryHandler(stage6_history_callback, pattern=r"^stage6:history$"))
-    app.add_handler(CallbackQueryHandler(stage5_admin_callback, pattern=r"^stage5:(copy|process|cancel|reject):\d+$"))
+    app.add_handler(CallbackQueryHandler(stage5_admin_callback, pattern=r"^stage5:(copy|accept|process|cancel|reject):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail|preview|copy|history|resend|paidconfirm|cancelpaid):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:(0|[1-9][0-9]*|history)$"))
     app.add_handler(CallbackQueryHandler(stage8_member_paydue_callback, pattern=r"^stage8:paydue:\d+$"))
