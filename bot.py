@@ -5595,10 +5595,9 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             [InlineKeyboardButton("❌ TOLAK ORDER", callback_data=f"stage5:reject:{member_id}")],
         ])
         updated = False
-        refs = order.get("admin_message_ids", [])
-        # Perbarui pesan yang benar-benar diklik lebih dahulu, lalu kartu admin lain.
+        # Hanya ubah tombol pada kartu PENGERJAAN ORDER yang diklik.
+        # Kartu ORDER MASUK sengaja tidak disentuh agar tetap read-only.
         targets = [{"chat_id": int(query.message.chat_id), "message_id": int(query.message.message_id)}]
-        targets += [item for item in refs if (int(item.get("chat_id", 0)), int(item.get("message_id", 0))) != (int(query.message.chat_id), int(query.message.message_id))]
         for item in targets:
             try:
                 await context.bot.edit_message_reply_markup(
