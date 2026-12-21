@@ -5758,6 +5758,42 @@ async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: in
     return True
 
 
+async def remove_clicked_admin_notification(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Remove one-shot private admin notification cards after any action button is used."""
+    query = update.callback_query
+    if not query or not query.data or not query.message:
+        return
+    if query.from_user.id not in ADMIN_IDS or query.message.chat.type != "private":
+        return
+    data = str(query.data)
+    # These prefixes are only the actionable notification cards for an order,
+    # result recap, or payment proof. Admin navigation panels stay persistent.
+    one_shot = (
+        data.startswith("stage5:"),
+        data.startswith("stage6:amount:"),
+        data.startswith("stage6:approve:"),
+        data.startswith("stage6:reject:"),
+        data.startswith("stage8:send:"),
+        data.startswith("stage8:cancel:"),
+        data.startswith("stage8:inputall:"),
+        data.startswith("stage8:allok:"),
+        data.startswith("stage8:allfail:"),
+        data.startswith("stage8:preview:"),
+        data.startswith("stage8:copy:"),
+        data.startswith("stage8:history:"),
+        data.startswith("stage8:resend:"),
+    )
+    if not any(one_shot):
+        return
+    try:
+        await query.message.delete()
+    except Exception as exc:
+        logger.info(
+            "Notifikasi admin sudah diproses; gagal menghapus pesan %s: %s",
+            getattr(query.message, "message_id", None), exc,
+        )
+
+
 async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if query is None or not query.data:
@@ -7281,6 +7317,8 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail|preview|copy|history|resend|paidconfirm|cancelpaid):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:(0|[1-9][0-9]*|history)$"))
     app.add_handler(CallbackQueryHandler(stage8_member_paydue_callback, pattern=r"^stage8:paydue:\d+$"))
+    # Hapus kartu notifikasi admin setelah tombol aksi dipakai; panel navigasi tetap.
+    app.add_handler(CallbackQueryHandler(remove_clicked_admin_notification, pattern=r"^(stage5:|stage6:(amount|approve|reject):|stage8:(send|cancel|inputall|allok|allfail|preview|copy|history|resend):)"), group=1)
     app.add_handler(MessageHandler(filters.Regex(r"^(👥 DATA MEMBER|💰 SALDO MEMBER|📊 LAPORAN KEUANGAN|📜 RIWAYAT TRANSAKSI|⚙️ HARGA PROVIDER|🚦 STATUS PROVIDER|🚨 MODE DARURAT|🎁 KELOLA PROMO|🏅 KELOLA HADIAH|🧹 BERSIHKAN ORDER AKTIF|📋 REKAP SUKSES|🔎 CARI MEMBER|🛡 LOG AKTIVITAS)$"), admin_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.Regex(r"^(🟦 PANEL MENU|🟨 PANEL ORDER)$"), member_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
