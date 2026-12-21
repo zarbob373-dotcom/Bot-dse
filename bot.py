@@ -5574,12 +5574,16 @@ async def receive_stage8_admin_text(update: Update, context: ContextTypes.DEFAUL
     context.user_data["stage8_draft"] = draft
     save_stage8_draft(int(member_id), draft)
     kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔍 CEK ULANG HASIL", callback_data=f"stage8:preview:{member_id}")],
+        [InlineKeyboardButton("📋 SALIN SEMUA HASIL", callback_data=f"stage8:copy:{member_id}")],
+        [InlineKeyboardButton("✏️ EDIT HASIL PER NOMOR", callback_data=f"stage8:inputall:{member_id}")],
         [InlineKeyboardButton("📨 KIRIM REKAP KE MEMBER", callback_data=f"stage8:send:{member_id}")],
+        [InlineKeyboardButton("📜 RIWAYAT HASIL ORDER", callback_data=f"stage8:history:{member_id}")],
         [InlineKeyboardButton("❌ BATAL", callback_data=f"stage8:cancel:{member_id}")],
     ])
     await message.reply_text(
-        f"📋 HASIL SIAP DIKIRIM\n✅ Sukses: {len(success)}\n❌ Gagal: {len(failed)}\n"
-        "Tekan tombol KIRIM REKAP KE MEMBER di bawah ini.",
+        f"📋 HASIL SIAP DIPERIKSA\n✅ Sukses: {len(success)}\n❌ Gagal: {len(failed)}\n"
+        "Gunakan CEK ULANG sebelum mengirim rekap.",
         reply_markup=kb
     )
     context.user_data.pop("stage8_collect_member", None)
@@ -5609,8 +5613,42 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         draft={"member_id":member_id,"success":success,"failed":failed,"all_lines":all_lines}
         context.user_data["stage8_draft"]=draft
         save_stage8_draft(member_id, draft)
-        kb=InlineKeyboardMarkup([[InlineKeyboardButton("📨 KIRIM REKAP KE MEMBER",callback_data=f"stage8:send:{member_id}")],[InlineKeyboardButton("✏️ EDIT HASIL PER NOMOR",callback_data=f"stage8:inputall:{member_id}")],[InlineKeyboardButton("❌ BATAL",callback_data=f"stage8:cancel:{member_id}")]])
-        await q.message.reply_text(f"📋 HASIL SIAP DIKIRIM\nSukses: {len(success)}\nGagal: {len(failed)}\nPeriksa kembali sebelum mengirim.",reply_markup=kb)
+        kb=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔍 CEK ULANG HASIL",callback_data=f"stage8:preview:{member_id}")],
+            [InlineKeyboardButton("📋 SALIN SEMUA HASIL",callback_data=f"stage8:copy:{member_id}")],
+            [InlineKeyboardButton("✏️ EDIT HASIL PER NOMOR",callback_data=f"stage8:inputall:{member_id}")],
+            [InlineKeyboardButton("📨 KIRIM REKAP KE MEMBER",callback_data=f"stage8:send:{member_id}")],
+            [InlineKeyboardButton("📜 RIWAYAT HASIL ORDER",callback_data=f"stage8:history:{member_id}")],
+            [InlineKeyboardButton("❌ BATAL",callback_data=f"stage8:cancel:{member_id}")]
+        ])
+        await q.message.reply_text(f"📋 HASIL SIAP DIPERIKSA\nSukses: {len(success)}\nGagal: {len(failed)}\nPeriksa daftar lengkap sebelum mengirim.",reply_markup=kb)
+        return
+    if action in ("preview", "copy"):
+        draft = PENDING_STAGE8_DRAFTS.get(member_id) or context.user_data.get("stage8_draft")
+        if not draft or draft.get("member_id") != member_id:
+            await q.message.reply_text("Draf hasil belum tersedia. Masukkan hasil terlebih dahulu.")
+            return
+        numbered = []
+        for idx, line in enumerate(draft.get("all_lines", []), 1):
+            status = "✅ SUKSES" if "✅" in line else "❌ GAGAL"
+            numbered.append(f"{idx}. {line} — {status}")
+        preview = ("🔍 CEK ULANG HASIL ORDER\n" + f"Member ID: {member_id}\nSukses: {len(draft.get('success', []))} | Gagal: {len(draft.get('failed', []))}\n\n" + "\n".join(numbered))
+        if action == "copy":
+            await context.bot.send_message(chat_id=q.from_user.id, text=preview[:4000])
+        else:
+            await q.message.reply_text(preview[:4000])
+        return
+    if action == "history":
+        import sqlite3
+        with sqlite3.connect(DB_PATH) as conn:
+            rows = conn.execute("SELECT created_at,success_count,failed_count,total_charge,remaining_due FROM stage8_recap WHERE member_id=? ORDER BY id DESC LIMIT 10", (member_id,)).fetchall()
+        if not rows:
+            await q.message.reply_text("📜 Belum ada riwayat rekap untuk member ini.")
+            return
+        history = [f"📜 RIWAYAT HASIL ORDER — MEMBER {member_id}"]
+        for idx, row in enumerate(rows, 1):
+            history.append(f"{idx}. {row[0]} | ✅ {row[1]} | ❌ {row[2]} | Biaya {rupiah(row[3])} | Sisa {rupiah(row[4])}")
+        await q.message.reply_text("\n".join(history)[:4000])
         return
     if action == "inputall":
         if member_id not in PENDING_STAGE8_ORDERS:
@@ -6584,7 +6622,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(stage6_admin_callback, pattern=r"^stage6:(amount|approve|reject):\d+$"))
     app.add_handler(CallbackQueryHandler(stage6_history_callback, pattern=r"^stage6:history$"))
     app.add_handler(CallbackQueryHandler(stage5_admin_callback, pattern=r"^stage5:(copy|process|cancel|reject):\d+$"))
-    app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail):\d+$"))
+    app.add_handler(CallbackQueryHandler(stage8_admin_callback, pattern=r"^stage8:(send|cancel|inputall|allok|allfail|preview|copy|history):\d+$"))
     app.add_handler(CallbackQueryHandler(stage8_dues_callback, pattern=r"^stage8:dues:(0|[1-9][0-9]*|history)$"))
     app.add_handler(CallbackQueryHandler(stage8_paid_callback, pattern=r"^stage8:paid:\d+$"))
     app.add_handler(MessageHandler(filters.Regex(r"^(📥 ORDER MASUK|💳 VERIFIKASI DP|👥 DATA MEMBER|💰 SALDO MEMBER|🧾 TAGIHAN MEMBER|📊 LAPORAN KEUANGAN|📜 RIWAYAT TRANSAKSI|⚙️ HARGA PROVIDER|🚦 STATUS PROVIDER|🚨 MODE DARURAT|🎁 KELOLA PROMO|🏅 KELOLA HADIAH|🔎 CARI MEMBER|🛡 LOG AKTIVITAS)$"), admin_reply_keyboard_handler))
