@@ -1039,7 +1039,7 @@ def get_price(key: str, vip: bool = False) -> int:
         row = conn.execute("SELECT price FROM provider_prices WHERE provider_key=? AND mode=?", (key,mode)).fetchone()
     if row:
         return int(row[0])
-    return ({"im3":4000,"3id":4000,"smartfren":4000,"xl_axis":4800,"":5500} if vip else {"im3":4500,"3id":4500,"smartfren":4500,"xl_axis":5500,"":6000})[key]
+    return ({"im3":4000,"3id":4000,"smartfren":4000,"xl_axis":4800} if vip else {"im3":4500,"3id":4500,"smartfren":4500,"xl_axis":5500})[key]
 
 
 def set_price(key: str, mode: str, price: int) -> None:
@@ -1434,7 +1434,6 @@ PROVIDERS = {
     "3id": ("🟣 3ID", "Rp4.500"),
     "smartfren": ("🔴 SMARTFREN", "Rp4.500"),
     "xl_axis": ("🔵 XL / AXIS", "Rp5.500"),
-    "": ("🔴 ", "Rp6.000"),
 }
 
 # Pemetaan prefix umum untuk pemeriksaan awal berdasarkan nomor.
@@ -1444,7 +1443,6 @@ PROVIDER_PREFIXES = {
     "3id": ("0895", "0896", "0897", "0898", "0899"),
     "smartfren": ("0881", "0882", "0883", "0884", "0885", "0886", "0887", "0888", "0889"),
     "xl_axis": ("0817", "0818", "0819", "0859", "0877", "0878", "0831", "0832", "0833", "0838"),
-    "": ("0811", "0812", "0813", "0821", "0822", "0823", "0851", "0852", "0853"),
 }
 
 logging.basicConfig(
