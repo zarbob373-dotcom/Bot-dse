@@ -3387,7 +3387,7 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
                     f"🧾 {'TOP UP SALDO' if rec.get('kind') == 'standalone_topup' else 'PELUNASAN TAGIHAN' if rec.get('kind') == 'dues_repayment' else 'DP ORDER'}\n"
                     f"Member: {rec.get('name','Member')}\nID: {mid}\nOrder: {str(rec.get('order_ref') or '-')[:24]}\n"
                     f"Total order/tagihan: {rupiah(int(rec.get('total') or 0))}\nNominal pengajuan: {rupiah(int(rec.get('requested_amount') or rec.get('minimum_due') or 0))}\n"
-                    f"{'Sisa tagihan' if rec.get('kind') == 'dues_repayment' else 'Minimal DP'}: {rupiah(int(rec.get('minimum_due') or 0))}\nJumlah nomor: {int(rec.get('quantity') or 0)}\n"
+                    f"{'Sisa tagihan' if rec.get('kind') == 'dues_repayment' else 'Kekurangan DP 50%'}: {rupiah(int(rec.get('minimum_due') or 0))}\nJumlah nomor: {int(rec.get('quantity') or 0)}\n"
                     "Status: MENUNGGU VERIFIKASI\nPeriksa foto bukti yang diteruskan bot sebelum menyetujui.",
                     reply_markup=InlineKeyboardMarkup([
                         [InlineKeyboardButton("💰 INPUT NOMINAL HASIL CEK", callback_data=f"stage6:amount:{mid}")],
@@ -5560,8 +5560,8 @@ async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: in
         "<b>LIST MEMBER:</b>\n" + (list_text[:3000] if list_text else "List tidak tersedia")
     )
     # Notifikasi admin berisi rekap dan fitur salin list saja.
+    # Konfirmasi proses hanya tersedia di PANEL PENGERJAAN ORDER, bukan pesan rekap masuk.
     keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ KONFIRMASI PROSES", callback_data=f"stage5:confirm:{member_id}")],
         [InlineKeyboardButton("📋 SALIN LIST BERSIH", callback_data=f"stage5:copy:{member_id}")],
     ])
     sent_admins = 0
@@ -6469,7 +6469,7 @@ async def receive_payment_proof(update: Update, context: ContextTypes.DEFAULT_TY
         f"Provider: {provider_text}\n"
         f"Jumlah nomor: {len(context.user_data.get('submitted_number_list', []))}\n"
         f"Total tagihan: Rp{total:,}.\n".replace(",", ".") +
-        (f"Nominal top up diminta: Rp{requested_amount:,}\n".replace(",", ".") if payment_kind == "standalone_topup" else f"{'Sisa tagihan' if payment_kind == 'dues_repayment' else 'Minimal DP 50%'}: Rp{minimum_payment:,}\n".replace(",", ".")) +
+        (f"Nominal top up diminta: Rp{requested_amount:,}\n".replace(",", ".") if payment_kind == "standalone_topup" else f"{'Sisa tagihan' if payment_kind == 'dues_repayment' else 'Kekurangan untuk mencapai DP 50%'}: Rp{minimum_payment:,}\n".replace(",", ".")) +
         f"File bukti: {image_format}, {image_width} × {image_height} px, {len(image_bytes):,} byte.\n".replace(",", ".") +
         f"Nominal kandidat OCR: {('Rp' + format(ocr_amount, ',d').replace(',', '.')) if ocr_amount is not None else 'Tidak terbaca/ambigu'}.\n" +
         f"Penerima terdeteksi OCR: {'indikasi DANA/QRIS DSE' if recipient_found else 'belum terkonfirmasi; periksa foto'}.\n" +
@@ -6802,7 +6802,7 @@ async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYP
         f"⚠️ KONFIRMASI VERIFIKASI PEMBAYARAN\nMember: {record.get('name','Member')} (ID {member_id})\n"
         f"Jenis: {'TOP UP SALDO' if record.get('kind') == 'standalone_topup' else 'PELUNASAN TAGIHAN' if record.get('kind') == 'dues_repayment' else 'DP ORDER'}\n"
         f"Nominal yang akan diverifikasi: {rupiah(amount)}\n"
-        f"{'Sisa tagihan' if record.get('kind') == 'dues_repayment' else 'Minimal DP'}: {rupiah(minimum_due)}{ocr_note}\n\n"
+        f"{'Sisa tagihan' if record.get('kind') == 'dues_repayment' else 'Kekurangan untuk mencapai DP 50%'}: {rupiah(minimum_due)}{ocr_note}\n\n"
         "Pastikan foto bukti, nama penerima, nominal, waktu, dan mutasi rekening sudah cocok.",
         reply_markup=keyboard)
     return True
@@ -7067,7 +7067,6 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu:"))
     app.add_handler(CallbackQueryHandler(order_panel_callback, pattern=r"^orderpanel:"))
     app.add_handler(CallbackQueryHandler(tutorial_done_callback, pattern=r"^tutorial:start$"))
-    app.add_handler(CallbackQueryHandler(list_review_callback, pattern=r"^list:(edit|send|cancel)$"))
     app.add_handler(CallbackQueryHandler(admin_reward_callback, pattern=r"^adminreward:"))
     app.add_handler(CallbackQueryHandler(admin_provider_promo_callback, pattern=r"^adminpromo:"))
     app.add_handler(CallbackQueryHandler(admin_menu_callback, pattern=r"^admin:"))
