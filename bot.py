@@ -1956,8 +1956,11 @@ async def group_provider_add_callback(update: Update, context: ContextTypes.DEFA
 
 async def group_provider_done_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
-    if not q: return
-    await q.answer()
+    if not q:
+        return
+    if not q.message or q.message.chat.type == "private":
+        await q.answer("Gunakan pilihan ini di grup.", show_alert=True)
+        return
     mode = q.data.split(":", 1)[1]
     state = context.user_data.get("group_order_selection") or {}
     keys = state.get("providers", []) if state.get("mode") == mode else []
@@ -1966,7 +1969,16 @@ async def group_provider_done_callback(update: Update, context: ContextTypes.DEF
         return
     payload = f"multi_{mode}_{','.join(keys)}"
     context.user_data.pop("group_order_selection", None)
-    await send_member_activity_reply(q.message, q.from_user.id, "✅ <b>PILIHAN SELESAI</b>\nKirim LIST melalui chat pribadi.", parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📥 KIRIM LIST DI CHAT PRIBADI", url=f"https://t.me/{BOT_USERNAME}?start={payload}")]]))
+    # Arahkan aplikasi Telegram langsung ke chat pribadi dengan payload pilihan provider.
+    deep_link = f"https://t.me/{BOT_USERNAME}?start={payload}"
+    await q.answer(url=deep_link)
+    await send_member_activity_reply(
+        q.message,
+        q.from_user.id,
+        "✅ <b>PILIHAN SELESAI</b>\n"
+        "📩 Chat pribadi BIOMETRIK DSE dibuka otomatis. Kirim LIST di sana.",
+        parse_mode=ParseMode.HTML,
+    )
 
 
 async def group_provider_cancel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
