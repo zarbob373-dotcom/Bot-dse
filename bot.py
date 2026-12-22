@@ -58,6 +58,7 @@ STAGE8_SENDING = set()  # prevent duplicate recap delivery / double debit
 STAGE5_PROCESS_NOTIFIED = set()  # member IDs already notified for processing
 PENDING_STAGE8_DRAFTS = {}  # member_id -> validated result draft, persisted in SQLite
 GROUP_SUCCESS_RECAP_LOCK = asyncio.Lock()  # serialize cumulative group recap GIF sends
+GROUP_QUEUE_STATUS_LOCK = asyncio.Lock()  # serialize group queue GIF refreshes
 
 
 def init_db() -> None:
@@ -5977,6 +5978,7 @@ async def stage5_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             str(order.get("name") or "Member"), queued_at,
         )
         persist_pending("order", member_id, order)
+        await post_group_queue_status(context.bot)
         log_admin_activity(query.from_user.id, "ORDER_PROCESS_CONFIRMED", member_id, str(order.get("order_ref") or ""))
         # GIF dikirim pada tahap KONFIRMASI, bukan menunggu tombol MULAI PROSES.
         if not order.get("processing_notified"):
@@ -6443,6 +6445,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     )
     # Tandai antrean selesai hanya setelah finalisasi saldo dan rekap berhasil.
     mark_order_queue_completed(order_ref, now_jakarta_iso())
+    await post_group_queue_status(context.bot)
     import sqlite3
     with sqlite3.connect(DB_PATH) as conn:
         recap_row = conn.execute("SELECT id FROM stage8_recap WHERE order_ref=?", (order_ref,)).fetchone()
@@ -7483,6 +7486,116 @@ async def post_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("Gagal mengirim promo VIP ke grup; periksa PROMO_GROUP_ID dan izin bot.")
 
 
+def build_group_queue_status_caption() -> str:
+    """Build the group queue summary from the same durable order records used by the admin panel."""
+    import sqlite3
+
+    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+        rows = conn.execute(
+            "SELECT q.member_id,q.member_name,q.status,p.payload "
+            "FROM order_queue AS q "
+            "LEFT JOIN pending_workflows AS p "
+            "ON p.kind='order' AND p.user_id=q.member_id "
+            "WHERE q.status IN ('WAITING_ADMIN','PROCESSING') "
+            "AND q.recap_sent_at IS NULL "
+            "ORDER BY q.queued_at ASC"
+        ).fetchall()
+
+    members = {}
+    for member_id, stored_name, status, payload in rows:
+        uid = int(member_id)
+        record = PENDING_STAGE8_ORDERS.get(uid, {})
+        if payload:
+            try:
+                decoded = json.loads(payload)
+                if isinstance(decoded, dict):
+                    record = decoded
+            except (TypeError, ValueError):
+                logger.warning("Payload antrian member %s tidak dapat dibaca.", uid)
+
+        raw_quantity = record.get("quantity")
+        try:
+            quantity = int(raw_quantity or len(record.get("number_list") or []))
+        except (TypeError, ValueError):
+            quantity = len(record.get("number_list") or [])
+        name = str(record.get("name") or stored_name or "Member").strip() or "Member"
+
+        if uid not in members:
+            members[uid] = {"name": name, "quantity": 0, "orders": 0}
+        members[uid]["quantity"] += max(0, quantity)
+        members[uid]["orders"] += 1
+        if members[uid]["name"] == "Member" and name != "Member":
+            members[uid]["name"] = name
+
+    if not members:
+        return "\\n".join([
+            "📊 <b>STATUS ANTRIAN BIOMETRIK DSE</b>",
+            "━━━━━━━━━━━━━━━━━━",
+            "👥 JUMLAH MEMBER: <b>0</b>",
+            "📭 <b>ANTRIAN KOSONG</b>",
+            "🔥 <b>BURUAN ORDER!</b>",
+        ])
+
+    total_pcs = sum(item["quantity"] for item in members.values())
+    lines = [
+        "📊 <b>STATUS ANTRIAN BIOMETRIK DSE</b>",
+        "━━━━━━━━━━━━━━━━━━",
+        f"👥 JUMLAH MEMBER: <b>{len(members)}</b>",
+        f"📦 JUMLAH ORDER: <b>{len(rows)}</b>",
+        f"📱 TOTAL ANTRIAN: <b>{total_pcs} PCS</b>",
+        "━━━━━━━━━━━━━━━━━━",
+    ]
+    ordered_members = list(members.values())
+    for index, item in enumerate(ordered_members[:14], start=1):
+        safe_name = html.escape(item["name"][:28])
+        lines.append(f"{index}. <b>{safe_name}</b> — <b>{item['quantity']} PCS</b>")
+    if len(ordered_members) > 14:
+        lines.append(f"… dan {len(ordered_members) - 14} member lainnya")
+    return "\\n".join(lines)
+
+
+async def post_group_queue_status(bot) -> None:
+    """Publish the current queue as a GIF beneath the existing group success recap."""
+    if not PROMO_GROUP_ID:
+        return
+    gif = BASE_DIR / "status_antrian.gif"
+    if not gif.is_file():
+        logger.error("GIF status antrian tidak ditemukan: %s", gif)
+        return
+
+    try:
+        caption = build_group_queue_status_caption()
+    except Exception:
+        logger.exception("Gagal membaca data antrian untuk notifikasi grup.")
+        return
+
+    async with GROUP_QUEUE_STATUS_LOCK:
+        old_id = get_setting("group_queue_status_message_id", "")
+        try:
+            with gif.open("rb") as gif_file:
+                sent = await bot.send_animation(
+                    chat_id=int(PROMO_GROUP_ID),
+                    animation=gif_file,
+                    caption=caption,
+                    parse_mode=ParseMode.HTML,
+                )
+            set_setting("group_queue_status_message_id", str(int(sent.message_id)))
+            if old_id and str(old_id).isdigit() and int(old_id) != int(sent.message_id):
+                try:
+                    await bot.delete_message(
+                        chat_id=int(PROMO_GROUP_ID), message_id=int(old_id)
+                    )
+                except Exception:
+                    logger.info("Notifikasi status antrian lama sudah tidak tersedia.")
+            logger.info(
+                "GIF status antrian grup terkirim: message_id=%s; caption=%s",
+                sent.message_id,
+                "ANTRIAN KOSONG" if "ANTRIAN KOSONG" in caption else "daftar member dan PCS",
+            )
+        except Exception:
+            logger.exception("Gagal mengirim GIF status antrian ke grup.")
+
+
 async def post_special_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Alternate the required admin poster with the group GIF while provider promos are active."""
     if not PROMO_GROUP_ID:
@@ -7524,12 +7637,15 @@ async def post_special_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
             if not row:
                 set_setting("group_rotation_message_id", "")
                 set_setting("group_rotation_last_type", "gif")
+                await post_group_queue_status(context.bot)
                 return
             set_setting("group_rotation_last_type", "gif")
             set_setting("group_rotation_message_id", str(int(row[1])))
             logger.info("GIF notifikasi grup ditampilkan pada rotasi 1 menit.")
+            await post_group_queue_status(context.bot)
             return
         set_setting("group_rotation_message_id", str(int(sent.message_id)))
+        await post_group_queue_status(context.bot)
     except Exception:
         logger.exception("Gagal menjalankan rotasi poster promo khusus dan GIF di grup.")
 
@@ -7605,6 +7721,7 @@ async def post_init(app: Application) -> None:
             await clear_group_animation_notice(app.bot)
             set_setting("group_rotation_message_id", "")
             set_setting("group_rotation_last_type", "gif")
+            await post_group_queue_status(app.bot)
         except Exception:
             logger.exception("Gagal membersihkan GIF rotasi lama dari grup.")
     elif not PROMO_GROUP_ID:
