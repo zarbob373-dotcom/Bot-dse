@@ -970,69 +970,20 @@ async def process_member_reward_milestones(bot, member_id: int) -> None:
                 logger.exception("Pengumuman hadiah grup gagal dikirim.")
 
 
-async def publish_member_rewards_campaign(bot) -> None:
-    """Publish the current admin-managed reward tiers to the group."""
+async def remove_automatic_member_rewards_campaign(bot) -> None:
+    """Remove only bot-generated campaign; preserve admin-authored group posts."""
     if not PROMO_GROUP_ID:
         return
-    tiers = get_member_reward_tiers(active_only=True)
-    campaign_lines = [
-        "🎁 <b>HADIAH MEMBER BIOMETRIK DSE</b>",
-        "✨ <b>GRATIS REGISTRASI PCS!</b>",
-        "━━━━━━━━━━━━━━━━━━",
-        "",
-        "Semakin banyak registrasi sukses, semakin besar hadiah PCS gratis yang bisa kamu dapatkan!",
-        "",
-        "🏅 <b>DAFTAR HADIAH MEMBER</b>",
-    ]
-    if tiers:
-        for _key, label, target, free_pcs, _baseline in tiers:
-            campaign_lines.append(
-                f"{html.escape(label)} · {target} PCS sukses setelah hadiah diatur → <b>GRATIS {free_pcs} PCS</b>"
-            )
-    else:
-        campaign_lines.append("Saat ini belum ada tingkatan hadiah yang aktif.")
-    campaign_lines += [
-        "━━━━━━━━━━━━━━━━━━",
-        "",
-        "📌 <b>KETENTUAN HADIAH</b>",
-        "✅ Hanya registrasi yang berhasil dihitung.",
-        "🤖 Hadiah dicatat otomatis setelah rekap order selesai.",
-        "🎯 Setiap tingkatan hadiah diberikan satu kali.",
-        "🎁 Hadiah berupa PCS gratis registrasi, bukan uang atau saldo.",
-        "💰 Bonus otomatis mengurangi tagihan order berikutnya.",
-        "━━━━━━━━━━━━━━━━━━",
-        "",
-        "📲 <b>CEK PROGRES HADIAH</b>",
-        "Buka <b>PANEL MENU</b> → 🎁 <b>HADIAH MEMBER</b>",
-        "🔥 Terus tingkatkan registrasi suksesmu dan kumpulkan PCS gratis!",
-    ]
-    campaign = "\n".join(campaign_lines)
     message_id = get_setting("member_free_registration_campaign_message_id", "")
-    try:
-        if message_id:
-            try:
-                await bot.edit_message_text(
-                    chat_id=int(PROMO_GROUP_ID), message_id=int(message_id),
-                    text=campaign, parse_mode=ParseMode.HTML,
-                )
-                logger.info("Promosi hadiah member grup diperbarui sesuai pengaturan admin.")
-                return
-            except Exception:
-                logger.info("Pesan promosi hadiah lama tidak dapat diedit; mencoba menghapus sebelum mengirim pengganti.")
-                try:
-                    await bot.delete_message(
-                        chat_id=int(PROMO_GROUP_ID), message_id=int(message_id)
-                    )
-                except Exception:
-                    logger.warning("Pesan hadiah lama tidak dapat dihapus; lanjut mengirim pesan pengganti.")
-                set_setting("member_free_registration_campaign_message_id", "")
-        sent = await bot.send_message(
-            chat_id=int(PROMO_GROUP_ID), text=campaign, parse_mode=ParseMode.HTML
-        )
-        set_setting("member_free_registration_campaign_message_id", str(sent.message_id))
-        logger.info("Promosi hadiah member dipublikasikan di grup sesuai pengaturan admin.")
-    except Exception:
-        logger.exception("Gagal memperbarui promosi hadiah member di grup.")
+    if message_id:
+        try:
+            await bot.delete_message(chat_id=int(PROMO_GROUP_ID), message_id=int(message_id))
+        except Exception:
+            logger.info("Posting hadiah otomatis lama sudah tidak ada atau tidak dapat dihapus.")
+        finally:
+            set_setting("member_free_registration_campaign_message_id", "")
+
+
 
 
 
@@ -3920,7 +3871,7 @@ async def admin_reward_callback(update: Update, context: ContextTypes.DEFAULT_TY
                     "UPDATE member_reward_tiers SET is_active=0,updated_at=CURRENT_TIMESTAMP WHERE tier_key=?",
                     (tier_key,),
                 )
-        await publish_member_rewards_campaign(context.bot)
+        
         await q.message.edit_text(
             ("⏸ Hadiah dinonaktifkan." if not new_state else "▶️ Hadiah diaktifkan.")
             + "\n\n" + admin_reward_panel_text(),
@@ -3961,7 +3912,7 @@ async def admin_reward_callback(update: Update, context: ContextTypes.DEFAULT_TY
         tier_key = parts[2]
         with sqlite3.connect(DB_PATH) as conn:
             cur = conn.execute("DELETE FROM member_reward_tiers WHERE tier_key=?", (tier_key,))
-        await publish_member_rewards_campaign(context.bot)
+        
         await q.message.edit_text(
             "✅ Tingkatan hadiah dihapus dari daftar aktif. Riwayat pemberian dan kuota gratis member tetap dipertahankan.\n\n"
             + admin_reward_panel_text(),
@@ -4029,7 +3980,7 @@ async def receive_member_reward_input(update: Update, context: ContextTypes.DEFA
                 (tier_key,label,target,bonus,baseline),
             )
     context.user_data.pop("member_reward_draft", None)
-    await publish_member_rewards_campaign(context.bot)
+    
     await message.reply_text(
         "✅ <b>TINGKATAN HADIAH BERHASIL DISIMPAN</b>\n\n"
         f"{html.escape(label)}\nTarget: <b>{target} PCS sukses</b>\nBonus: <b>{bonus} PCS gratis</b>\n\n"
@@ -7696,12 +7647,6 @@ async def post_init(app: Application) -> None:
             name="group_provider_promo_rotation_60s",
         )
         app.job_queue.run_repeating(
-            lambda context: publish_member_rewards_campaign(context.bot),
-            interval=600,
-            first=600,
-            name="member_rewards_campaign_refresh_10m",
-        )
-        app.job_queue.run_repeating(
             retry_pending_group_success_recaps,
             interval=60,
             first=60,
@@ -7719,7 +7664,7 @@ async def post_init(app: Application) -> None:
             await upsert_group_announcement(
                 None, app, chat_id_override=int(PROMO_GROUP_ID)
             )
-            await publish_member_rewards_campaign(app.bot)
+            await remove_automatic_member_rewards_campaign(app.bot)
             logger.info("Panel utama grup berhasil dipasang/diperbarui saat bot mulai.")
         except Exception:
             logger.exception("Gagal memasang panel utama grup saat bot mulai.")
