@@ -1892,61 +1892,35 @@ def build_scrolling_group_poster_gif() -> io.BytesIO:
 async def upsert_group_announcement(
     message, context: ContextTypes.DEFAULT_TYPE, chat_id_override: int | None = None
 ) -> None:
-    """Tampilkan GIF panduan BIOMETRIK DSE dengan tombol Hubungi Admin dan panel grup."""
+    """Hapus notifikasi tutorial lama dari grup; jangan terbitkan ulang."""
     chat_id = int(chat_id_override if chat_id_override is not None else message.chat_id)
-    image_key = f"group_announcement_message:{chat_id}"
-    menu_key = f"group_announcement_menu_message:{chat_id}"
-
-    keyboard = ReplyKeyboardMarkup(
-        [[KeyboardButton("🟦 PANEL MENU"), KeyboardButton("🟨 PANEL ORDER")]],
-        resize_keyboard=True,
-        is_persistent=True,
-        input_field_placeholder="Pilih PANEL MENU atau PANEL ORDER",
+    keys = (
+        f"group_announcement_message:{chat_id}",
+        f"group_announcement_menu_message:{chat_id}",
     )
-    contact_keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton("📞 HUBUNGI ADMIN", url="https://t.me/botdsebio")
-    ]])
 
-    # Hapus notifikasi gambar lama dan pesan panel pendamping sebelum memasang versi baru.
-    for key in (image_key, menu_key):
+    for key in keys:
         previous_id = get_setting(key, "")
-        if previous_id:
-            try:
-                await context.bot.delete_message(chat_id=chat_id, message_id=int(previous_id))
-            except Exception:
-                logger.info(
-                    "Pesan pengumuman grup lama %s tidak dapat dihapus; melanjutkan pembaruan.",
-                    previous_id,
-                )
-
-    gif_path = BASE_DIR / "tutorial biomtrik dse.gif"
-    if not gif_path.is_file():
-        raise FileNotFoundError(
-            "File tutorial biomtrik dse.gif tidak ditemukan di direktori bot."
-        )
-
-    reply_to = getattr(message, "message_id", None) if message is not None else None
-    with gif_path.open("rb") as gif_file:
-        sent = await context.bot.send_animation(
-            chat_id=chat_id,
-            animation=gif_file,
-            reply_markup=contact_keyboard,
-            reply_to_message_id=reply_to,
-            allow_sending_without_reply=True,
-        )
-    set_setting(image_key, str(sent.message_id))
-
-    # Reply keyboard PANEL MENU/PANEL ORDER dipasang pada pesan terpisah,
-    # karena satu pesan Telegram tidak dapat memakai inline dan reply keyboard sekaligus.
-    menu_message = await context.bot.send_message(
-        chat_id=chat_id,
-        text="🧭 <b>MENU BIOMETRIK DSE</b>\nPilih PANEL MENU atau PANEL ORDER melalui tombol di bawah.",
-        parse_mode=ParseMode.HTML,
-        reply_markup=keyboard,
-        reply_to_message_id=sent.message_id,
-        allow_sending_without_reply=True,
-    )
-    set_setting(menu_key, str(menu_message.message_id))
+        if not previous_id:
+            continue
+        try:
+            await context.bot.delete_message(
+                chat_id=chat_id,
+                message_id=int(previous_id),
+            )
+            logger.info(
+                "Notifikasi tutorial grup dihapus: chat_id=%s message_id=%s.",
+                chat_id,
+                previous_id,
+            )
+        except Exception:
+            logger.exception(
+                "Gagal menghapus notifikasi tutorial grup: chat_id=%s message_id=%s.",
+                chat_id,
+                previous_id,
+            )
+        finally:
+            set_setting(key, "")
 
 
 async def track_member_panel_activity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
