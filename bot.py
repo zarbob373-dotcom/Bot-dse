@@ -60,6 +60,10 @@ else:
         DB_DIR = BASE_DIR
     DB_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DB_DIR / "biometrik_dse.sqlite3"
+if RAILWAY_RUNTIME and not DB_PATH.is_file():
+    raise RuntimeError(
+        f"Persistent SQLite database is missing at {DB_PATH}; refusing to initialize a blank production database."
+    )
 
 
 def db_connect(timeout: int = 30):
