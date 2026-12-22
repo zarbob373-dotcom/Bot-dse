@@ -7907,10 +7907,21 @@ def main() -> None:
 
     init_db()
     restore_pending_workflows()
-    app = (Application.builder().token(BOT_TOKEN)\n        .connect_timeout(20).read_timeout(40).write_timeout(40).pool_timeout(20)\n        .media_write_timeout(300).post_init(post_init).build())
+    app = (
+        Application.builder()
+        .token(BOT_TOKEN)
+        .connect_timeout(20)
+        .read_timeout(40)
+        .write_timeout(40)
+        .pool_timeout(20)
+        .media_write_timeout(300)
+        .post_init(post_init)
+        .build()
+    )
     # Run first for every update so member messages and all inline-button
     # callbacks refresh the two-minute inactivity timer without blocking handlers.
-    app.add_error_handler(global_error_handler)\n    app.add_handler(TypeHandler(Update, track_member_panel_activity), group=-1)
+    app.add_error_handler(global_error_handler)
+    app.add_handler(TypeHandler(Update, track_member_panel_activity), group=-1)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("keuangan", finance_command))
