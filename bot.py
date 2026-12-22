@@ -564,7 +564,7 @@ def clear_active_orders(admin_id: int) -> tuple[int, int]:
     import sqlite3, json
     removed = []
     preserved_processing = 0
-    with db_connect(, timeout=30) as conn:
+    with db_connect(timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute(
             "SELECT user_id,payload FROM pending_workflows WHERE kind='order'"
@@ -613,7 +613,7 @@ def claim_order(member_id: int, admin_id: int) -> bool:
     order_ref = str(order.get("order_ref") or "")
     if not order_ref:
         return False
-    with db_connect(, timeout=30) as conn:
+    with db_connect(timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT order_ref,admin_id FROM order_claims WHERE member_id=?", (int(member_id),)).fetchone()
         if row and row[0] != order_ref:
@@ -945,7 +945,7 @@ async def process_member_reward_milestones(bot, member_id: int) -> None:
     import sqlite3
     total, tiers, _earned = member_reward_progress(member_id)
     newly_awarded = []
-    with db_connect(, timeout=30) as conn:
+    with db_connect(timeout=30) as conn:
         for key, label, target, free_pcs, baseline in tiers:
             tier_progress = get_member_reward_tier_progress(member_id, baseline)
             if tier_progress >= target:
@@ -1004,7 +1004,7 @@ def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple
     if wallet_amount < 0 or free_pcs_used < 0:
         raise ValueError("Debit atau pemakaian bonus tidak boleh negatif")
     import sqlite3
-    with db_connect(, timeout=30) as conn:
+    with db_connect(timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute("SELECT 1 FROM wallet_debit_ledger WHERE ref=?", (ref,)).fetchone()
         if existing:
@@ -1045,7 +1045,7 @@ def debit_wallet_once(ref: str, user_id: int, amount: int) -> tuple[int, bool]:
     if amount < 0:
         raise ValueError("Debit tidak boleh negatif")
     import sqlite3
-    with db_connect(, timeout=30) as conn:
+    with db_connect(timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
         exists = conn.execute("SELECT 1 FROM wallet_debit_ledger WHERE ref=?", (ref,)).fetchone()
         if exists:
@@ -1073,7 +1073,7 @@ def adjust_member_balance_once(user_id: int, delta: int, admin_id: int, note: st
     import sqlite3
     if int(user_id)<=0 or int(delta)==0: raise ValueError("ID member dan nominal perubahan harus valid.")
     ref=f"admin-adjust:{user_id}:{uuid.uuid4().hex}"
-    with db_connect(,timeout=30) as conn:
+    with db_connect(timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
         row=conn.execute("SELECT balance FROM member_balances WHERE user_id=?",(int(user_id),)).fetchone()
         before=int(row[0]) if row else 0; after=before+int(delta)
@@ -1437,7 +1437,7 @@ def add_balance(user_id: int, amount: int) -> int:
         raise ValueError("Nominal penambahan saldo harus positif")
     import sqlite3
     ref = f"manual-credit:{user_id}:{uuid.uuid4().hex}"
-    with db_connect(, timeout=30) as conn:
+    with db_connect(timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT balance FROM member_balances WHERE user_id=?", (user_id,)).fetchone()
         before = int(row[0]) if row else 0
@@ -1467,7 +1467,7 @@ def credit_member_topup_once(ref: str, member_id: int, amount: int, member_name:
     if amount <= 0:
         raise ValueError("Nominal top up harus lebih dari nol")
     import sqlite3
-    with db_connect(, timeout=30) as conn:
+    with db_connect(timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
         cur = conn.execute(
             "INSERT OR IGNORE INTO finance_income(ref,member_id,member_name,amount,category,note) VALUES(?,?,?,?,?,?)",
@@ -2550,7 +2550,7 @@ async def notify_members_new_promo(
         return
 
     chat_id = int(PROMO_GROUP_ID)
-    with db_connect(, timeout=30) as conn:
+    with db_connect(timeout=30) as conn:
         previous = conn.execute(
             "SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1"
         ).fetchone()
@@ -2626,7 +2626,7 @@ async def notify_members_new_promo(
         if animation_obj and getattr(animation_obj, "file_id", None):
             set_setting("group_tutorial_animation_file_id", animation_obj.file_id)
 
-    with db_connect(, timeout=30) as conn:
+    with db_connect(timeout=30) as conn:
         conn.execute(
             "INSERT INTO group_animation_notice(slot,chat_id,message_id) VALUES(1,?,?) "
             "ON CONFLICT(slot) DO UPDATE SET chat_id=excluded.chat_id,"
@@ -6576,7 +6576,7 @@ async def send_group_order_recap_once(bot, order_ref: str, member_id: int,
 
     async with GROUP_SUCCESS_RECAP_LOCK:
         try:
-            with db_connect(, timeout=30) as conn:
+            with db_connect(timeout=30) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 existing = conn.execute(
                     "SELECT status, created_at FROM group_order_recap_notices WHERE order_ref=?",
@@ -6662,7 +6662,7 @@ async def send_group_order_recap_once(bot, order_ref: str, member_id: int,
                 )
 
             # Simpan ID pesan baru dan status terkirim setelah Telegram sukses.
-            with db_connect(, timeout=30) as conn:
+            with db_connect(timeout=30) as conn:
                 conn.execute(
                     "INSERT INTO daily_success_recap_message(slot,day_key,chat_id,message_id) "
                     "VALUES(1,?,?,?) ON CONFLICT(slot) DO UPDATE SET "
@@ -6694,7 +6694,7 @@ async def send_group_order_recap_once(bot, order_ref: str, member_id: int,
             )
         except Exception:
             try:
-                with db_connect(, timeout=30) as conn:
+                with db_connect(timeout=30) as conn:
                     conn.execute(
                         "UPDATE group_order_recap_notices SET status='failed' "
                         "WHERE order_ref=? AND status!='sent'",
@@ -6732,7 +6732,7 @@ async def retry_pending_group_success_recaps(context: ContextTypes.DEFAULT_TYPE)
         return
 
     try:
-        with db_connect(, timeout=30) as conn:
+        with db_connect(timeout=30) as conn:
             rows = conn.execute(
                 "SELECT n.order_ref, i.member_id, i.success_count, i.failed_count, i.remaining_balance "
                 "FROM group_order_recap_notices AS n "
@@ -6927,7 +6927,7 @@ async def stage8_paid_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     await q.answer()
     rid = int(q.data.split(":")[2])
     import sqlite3
-    with db_connect(, timeout=30) as conn:
+    with db_connect(timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT member_id,is_paid,remaining_due,member_name FROM stage8_recap WHERE id=?", (rid,)).fetchone()
         if not row or row[1]:
@@ -7240,7 +7240,7 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 await query.message.reply_text("Data pelunasan tidak cocok. Periksa kembali nominal dan referensi tagihan.")
                 return
             import sqlite3
-            with db_connect(, timeout=30) as conn:
+            with db_connect(timeout=30) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 row = conn.execute(
                     "SELECT member_id,member_name,remaining_due,is_paid FROM stage8_recap WHERE id=?",
@@ -7548,7 +7548,7 @@ def build_group_queue_status_caption() -> str:
     """Build the group queue summary from the same durable order records used by the admin panel."""
     import sqlite3
 
-    with db_connect(, timeout=30) as conn:
+    with db_connect(timeout=30) as conn:
         rows = conn.execute(
             "SELECT q.member_id,q.member_name,q.status,p.payload "
             "FROM order_queue AS q "
