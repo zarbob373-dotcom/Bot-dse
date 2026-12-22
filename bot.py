@@ -1734,7 +1734,7 @@ async def safe_delete_message(bot, *, chat_id: int, message_id: int, attempts: i
     attempts = max(1, min(int(attempts), 3))
     for attempt in range(attempts):
         try:
-            await safe_delete_message(bot,chat_id=chat_id, message_id=message_id)
+            await bot.delete_message(chat_id=chat_id, message_id=message_id)
             return True
         except BadRequest as exc:
             message = str(exc).lower()
