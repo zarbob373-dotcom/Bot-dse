@@ -1,0 +1,23 @@
+name: Python syntax validation
+
+on:
+  push:
+    branches:
+      - feature/ai-admin-menu-designer
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile bot source
+        run: python -m py_compile bot.py dse_iccid_autocheck.py
