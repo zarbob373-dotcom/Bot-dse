@@ -8,7 +8,7 @@ export default defineRailway(() => {
 
   const app = service("ai-staging", {
     build: "pip install --disable-pip-version-check -r requirements.txt",
-    start: "python staging_healthcheck.py",
+    start: "python staging_boot.py",
     healthcheck: "/health",
     volumeMounts: {
       "/data": data,
