@@ -7885,16 +7885,32 @@ async def post_init(app: Application) -> None:
         logger.error("JobQueue tidak tersedia; pastikan python-telegram-bot[job-queue] terpasang.")
 
 
+async def global_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Log uncaught Telegram/update errors without terminating the polling worker."""
+    error = context.error
+    if error is None:
+        logger.error("Update gagal tanpa detail exception. update=%r", update)
+        return
+    logger.error(
+        "Unhandled Telegram update error. update_type=%s update_id=%s error_type=%s error=%s",
+        type(update).__name__,
+        getattr(update, "update_id", None),
+        type(error).__name__,
+        str(error)[:500],
+        exc_info=(type(error), error, error.__traceback__),
+    )
+
+
 def main() -> None:
     if not BOT_TOKEN:
         raise SystemExit("BOT_TOKEN belum diatur pada Environment Variables.")
 
     init_db()
     restore_pending_workflows()
-    app = Application.builder().token(BOT_TOKEN).media_write_timeout(300).post_init(post_init).build()
+    app = (Application.builder().token(BOT_TOKEN)\n        .connect_timeout(20).read_timeout(40).write_timeout(40).pool_timeout(20)\n        .media_write_timeout(300).post_init(post_init).build())
     # Run first for every update so member messages and all inline-button
     # callbacks refresh the two-minute inactivity timer without blocking handlers.
-    app.add_handler(TypeHandler(Update, track_member_panel_activity), group=-1)
+    app.add_error_handler(global_error_handler)\n    app.add_handler(TypeHandler(Update, track_member_panel_activity), group=-1)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("keuangan", finance_command))
