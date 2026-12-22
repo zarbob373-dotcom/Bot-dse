@@ -2541,68 +2541,42 @@ async def delete_group_animation_notice(context: ContextTypes.DEFAULT_TYPE) -> N
 async def notify_members_new_promo(
     context: ContextTypes.DEFAULT_TYPE, title: str = "NOTIFIKASI BIOMETRIK DSE"
 ) -> None:
-    """Kirim GIF aturan di grup; otomatis dihapus setelah 1 menit agar grup tetap bersih."""
-    if not PROMO_GROUP_ID:
-        logger.warning("Notifikasi animasi grup tidak dikirim: PROMO_GROUP_ID belum diatur.")
-        return
-    # Terima Application context, bukan Bot/User. ExtBot.bot adalah objek User
-    # (hasil get_me), sehingga tidak boleh dipakai untuk send_animation.
-    bot = context.bot
-    job_queue = context.job_queue or context.application.job_queue
+    """Nonaktifkan notifikasi tutorial lama dan hapus pesan tersimpan jika masih ada."""
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
-        previous = conn.execute("SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1").fetchone()
-    animation = build_scrolling_rules_gif()
-    caption = (
-        "🤖 <b>BIOMETRIK DSE</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        "🛒 <b>TUTORIAL PEMESANAN</b>\n\n"
-        "1. Buka grup resmi BIOMETRIK DSE.\n"
-        "2. Tekan PANEL ORDER.\n"
-        "3. Pilih NORMAL/VIP, lalu pilih provider.\n"
-        "4. Tekan SELESAI MEMILIH untuk membuka chat pribadi bot.\n"
-        "5. Kirim LIST di chat pribadi dan periksa rincian pesanan.\n"
-        "6. Ikuti instruksi pembayaran, lalu tunggu proses admin.\n\n"
-        "🔐 <b>PRIVASI &amp; KEAMANAN</b>\n\n"
-        "• Dilarang mengirim nomor telepon atau LIST di grup.\n"
-        "• Semua data order wajib dikirim melalui chat pribadi bot.\n"
-        "• Jangan membagikan PIN, kata sandi, atau kode OTP.\n"
-        "• Pastikan data pesanan sudah benar.\n\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        "💬 <b>BANTUAN ADMIN</b>\n\n"
-        "Jika mengalami kendala, silakan hubungi admin melalui tombol di bawah."
-    )
-    keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")
-    ]])
-    sent = await bot.send_animation(
-        chat_id=int(PROMO_GROUP_ID), animation=animation, caption=caption,
-        parse_mode=ParseMode.HTML, reply_markup=keyboard,
-    )
-    if job_queue:
-        job_queue.run_once(
-            delete_group_animation_notice, when=60,
-            data={"chat_id": int(sent.chat_id), "message_id": int(sent.message_id)},
-            name=f"delete_group_animation_{sent.message_id}",
-        )
-    else:
-        logger.error("Penghapusan GIF grup tidak terjadwal: JobQueue tidak tersedia.")
-    if previous and (int(previous[0]), int(previous[1])) != (int(sent.chat_id), int(sent.message_id)):
+
+    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+        previous = conn.execute(
+            "SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1"
+        ).fetchone()
+
+    if previous:
         try:
-            await bot.delete_message(chat_id=int(previous[0]), message_id=int(previous[1]))
+            await context.bot.delete_message(
+                chat_id=int(previous[0]),
+                message_id=int(previous[1]),
+            )
+            logger.info(
+                "GIF tutorial grup lama berhasil dihapus: chat_id=%s message_id=%s.",
+                previous[0], previous[1],
+            )
         except Exception as exc:
             if "Message to delete not found" in str(exc):
-                logger.info("Notifikasi lama sudah terhapus sebelum penggantian.")
+                logger.info(
+                    "GIF tutorial grup lama sudah tidak ada: chat_id=%s message_id=%s.",
+                    previous[0], previous[1],
+                )
             else:
-                logger.warning("Notifikasi lama tidak dapat dihapus.", exc_info=True)
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            "INSERT INTO group_animation_notice(slot,chat_id,message_id) VALUES(1,?,?) "
-            "ON CONFLICT(slot) DO UPDATE SET chat_id=excluded.chat_id,"
-            "message_id=excluded.message_id,updated_at=CURRENT_TIMESTAMP",
-            (int(sent.chat_id), int(sent.message_id)),
-        )
-    logger.info("GIF ATURAN bergerak perlahan dari bawah ke atas dikirim; loop tanpa batas.")
+                logger.exception(
+                    "Gagal menghapus GIF tutorial grup lama: chat_id=%s message_id=%s.",
+                    previous[0], previous[1],
+                )
+        finally:
+            with sqlite3.connect(DB_PATH, timeout=30) as conn:
+                conn.execute("DELETE FROM group_animation_notice WHERE slot=1")
+
+    set_setting("group_rotation_message_id", "")
+    set_setting("group_rotation_last_type", "")
+    logger.info("Pengiriman ulang GIF tutorial grup dinonaktifkan.");
 
 
 
@@ -7580,19 +7554,11 @@ async def post_init(app: Application) -> None:
             logger.info("Panel utama grup berhasil dipasang/diperbarui saat bot mulai.")
         except Exception:
             logger.exception("Gagal memasang panel utama grup saat bot mulai.")
-        # Pasang GIF notifikasi segera tanpa menunggu jadwal promo pertama.
+        # Hapus GIF tutorial lama saat startup; jangan kirim ulang notifikasi tutorial.
         try:
-            await notify_members_new_promo(app, "NOTIFIKASI BOT AKTIF")
-            import sqlite3
-            with sqlite3.connect(DB_PATH) as conn:
-                row = conn.execute(
-                    "SELECT message_id FROM group_animation_notice WHERE slot=1"
-                ).fetchone()
-            if row:
-                set_setting("group_rotation_message_id", str(int(row[0])))
-                set_setting("group_rotation_last_type", "gif")
+            await notify_members_new_promo(app, "BERSIHKAN NOTIFIKASI TUTORIAL")
         except Exception:
-            logger.exception("Gagal mengirim GIF awal ke grup; periksa PROMO_GROUP_ID dan izin kirim animasi.")
+            logger.exception("Gagal membersihkan GIF tutorial lama dari grup.")
     elif not PROMO_GROUP_ID:
         logger.warning("ID grup promo belum diatur. Atur PROMO_GROUP_ID atau ID_GROUP_PROMO.")
     else:
