@@ -2548,14 +2548,46 @@ async def notify_members_new_promo(
         InlineKeyboardButton("📞 HUBUNGI ADMIN", url="https://t.me/botdsebio")
     ]])
 
-    with gif_path.open("rb") as gif_file:
-        sent = await context.bot.send_animation(
-            chat_id=chat_id,
-            animation=gif_file,
-            caption=caption,
-            parse_mode=ParseMode.HTML,
-            reply_markup=keyboard,
-        )
+    # Upload GIF hanya sekali. Putaran berikutnya memakai Telegram file_id agar
+    # tidak mengunggah ulang file besar setiap menit (penyebab WriteTimeout).
+    cached_file_id = get_setting("group_tutorial_animation_file_id", "")
+    if cached_file_id:
+        try:
+            sent = await context.bot.send_animation(
+                chat_id=chat_id,
+                animation=cached_file_id,
+                caption=caption,
+                parse_mode=ParseMode.HTML,
+                reply_markup=keyboard,
+            )
+        except Exception as cached_error:
+            logger.warning(
+                "GIF file_id tersimpan gagal dipakai; unggah ulang sekali: %s",
+                cached_error,
+            )
+            with gif_path.open("rb") as gif_file:
+                sent = await context.bot.send_animation(
+                    chat_id=chat_id,
+                    animation=gif_file,
+                    caption=caption,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=keyboard,
+                )
+            animation_obj = getattr(sent, "animation", None)
+            if animation_obj and getattr(animation_obj, "file_id", None):
+                set_setting("group_tutorial_animation_file_id", animation_obj.file_id)
+    else:
+        with gif_path.open("rb") as gif_file:
+            sent = await context.bot.send_animation(
+                chat_id=chat_id,
+                animation=gif_file,
+                caption=caption,
+                parse_mode=ParseMode.HTML,
+                reply_markup=keyboard,
+            )
+        animation_obj = getattr(sent, "animation", None)
+        if animation_obj and getattr(animation_obj, "file_id", None):
+            set_setting("group_tutorial_animation_file_id", animation_obj.file_id)
 
     with sqlite3.connect(DB_PATH, timeout=30) as conn:
         conn.execute(
@@ -7688,7 +7720,7 @@ def main() -> None:
 
     init_db()
     restore_pending_workflows()
-    app = Application.builder().token(BOT_TOKEN).media_write_timeout(120).post_init(post_init).build()
+    app = Application.builder().token(BOT_TOKEN).media_write_timeout(300).post_init(post_init).build()
     # Run first for every update so member messages and all inline-button
     # callbacks refresh the two-minute inactivity timer without blocking handlers.
     app.add_handler(TypeHandler(Update, track_member_panel_activity), group=-1)
