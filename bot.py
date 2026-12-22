@@ -1018,7 +1018,14 @@ async def publish_member_rewards_campaign(bot) -> None:
                 logger.info("Promosi hadiah member grup diperbarui sesuai pengaturan admin.")
                 return
             except Exception:
-                logger.info("Pesan promosi hadiah lama tidak dapat diedit; mengirim pesan baru.")
+                logger.info("Pesan promosi hadiah lama tidak dapat diedit; mencoba menghapus sebelum mengirim pengganti.")
+                try:
+                    await bot.delete_message(
+                        chat_id=int(PROMO_GROUP_ID), message_id=int(message_id)
+                    )
+                except Exception:
+                    logger.warning("Pesan hadiah lama tidak dapat dihapus; lanjut mengirim pesan pengganti.")
+                set_setting("member_free_registration_campaign_message_id", "")
         sent = await bot.send_message(
             chat_id=int(PROMO_GROUP_ID), text=campaign, parse_mode=ParseMode.HTML
         )
@@ -7690,9 +7697,9 @@ async def post_init(app: Application) -> None:
         )
         app.job_queue.run_repeating(
             lambda context: publish_member_rewards_campaign(context.bot),
-            interval=7200,
-            first=7200,
-            name="member_rewards_campaign_refresh_2h",
+            interval=600,
+            first=600,
+            name="member_rewards_campaign_refresh_10m",
         )
         app.job_queue.run_repeating(
             retry_pending_group_success_recaps,
