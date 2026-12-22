@@ -1851,7 +1851,7 @@ def build_scrolling_group_poster_gif() -> io.BytesIO:
 async def upsert_group_announcement(
     message, context: ContextTypes.DEFAULT_TYPE, chat_id_override: int | None = None
 ) -> None:
-    """Hapus notifikasi tutorial lama dari grup; jangan terbitkan ulang."""
+    """Pasang kembali akses PANEL MENU dan PANEL ORDER di grup."""
     chat_id = int(chat_id_override if chat_id_override is not None else message.chat_id)
     keys = (
         f"group_announcement_message:{chat_id}",
@@ -1868,18 +1868,45 @@ async def upsert_group_announcement(
                 message_id=int(previous_id),
             )
             logger.info(
-                "Notifikasi tutorial grup dihapus: chat_id=%s message_id=%s.",
+                "Pesan panel grup lama dihapus: chat_id=%s message_id=%s.",
                 chat_id,
                 previous_id,
             )
         except Exception:
-            logger.exception(
-                "Gagal menghapus notifikasi tutorial grup: chat_id=%s message_id=%s.",
+            logger.info(
+                "Pesan panel grup lama sudah tidak tersedia: chat_id=%s message_id=%s.",
                 chat_id,
                 previous_id,
             )
         finally:
             set_setting(key, "")
+
+    panel_text = (
+        "🤖 <b>BIOMETRIK DSE</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "Silakan gunakan tombol PANEL MENU atau PANEL ORDER di bawah kolom chat.\n\n"
+        "🛒 Pemesanan dan pengiriman LIST dilanjutkan melalui chat pribadi bot.\n"
+        "🔐 Jangan kirim nomor HP, LIST, PIN, password, atau OTP di grup.\n"
+        "💬 Bantuan: https://t.me/botdsebio"
+    )
+    try:
+        sent = await context.bot.send_message(
+            chat_id=chat_id,
+            text=panel_text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=member_main_keyboard(0),
+            disable_web_page_preview=True,
+        )
+        set_setting(f"group_announcement_message:{chat_id}", str(int(sent.message_id)))
+        logger.info(
+            "Panel MENU dan ORDER grup berhasil dipasang: chat_id=%s message_id=%s.",
+            chat_id,
+            sent.message_id,
+        )
+    except Exception:
+        logger.exception(
+            "Gagal memasang PANEL MENU dan PANEL ORDER di grup; periksa izin bot.",
+        )
 
 
 async def track_member_panel_activity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
