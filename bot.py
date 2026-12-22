@@ -1218,6 +1218,7 @@ async def generate_ai_copy(slot: str, instruction: str) -> str:
         "instructions": instructions,
         "input": f"Area: {label}\nTeks saat ini:\n{current_text}\n\nArahan gaya admin:\n{instruction}",
         "max_output_tokens": 450,
+        "store": False,
     }
     request = urllib.request.Request(
         "https://api.openai.com/v1/responses",
@@ -3755,7 +3756,7 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     elif action.startswith("ai_design_slot_"):
         slot = action.removeprefix("ai_design_slot_")
         if slot not in AI_COPY_SLOTS:
-            await q.answer("Area teks tidak dikenal.", show_alert=True)
+            await q.message.reply_text("Area teks tidak dikenal.")
             return
         context.user_data["ai_design_slot"] = slot
         context.user_data["awaiting_ai_design_prompt"] = True
@@ -3810,7 +3811,7 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     elif action.startswith("ai_design_reset_"):
         slot = action.removeprefix("ai_design_reset_")
         if slot not in AI_COPY_SLOTS:
-            await q.answer("Area teks tidak dikenal.", show_alert=True)
+            await q.message.reply_text("Area teks tidak dikenal.")
             return
         set_setting(f"ai_copy_{slot}", "")
         log_admin_activity(q.from_user.id, "AI_UI_COPY_RESET", None, f"slot={slot}")
