@@ -6327,9 +6327,25 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
     if q.from_user.id not in ADMIN_IDS or not q.message or q.message.chat.type != "private":
         await q.answer("Tindakan rekap hanya tersedia dari notifikasi pribadi admin.", show_alert=True); return
-    await q.answer()
-    _, action, raw_id = q.data.split(":")
-    member_id = int(raw_id)
+    # Callback Telegram bisa kedaluwarsa ketika admin menekan tombol dari notifikasi lama.
+    # Jangan biarkan kegagalan menjawab callback menghentikan proses rekap yang sah.
+    try:
+        await q.answer()
+    except Exception as callback_exc:
+        logger.warning(
+            "Callback rekap kedaluwarsa/tidak dapat dijawab; tetap memproses aksi secara idempoten: %s",
+            callback_exc,
+        )
+    try:
+        _, action, raw_id = q.data.split(":")
+        member_id = int(raw_id)
+    except (ValueError, TypeError):
+        logger.exception("Callback rekap admin tidak valid: %r", q.data)
+        try:
+            await q.message.reply_text("⚠️ Tombol rekap tidak valid. Buka notifikasi rekap terbaru.")
+        except Exception:
+            logger.exception("Gagal memberi tahu admin tentang callback rekap yang tidak valid.")
+        return
     if action == "resend":
         import sqlite3
         with db_connect() as conn:
