@@ -2541,42 +2541,89 @@ async def delete_group_animation_notice(context: ContextTypes.DEFAULT_TYPE) -> N
 async def notify_members_new_promo(
     context: ContextTypes.DEFAULT_TYPE, title: str = "NOTIFIKASI BIOMETRIK DSE"
 ) -> None:
-    """Nonaktifkan notifikasi tutorial lama dan hapus pesan tersimpan jika masih ada."""
+    """Kirim GIF panduan BIOMETRIK DSE sebagai salah satu item rotasi grup selama 1 menit."""
     import sqlite3
 
+    if not PROMO_GROUP_ID:
+        logger.warning("GIF panduan grup tidak dikirim: PROMO_GROUP_ID belum diatur.")
+        return
+
+    gif_path = BASE_DIR / "tutorial biomtrik dse.gif"
+    if not gif_path.is_file():
+        logger.error("GIF panduan grup tidak ditemukan: %s", gif_path)
+        return
+
+    chat_id = int(PROMO_GROUP_ID)
     with sqlite3.connect(DB_PATH, timeout=30) as conn:
         previous = conn.execute(
             "SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1"
         ).fetchone()
 
+    # Bersihkan GIF dari putaran sebelumnya jika masih tertinggal.
     if previous:
         try:
             await context.bot.delete_message(
                 chat_id=int(previous[0]),
                 message_id=int(previous[1]),
             )
-            logger.info(
-                "GIF tutorial grup lama berhasil dihapus: chat_id=%s message_id=%s.",
-                previous[0], previous[1],
-            )
-        except Exception as exc:
-            if "Message to delete not found" in str(exc):
-                logger.info(
-                    "GIF tutorial grup lama sudah tidak ada: chat_id=%s message_id=%s.",
-                    previous[0], previous[1],
-                )
-            else:
-                logger.exception(
-                    "Gagal menghapus GIF tutorial grup lama: chat_id=%s message_id=%s.",
-                    previous[0], previous[1],
-                )
-        finally:
-            with sqlite3.connect(DB_PATH, timeout=30) as conn:
-                conn.execute("DELETE FROM group_animation_notice WHERE slot=1")
+        except Exception:
+            logger.info("GIF panduan grup sebelumnya sudah tidak tersedia.")
 
-    set_setting("group_rotation_message_id", "")
-    set_setting("group_rotation_last_type", "")
-    logger.info("Pengiriman ulang GIF tutorial grup dinonaktifkan.");
+    caption = (
+        "🤖 <b>BIOMETRIK DSE</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "🛒 <b>TUTORIAL PEMESANAN</b>\n\n"
+        "1. Buka grup resmi BIOMETRIK DSE.\n"
+        "2. Tekan PANEL ORDER.\n"
+        "3. Pilih NORMAL/VIP, lalu pilih provider.\n"
+        "4. Tekan SELESAI MEMILIH untuk membuka chat pribadi bot.\n"
+        "5. Kirim LIST di chat pribadi dan periksa rincian pesanan.\n"
+        "6. Ikuti instruksi pembayaran, lalu tunggu proses admin.\n\n"
+        "🔐 <b>PRIVASI &amp; KEAMANAN</b>\n\n"
+        "• Dilarang mengirim nomor telepon atau LIST di grup.\n"
+        "• Semua data order wajib dikirim melalui chat pribadi bot.\n"
+        "• Jangan membagikan PIN, kata sandi, atau kode OTP.\n"
+        "• Pastikan data pesanan sudah benar."
+    )
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("📞 HUBUNGI ADMIN", url="https://t.me/botdsebio")
+    ]])
+
+    with gif_path.open("rb") as gif_file:
+        sent = await context.bot.send_animation(
+            chat_id=chat_id,
+            animation=gif_file,
+            caption=caption,
+            parse_mode=ParseMode.HTML,
+            reply_markup=keyboard,
+        )
+
+    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+        conn.execute(
+            "INSERT INTO group_animation_notice(slot,chat_id,message_id) VALUES(1,?,?) "
+            "ON CONFLICT(slot) DO UPDATE SET chat_id=excluded.chat_id,"
+            "message_id=excluded.message_id,updated_at=CURRENT_TIMESTAMP",
+            (int(sent.chat_id), int(sent.message_id)),
+        )
+
+    set_setting("group_rotation_message_id", str(int(sent.message_id)))
+    set_setting("group_rotation_last_type", "gif")
+
+    job_queue = getattr(context, "job_queue", None)
+    if job_queue:
+        job_queue.run_once(
+            delete_group_animation_notice,
+            when=60,
+            data={"chat_id": int(sent.chat_id), "message_id": int(sent.message_id)},
+            name=f"delete_group_animation_{sent.message_id}",
+        )
+    else:
+        logger.error("GIF panduan grup terkirim tetapi JobQueue tidak tersedia untuk penghapusan 1 menit.")
+
+    logger.info(
+        "GIF panduan BIOMETRIK DSE diposting untuk rotasi 1 menit: message_id=%s.",
+        sent.message_id,
+    )
 
 
 
@@ -7432,7 +7479,6 @@ async def post_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
             data={"chat_id": sent.chat_id, "message_id": sent.message_id},
             name=f"delete_vip_{sent.message_id}")
         logger.info("Promo VIP diposting ke grup; penghapusan dijadwalkan 10 menit lagi.")
-        await notify_members_new_promo(context, "PROMO DASAR TERSEDIA")
     except Exception:
         logger.exception("Gagal mengirim promo VIP ke grup; periksa PROMO_GROUP_ID dan izin bot.")
 
@@ -7554,11 +7600,13 @@ async def post_init(app: Application) -> None:
             logger.info("Panel utama grup berhasil dipasang/diperbarui saat bot mulai.")
         except Exception:
             logger.exception("Gagal memasang panel utama grup saat bot mulai.")
-        # Hapus GIF tutorial lama saat startup; jangan kirim ulang notifikasi tutorial.
+        # Bersihkan GIF rotasi lama saat startup; rotasi 60 detik akan mengirim versi terbaru.
         try:
-            await notify_members_new_promo(app, "BERSIHKAN NOTIFIKASI TUTORIAL")
+            await clear_group_animation_notice(app.bot)
+            set_setting("group_rotation_message_id", "")
+            set_setting("group_rotation_last_type", "gif")
         except Exception:
-            logger.exception("Gagal membersihkan GIF tutorial lama dari grup.")
+            logger.exception("Gagal membersihkan GIF rotasi lama dari grup.")
     elif not PROMO_GROUP_ID:
         logger.warning("ID grup promo belum diatur. Atur PROMO_GROUP_ID atau ID_GROUP_PROMO.")
     else:
