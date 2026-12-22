@@ -5785,7 +5785,9 @@ async def list_review_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def send_processing_status(context: ContextTypes.DEFAULT_TYPE, member_id: int, remaining: int | None = None) -> None:
-    """Kirim GIF status proses langsung ke chat pribadi member setelah admin mengonfirmasi order."""
+    """Kirim GIF proses ke chat pribadi member; hormati batas kirim Telegram dan cache file_id."""
+    import asyncio
+
     gif_path = BASE_DIR / "ORDERAN DIPROSES.gif"
     caption = (
         "💎 <b>MOHON TUNGGU</b>\n"
@@ -5794,13 +5796,42 @@ async def send_processing_status(context: ContextTypes.DEFAULT_TYPE, member_id: 
     if not gif_path.is_file():
         logger.error("GIF status proses tidak ditemukan: %s", gif_path)
         raise FileNotFoundError(f"File GIF tidak ditemukan: {gif_path.name}")
-    with gif_path.open("rb") as gif_file:
-        await context.bot.send_animation(
-            chat_id=int(member_id),
-            animation=gif_file,
-            caption=caption,
-            parse_mode=ParseMode.HTML,
-        )
+
+    cache_key = "processing_status_animation_file_id"
+    animation_file_id = get_setting(cache_key, "")
+    for attempt in range(1, 4):
+        try:
+            if animation_file_id:
+                sent = await context.bot.send_animation(
+                    chat_id=int(member_id),
+                    animation=animation_file_id,
+                    caption=caption,
+                    parse_mode=ParseMode.HTML,
+                )
+            else:
+                with gif_path.open("rb") as gif_file:
+                    sent = await context.bot.send_animation(
+                        chat_id=int(member_id),
+                        animation=gif_file,
+                        caption=caption,
+                        parse_mode=ParseMode.HTML,
+                    )
+            animation = getattr(sent, "animation", None)
+            new_file_id = getattr(animation, "file_id", None)
+            if new_file_id:
+                set_setting(cache_key, new_file_id)
+            logger.info("GIF status proses berhasil dikirim ke member %s (attempt=%s).", member_id, attempt)
+            return
+        except Exception as exc:
+            retry_after = getattr(exc, "retry_after", None)
+            if retry_after is None or attempt >= 3:
+                raise
+            wait_seconds = max(1, int(retry_after) + 1)
+            logger.warning(
+                "Telegram membatasi pengiriman GIF proses ke member %s; coba ulang dalam %s detik (attempt=%s/3).",
+                member_id, wait_seconds, attempt,
+            )
+            await asyncio.sleep(wait_seconds)
 
 async def dispatch_order_to_admin(bot, member_id: int, record: dict, balance: int, total: int, remaining: int) -> bool:
     """Kirim rekap dan seluruh list ke admin; saldo belum dipotong di tahap ini."""
