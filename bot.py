@@ -26,6 +26,7 @@ except ImportError:
 
 from telegram import (InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup, ReplyKeyboardRemove, Update)
 from telegram.constants import ChatAction, ParseMode
+from telegram.error import BadRequest, NetworkError, RetryAfter
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, TypeHandler, filters
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -44,11 +45,20 @@ DANA_NUMBER = "089673476666"
 SPECIAL_PROMO_TEXT = (os.getenv("SPECIAL_PROMO_TEXT") or "⚡ PROMO KHUSUS BIOMETRIK DSE\n\nCek menu INFO & PROMO di chat pribadi bot untuk melihat informasi promo terbaru.").strip()
 ADMIN_IDS = {int(x.strip()) for x in (os.getenv("ADMIN_IDS") or os.getenv("ID_ADMIN") or "").split(",") if x.strip().isdigit()}
 
-# Railway persistent volume is mounted at /data. Local development falls back to the project folder.
-DB_DIR = Path(os.getenv("DSE_DATA_DIR", "/data"))
-if not DB_DIR.exists():
-    DB_DIR = BASE_DIR
-DB_DIR.mkdir(parents=True, exist_ok=True)
+# In production, fail closed when the persistent volume is missing.
+# Never silently create a temporary database: that can make existing balances look empty.
+RAILWAY_RUNTIME = bool(os.getenv("RAILWAY_ENVIRONMENT_ID") or os.getenv("RAILWAY_PROJECT_ID"))
+if RAILWAY_RUNTIME:
+    DB_DIR = Path(os.getenv("RAILWAY_VOLUME_MOUNT_PATH") or os.getenv("DSE_DATA_DIR") or "/data")
+    if not DB_DIR.is_dir():
+        raise RuntimeError(
+            f"Persistent data volume is not mounted at {DB_DIR}; refusing to start on temporary storage."
+        )
+else:
+    DB_DIR = Path(os.getenv("DSE_DATA_DIR") or "/data")
+    if not DB_DIR.exists():
+        DB_DIR = BASE_DIR
+    DB_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DB_DIR / "biometrik_dse.sqlite3"
 
 
@@ -65,6 +75,7 @@ PENDING_STAGE8_ADMIN_INPUT = {}  # admin_id -> member_id awaiting combined resul
 STAGE8_SENDING = set()  # prevent duplicate recap delivery / double debit
 STAGE5_PROCESS_NOTIFIED = set()  # member IDs already notified for processing
 PENDING_STAGE8_DRAFTS = {}  # member_id -> validated result draft, persisted in SQLite
+HEALTH_ALERT_LAST_SENT = {}  # category -> monotonic timestamp; throttles group alerts
 GROUP_SUCCESS_RECAP_LOCK = asyncio.Lock()  # serialize cumulative group recap GIF sends
 GROUP_QUEUE_STATUS_LOCK = asyncio.Lock()  # serialize group queue GIF refreshes
 
@@ -489,7 +500,7 @@ async def show_admin_orders_panel(q) -> None:
         for ref in rec.get("admin_message_ids", []):
             try:
                 if int(ref.get("chat_id", 0)) == admin_chat_id:
-                    await q.message.get_bot().delete_message(
+                    await safe_delete_message(q.message.get_bot(),
                         chat_id=admin_chat_id, message_id=int(ref.get("message_id", 0))
                     )
                 else:
@@ -987,7 +998,7 @@ async def remove_automatic_member_rewards_campaign(bot) -> None:
     message_id = get_setting("member_free_registration_campaign_message_id", "")
     if message_id:
         try:
-            await bot.delete_message(chat_id=int(PROMO_GROUP_ID), message_id=int(message_id))
+            await safe_delete_message(bot,chat_id=int(PROMO_GROUP_ID), message_id=int(message_id))
         except Exception:
             logger.info("Posting hadiah otomatis lama sudah tidak ada atau tidak dapat dihapus.")
         finally:
@@ -1698,7 +1709,7 @@ async def clear_member_activity_messages(bot, user_id: int, chat_id: int) -> int
     deleted = 0
     for (message_id,) in rows:
         try:
-            await bot.delete_message(chat_id=int(chat_id), message_id=int(message_id))
+            await safe_delete_message(bot,chat_id=int(chat_id), message_id=int(message_id))
             deleted += 1
         except Exception:
             logger.info("Balasan sementara %s milik member %s sudah tidak dapat dihapus.", message_id, user_id)
@@ -1716,6 +1727,32 @@ async def send_member_activity_reply(message, user_id: int, text: str, **kwargs)
                 (int(user_id), int(sent.chat_id), int(sent.message_id)),
             )
     return sent
+
+
+async def safe_delete_message(bot, *, chat_id: int, message_id: int, attempts: int = 3) -> bool:
+    """Retry an idempotent delete after transient network errors; never retry message sends."""
+    attempts = max(1, min(int(attempts), 3))
+    for attempt in range(attempts):
+        try:
+            await safe_delete_message(bot,chat_id=chat_id, message_id=message_id)
+            return True
+        except BadRequest as exc:
+            message = str(exc).lower()
+            if "message to delete not found" in message or "message_id_invalid" in message:
+                return True
+            raise
+        except RetryAfter as exc:
+            if attempt + 1 >= attempts:
+                raise
+            wait = getattr(exc, "retry_after", 1)
+            if hasattr(wait, "total_seconds"):
+                wait = wait.total_seconds()
+            await asyncio.sleep(max(1, min(float(wait), 30)))
+        except NetworkError:
+            if attempt + 1 >= attempts:
+                raise
+            await asyncio.sleep(1 + attempt * 2)
+    return False
 
 
 async def safe_send_message(bot, *, chat_id: int, text: str, **kwargs):
@@ -1873,7 +1910,7 @@ async def upsert_group_announcement(
         if not previous_id:
             continue
         try:
-            await context.bot.delete_message(
+            await safe_delete_message(context.bot,
                 chat_id=chat_id,
                 message_id=int(previous_id),
             )
@@ -2381,7 +2418,7 @@ async def clear_member_notification(
         conn.execute("DELETE FROM member_notifications WHERE user_id=?", (int(user_id),))
     if row:
         try:
-            await context.bot.delete_message(chat_id=int(row[0]), message_id=int(row[1]))
+            await safe_delete_message(context.bot,chat_id=int(row[0]), message_id=int(row[1]))
         except Exception:
             logger.info("Notifikasi promo lama member %s sudah tidak dapat dihapus.", user_id)
 
@@ -2399,7 +2436,7 @@ async def delete_member_notification(context: ContextTypes.DEFAULT_TYPE) -> None
     message_id = int(data.get("message_id", 0))
     chat_id = int(data.get("chat_id", user_id))
     try:
-        await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
+        await safe_delete_message(context.bot,chat_id=chat_id, message_id=message_id)
     except Exception:
         logger.info("Notifikasi promo member %s telah berakhir atau sudah dihapus.", user_id)
     import sqlite3
@@ -2456,7 +2493,7 @@ async def _delete_member_promo_later(bot, data: dict, delay: int = 600) -> None:
     chat_id = int(data.get("chat_id", user_id))
     message_id = int(data.get("message_id", 0))
     try:
-        await bot.delete_message(chat_id=chat_id, message_id=message_id)
+        await safe_delete_message(bot,chat_id=chat_id, message_id=message_id)
     except Exception:
         logger.info("Notifikasi promo member %s tidak dapat dihapus setelah 10 menit.", user_id)
     import sqlite3
@@ -2510,7 +2547,7 @@ async def clear_group_animation_notice(bot) -> None:
         conn.execute("DELETE FROM group_animation_notice WHERE slot=1")
     if previous:
         try:
-            await bot.delete_message(chat_id=int(previous[0]), message_id=int(previous[1]))
+            await safe_delete_message(bot,chat_id=int(previous[0]), message_id=int(previous[1]))
             logger.info("Notifikasi ATURAN disembunyikan sementara karena aktivitas member.")
         except Exception:
             logger.info("Notifikasi lama tidak dapat dihapus saat aktivitas member.", exc_info=True)
@@ -2522,7 +2559,7 @@ async def delete_group_animation_notice(context: ContextTypes.DEFAULT_TYPE) -> N
     chat_id = int(data.get("chat_id", 0))
     message_id = int(data.get("message_id", 0))
     try:
-        await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
+        await safe_delete_message(context.bot,chat_id=chat_id, message_id=message_id)
     except Exception:
         logger.info("GIF notifikasi grup sudah terhapus atau tidak tersedia.")
     import sqlite3
@@ -2559,7 +2596,7 @@ async def notify_members_new_promo(
     # Bersihkan GIF dari putaran sebelumnya jika masih tertinggal.
     if previous:
         try:
-            await context.bot.delete_message(
+            await safe_delete_message(context.bot,
                 chat_id=int(previous[0]),
                 message_id=int(previous[1]),
             )
@@ -2732,7 +2769,7 @@ async def clear_member_tutorial_notification(
         conn.execute("DELETE FROM member_tutorial_notifications WHERE user_id=?", (user_id,))
     if row:
         try:
-            await context.bot.delete_message(chat_id=int(row[0]), message_id=int(row[1]))
+            await safe_delete_message(context.bot,chat_id=int(row[0]), message_id=int(row[1]))
         except Exception:
             logger.info("Notifikasi tutorial member %s sudah tidak tersedia untuk dihapus.", user_id)
 
@@ -2753,7 +2790,7 @@ async def _delete_tutorial_after_idle(bot, data: dict, delay: int = 600) -> None
             return
         conn.execute("DELETE FROM member_tutorial_notifications WHERE user_id=?", (user_id,))
     try:
-        await bot.delete_message(chat_id=chat_id, message_id=message_id)
+        await safe_delete_message(bot,chat_id=chat_id, message_id=message_id)
     except Exception:
         logger.info("Tutorial member %s sudah tidak tersedia saat timer 10 menit.", user_id)
 
@@ -2774,7 +2811,7 @@ async def delete_member_tutorial_notification(context: ContextTypes.DEFAULT_TYPE
             return
         conn.execute("DELETE FROM member_tutorial_notifications WHERE user_id=?", (user_id,))
     try:
-        await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
+        await safe_delete_message(context.bot,chat_id=chat_id, message_id=message_id)
     except Exception:
         logger.info("Tutorial member %s sudah tidak tersedia setelah 10 menit.", user_id)
 
@@ -5395,10 +5432,10 @@ async def receive_admin_rejection_text(update: Update, context: ContextTypes.DEF
     # Best-effort cleanup: user list source + bot order cards in admin chats.
     source_id = int(order.get("source_message_id", 0) or 0)
     if source_id:
-        try: await context.bot.delete_message(chat_id=int(member_id), message_id=source_id)
+        try: await safe_delete_message(context.bot,chat_id=int(member_id), message_id=source_id)
         except Exception: logger.info("Pesan list member %s tidak dapat dihapus.", member_id)
     for item in order.get("admin_message_ids", []):
-        try: await context.bot.delete_message(chat_id=int(item["chat_id"]), message_id=int(item["message_id"]))
+        try: await safe_delete_message(context.bot,chat_id=int(item["chat_id"]), message_id=int(item["message_id"]))
         except Exception: logger.info("Pesan order admin tidak dapat dihapus: %s", item)
     # Keep the rejection notice briefly so the member can read the reason, then remove it.
     if notice is not None and context.job_queue:
@@ -5418,7 +5455,7 @@ async def receive_admin_rejection_text(update: Update, context: ContextTypes.DEF
     prompt_id = context.user_data.pop("reject_prompt_message_id", None)
     for message_id in (prompt_id, msg.message_id):
         if message_id:
-            try: await context.bot.delete_message(chat_id=msg.chat_id, message_id=int(message_id))
+            try: await safe_delete_message(context.bot,chat_id=msg.chat_id, message_id=int(message_id))
             except Exception: logger.info("Pesan input alasan admin tidak dapat dihapus otomatis.")
     admin_ack = await msg.reply_text("Penolakan dicatat. Pesan terkait dibersihkan sejauh diizinkan Telegram.")
     if context.job_queue:
@@ -5434,7 +5471,7 @@ async def receive_admin_rejection_text(update: Update, context: ContextTypes.DEF
 async def delete_message_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     data = context.job.data or {}
     try:
-        await context.bot.delete_message(chat_id=data["chat_id"], message_id=data["message_id"])
+        await safe_delete_message(context.bot,chat_id=data["chat_id"], message_id=data["message_id"])
     except Exception:
         logger.info("Pesan penolakan tidak dapat dihapus otomatis: %s", data)
 
@@ -6783,7 +6820,7 @@ async def send_group_order_recap_once(bot, order_ref: str, member_id: int,
                 int(old[1]) != int(sent.chat_id) or int(old[2]) != int(sent.message_id)
             ):
                 try:
-                    await bot.delete_message(chat_id=int(old[1]), message_id=int(old[2]))
+                    await safe_delete_message(bot,chat_id=int(old[1]), message_id=int(old[2]))
                 except Exception:
                     logger.warning(
                         "Rekap GIF grup lama %s tidak dapat dihapus; rekap baru sudah terkirim.",
@@ -6816,7 +6853,7 @@ async def cleanup_daily_success_recap(context: ContextTypes.DEFAULT_TYPE) -> Non
     with db_connect() as conn:
         row=conn.execute("SELECT chat_id,message_id FROM daily_success_recap_message WHERE slot=1").fetchone()
         if row:
-            try: await context.bot.delete_message(chat_id=int(row[0]),message_id=int(row[1]))
+            try: await safe_delete_message(context.bot,chat_id=int(row[0]),message_id=int(row[1]))
             except Exception: logger.info("Pesan rekap sukses harian sudah tidak ada.")
         conn.execute("DELETE FROM daily_success_recap_message")
         conn.execute("DELETE FROM daily_success_recap_items")
@@ -7617,7 +7654,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 async def delete_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
     data = context.job.data or {}
     try:
-        await context.bot.delete_message(chat_id=data["chat_id"], message_id=data["message_id"])
+        await safe_delete_message(context.bot,chat_id=data["chat_id"], message_id=data["message_id"])
         logger.info("Pesan promo VIP dihapus otomatis dari grup.")
     except Exception as exc:
         # Pesan bisa sudah dihapus manual atau oleh mekanisme rotasi.
@@ -7743,7 +7780,7 @@ async def post_group_queue_status(bot) -> None:
             set_setting("group_queue_status_message_id", str(int(sent.message_id)))
             if old_id and str(old_id).isdigit() and int(old_id) != int(sent.message_id):
                 try:
-                    await bot.delete_message(
+                    await safe_delete_message(bot,
                         chat_id=int(PROMO_GROUP_ID), message_id=int(old_id)
                     )
                 except Exception:
@@ -7766,7 +7803,7 @@ async def post_special_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
         previous_id = get_setting("group_rotation_message_id", "")
         if previous_id:
             try:
-                await context.bot.delete_message(chat_id=chat_id, message_id=int(previous_id))
+                await safe_delete_message(context.bot,chat_id=chat_id, message_id=int(previous_id))
             except Exception:
                 logger.info("Pesan rotasi grup sebelumnya sudah tidak tersedia.")
         promos = get_current_provider_promos()
@@ -7823,7 +7860,7 @@ async def cleanup_expired_group_provider_promo(context: ContextTypes.DEFAULT_TYP
     if not message_id:
         return
     try:
-        await context.bot.delete_message(
+        await safe_delete_message(context.bot,
             chat_id=int(PROMO_GROUP_ID), message_id=int(message_id)
         )
         logger.info("Notifikasi promo khusus dihapus karena periode seluruh promo provider telah berakhir.")
@@ -7834,6 +7871,11 @@ async def cleanup_expired_group_provider_promo(context: ContextTypes.DEFAULT_TYP
 
 
 async def post_init(app: Application) -> None:
+    if app.job_queue:
+        app.job_queue.run_repeating(
+            runtime_health_watchdog, interval=900, first=45,
+            name="runtime_health_watchdog_15m",
+        )
     if app.job_queue and PROMO_GROUP_ID:
         jakarta = ZoneInfo("Asia/Jakarta")
         app.job_queue.run_daily(cleanup_daily_success_recap,time=dt_time(hour=0,minute=0,tzinfo=jakarta),name="cleanup_daily_success_recap_midnight")
@@ -7885,19 +7927,83 @@ async def post_init(app: Application) -> None:
         logger.error("JobQueue tidak tersedia; pastikan python-telegram-bot[job-queue] terpasang.")
 
 
+async def notify_group_health_issue(bot, category: str, detail: str, cooldown_seconds: int = 900) -> None:
+    """Send throttled operational alerts to the group only; never to member private chats."""
+    if not PROMO_GROUP_ID:
+        return
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    previous = HEALTH_ALERT_LAST_SENT.get(category, 0.0)
+    if now - previous < cooldown_seconds:
+        return
+    HEALTH_ALERT_LAST_SENT[category] = now
+    try:
+        await bot.send_message(
+            chat_id=int(PROMO_GROUP_ID),
+            text=(
+                "⚠️ <b>PEMANTAUAN OTOMATIS BIOMETRIK DSE</b>\n"
+                "━━━━━━━━━━━━━━━━━━\n"
+                f"Kategori: <b>{html.escape(category)}</b>\n"
+                f"Keterangan: {html.escape(str(detail)[:500])}\n\n"
+                "Bot mencatat kendala dan tidak akan mengulang transaksi atau mengubah saldo secara otomatis."
+            ),
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+        )
+    except Exception:
+        logger.exception("Gagal mengirim peringatan kesehatan bot ke grup.")
+
+
+async def runtime_health_watchdog(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Read-only watchdog for the persistent volume, SQLite integrity, and free space."""
+    import shutil
+    issues = []
+    try:
+        if not DB_DIR.is_dir():
+            issues.append(f"Folder penyimpanan persisten tidak tersedia: {DB_DIR}")
+        elif not DB_PATH.is_file():
+            issues.append("File database persisten tidak ditemukan; bot tidak membuat database pengganti.")
+        else:
+            free_bytes = shutil.disk_usage(DB_DIR).free
+            if free_bytes < 100 * 1024 * 1024:
+                issues.append(f"Sisa ruang volume rendah: {free_bytes // (1024 * 1024)} MiB.")
+            with db_connect(timeout=5) as conn:
+                result = conn.execute("PRAGMA quick_check").fetchone()
+            if not result or str(result[0]).lower() != "ok":
+                issues.append(f"Pemeriksaan SQLite tidak normal: {result[0] if result else 'tidak ada hasil'}")
+        if issues:
+            detail = " | ".join(issues)
+            logger.critical("AUTO-HEALTHCHECK: %s", detail)
+            await notify_group_health_issue(context.bot, "DATABASE/VOLUME", detail)
+        else:
+            logger.info("AUTO-HEALTHCHECK OK: volume tersedia, SQLite quick_check OK, ruang disk mencukupi.")
+    except Exception as exc:
+        logger.exception("AUTO-HEALTHCHECK gagal memeriksa database/volume.")
+        await notify_group_health_issue(context.bot, "HEALTHCHECK ERROR", str(exc))
+
+
 async def global_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Log uncaught Telegram/update errors without terminating the polling worker."""
+    """Classify uncaught errors, log them, and throttle operational alerts to the group."""
     error = context.error
     if error is None:
         logger.error("Update gagal tanpa detail exception. update=%r", update)
         return
-    logger.error(
-        "Unhandled Telegram update error. update_type=%s update_id=%s error_type=%s error=%s",
+    transient = isinstance(error, NetworkError)
+    level = logging.WARNING if transient else logging.ERROR
+    logger.log(
+        level,
+        "Unhandled Telegram update error. transient=%s update_type=%s update_id=%s error_type=%s error=%s",
+        transient,
         type(update).__name__,
         getattr(update, "update_id", None),
         type(error).__name__,
         str(error)[:500],
         exc_info=(type(error), error, error.__traceback__),
+    )
+    category = "TELEGRAM NETWORK" if transient else "APPLICATION ERROR"
+    await notify_group_health_issue(
+        context.bot, category,
+        f"{type(error).__name__}: {str(error)[:350]}",
     )
 
 
