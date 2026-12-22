@@ -2290,11 +2290,12 @@ def admin_persistent_keyboard() -> ReplyKeyboardMarkup:
 
 
 def admin_main_keyboard() -> InlineKeyboardMarkup:
-    """Menu utama admin: tiga kelompok panel gabungan."""
+    """Menu utama admin: tiga kelompok panel gabungan dan pemberitahuan grup."""
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("👥 MEMBER & KEUANGAN", callback_data="admin:group_member")],
         [InlineKeyboardButton("⚙️ PROVIDER & PROMO", callback_data="admin:group_provider")],
         [InlineKeyboardButton("📋 ORDER & PEMBAYARAN", callback_data="admin:group_order")],
+        [InlineKeyboardButton("📢 BUAT PEMBERITAHUAN GRUP", callback_data="admin:notice")],
     ])
 
 
@@ -3542,6 +3543,45 @@ async def show_admin_workorder_detail(q, member_id: int) -> None:
 
 
 
+async def receive_admin_group_notice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    message = update.effective_message
+    if (not message or not update.effective_user or update.effective_user.id not in ADMIN_IDS
+            or not context.user_data.get("admin_group_notice_waiting")):
+        return False
+    raw = (message.text or "").strip()
+    if raw.lower() in {"/batal", "batal", "cancel"}:
+        context.user_data.pop("admin_group_notice_waiting", None)
+        context.user_data.pop("admin_group_notice_draft", None)
+        await message.reply_text("❌ Pembuatan pemberitahuan dibatalkan.", reply_markup=admin_persistent_keyboard())
+        return True
+    if not raw:
+        await message.reply_text("Pesan masih kosong. Ketik isi pemberitahuan atau /batal.")
+        return True
+    if len(raw) > 3500:
+        await message.reply_text("Pesan terlalu panjang. Maksimal 3.500 karakter agar tampil rapi di Telegram.")
+        return True
+    context.user_data["admin_group_notice_draft"] = raw
+    context.user_data.pop("admin_group_notice_waiting", None)
+    preview = (
+        "📢 <b>PEMBERITAHUAN BIOMETRIK DSE</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        f"{html.escape(raw)}\n\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "🤖 <b>BIOMETRIK DSE</b> · Informasi resmi grup"
+    )
+    await message.reply_text(
+        "👀 <b>PRATINJAU PEMBERITAHUAN</b>\n\n" + preview
+        + "\n\nKirim pemberitahuan ini ke grup?",
+        parse_mode=ParseMode.HTML,
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("✅ KIRIM KE GRUP", callback_data="admin:notice_send")],
+            [InlineKeyboardButton("✏️ TULIS ULANG", callback_data="admin:notice")],
+            [InlineKeyboardButton("❌ BATAL", callback_data="admin:notice_cancel")],
+        ]),
+    )
+    return True
+
+
 async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     if not q or not q.data:
@@ -3554,7 +3594,52 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
     await q.answer()
     action = q.data.split(":", 1)[1]
-    if action in ("group_member", "group_provider", "group_order"):
+    if action == "notice":
+        context.user_data.pop("admin_group_notice_draft", None)
+        context.user_data["admin_group_notice_waiting"] = True
+        await q.message.reply_text(
+            "📢 <b>BUAT PEMBERITAHUAN GRUP</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "Ketik isi pesan yang ingin diumumkan ke grup.\n"
+            "Pesan akan dibungkus dengan desain BIOMETRIK DSE yang rapi.\n\n"
+            "Batas 3.500 karakter. Ketik /batal untuk membatalkan.",
+            parse_mode=ParseMode.HTML,
+        )
+    elif action == "notice_send":
+        draft = context.user_data.get("admin_group_notice_draft")
+        if not draft:
+            await q.message.reply_text("Draft tidak ditemukan. Silakan buat pemberitahuan baru.", reply_markup=admin_main_keyboard())
+            return
+        if not PROMO_GROUP_ID:
+            await q.message.reply_text("⚠️ ID grup belum dikonfigurasi. Pemberitahuan tidak dikirim.")
+            return
+        notice = (
+            "📢 <b>PEMBERITAHUAN BIOMETRIK DSE</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n\n"
+            f"{html.escape(str(draft))}\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🤖 <b>BIOMETRIK DSE</b> · Informasi resmi grup"
+        )
+        try:
+            sent = await context.bot.send_message(
+                chat_id=int(PROMO_GROUP_ID), text=notice, parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+        except Exception:
+            logger.exception("Gagal mengirim pemberitahuan admin ke grup.")
+            await q.message.reply_text("❌ Pemberitahuan gagal dikirim. Periksa izin bot di grup lalu coba lagi.")
+            return
+        context.user_data.pop("admin_group_notice_draft", None)
+        log_admin_activity(q.from_user.id, "GROUP_NOTICE_SENT", None, f"message_id={sent.message_id}; chars={len(draft)}")
+        await q.message.reply_text(
+            f"✅ <b>PEMBERITAHUAN TERKIRIM</b>\nPesan berhasil dipublikasikan ke grup BIOMETRIK DSE.\nID pesan: <code>{sent.message_id}</code>",
+            parse_mode=ParseMode.HTML, reply_markup=admin_main_keyboard(),
+        )
+    elif action == "notice_cancel":
+        context.user_data.pop("admin_group_notice_waiting", None)
+        context.user_data.pop("admin_group_notice_draft", None)
+        await q.message.reply_text("❌ Pemberitahuan dibatalkan.", reply_markup=admin_main_keyboard())
+    elif action in ("group_member", "group_provider", "group_order"):
         group_key = action.replace("group_", "", 1)
         group_description = None
         if group_key == "order":
@@ -5421,6 +5506,8 @@ async def receive_admin_member_search(update: Update, context: ContextTypes.DEFA
 
 
 async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if await receive_admin_group_notice(update, context):
+        return
     if await receive_admin_member_search(update, context):
         return
     if await receive_member_reward_input(update, context):
