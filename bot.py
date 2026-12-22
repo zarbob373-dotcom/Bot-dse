@@ -7528,7 +7528,7 @@ def build_group_queue_status_caption() -> str:
             members[uid]["name"] = name
 
     if not members:
-        return "\\n".join([
+        return "\n".join([
             "📊 <b>STATUS ANTRIAN BIOMETRIK DSE</b>",
             "━━━━━━━━━━━━━━━━━━",
             "👥 JUMLAH MEMBER: <b>0</b>",
@@ -7551,7 +7551,7 @@ def build_group_queue_status_caption() -> str:
         lines.append(f"{index}. <b>{safe_name}</b> — <b>{item['quantity']} PCS</b>")
     if len(ordered_members) > 14:
         lines.append(f"… dan {len(ordered_members) - 14} member lainnya")
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 
 async def post_group_queue_status(bot) -> None:
