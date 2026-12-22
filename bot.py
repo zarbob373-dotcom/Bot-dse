@@ -50,6 +50,14 @@ if not DB_DIR.exists():
     DB_DIR = BASE_DIR
 DB_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DB_DIR / "biometrik_dse.sqlite3"
+
+
+def db_connect(timeout: int = 30):
+    """Open SQLite with a consistent lock wait to tolerate brief concurrent writes."""
+    import sqlite3
+    conn = sqlite3.connect(DB_PATH, timeout=timeout)
+    conn.execute("PRAGMA busy_timeout=30000")
+    return conn
 PENDING_STAGE6 = {}
 PENDING_STAGE8_ORDERS = {}  # payment proof awaiting admin decision; keyed by member Telegram ID
 PENDING_STAGE8_COLLECTING = set()
@@ -63,7 +71,9 @@ GROUP_QUEUE_STATUS_LOCK = asyncio.Lock()  # serialize group queue GIF refreshes
 
 def init_db() -> None:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=FULL")
         conn.execute("""CREATE TABLE IF NOT EXISTS member_balances (
             user_id INTEGER PRIMARY KEY, balance INTEGER NOT NULL DEFAULT 0)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS member_reward_awards (
@@ -244,7 +254,7 @@ def log_admin_activity(admin_id: int, action: str, target_member_id: int | None 
     """Catat aktivitas admin tanpa pernah menggagalkan aksi utama bot."""
     import sqlite3
     try:
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             conn.execute("""CREATE TABLE IF NOT EXISTS admin_activity_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 admin_id INTEGER NOT NULL,
@@ -264,7 +274,7 @@ def log_admin_activity(admin_id: int, action: str, target_member_id: int | None 
 def persist_pending(kind: str, user_id: int, record: dict | None) -> None:
     """Persist critical pending workflows so they survive process restarts."""
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         if record is None:
             conn.execute("DELETE FROM pending_workflows WHERE kind=? AND user_id=?", (kind, int(user_id)))
         else:
@@ -276,7 +286,7 @@ def persist_pending(kind: str, user_id: int, record: dict | None) -> None:
 def load_stage8_admin_panel(member_id: int) -> dict | None:
     """Load the durable admin recap tracker for one member."""
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         row = conn.execute(
             "SELECT payload FROM pending_workflows WHERE kind='stage8_panel' AND user_id=?",
             (int(member_id),),
@@ -375,7 +385,7 @@ async def refresh_stage8_admin_panel(bot, member_id: int, paid: bool | None = No
 
 def restore_pending_workflows() -> None:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         rows = conn.execute("SELECT kind,user_id,payload FROM pending_workflows").fetchall()
         # Claims are process leases. A restart releases them so an admin can resume.
         conn.execute("UPDATE order_claims SET admin_id=0, claimed_at=CURRENT_TIMESTAMP")
@@ -409,7 +419,7 @@ def refresh_pending_orders_from_db() -> int:
     """Recover pending orders from durable SQLite workflow storage."""
     import sqlite3
     restored = 0
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         rows = conn.execute(
             "SELECT user_id,payload FROM pending_workflows WHERE kind='order' ORDER BY updated_at"
         ).fetchall()
@@ -554,7 +564,7 @@ def clear_active_orders(admin_id: int) -> tuple[int, int]:
     import sqlite3, json
     removed = []
     preserved_processing = 0
-    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+    with db_connect(, timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute(
             "SELECT user_id,payload FROM pending_workflows WHERE kind='order'"
@@ -603,7 +613,7 @@ def claim_order(member_id: int, admin_id: int) -> bool:
     order_ref = str(order.get("order_ref") or "")
     if not order_ref:
         return False
-    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+    with db_connect(, timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT order_ref,admin_id FROM order_claims WHERE member_id=?", (int(member_id),)).fetchone()
         if row and row[0] != order_ref:
@@ -623,7 +633,7 @@ def claim_order(member_id: int, admin_id: int) -> bool:
 
 def release_order_claim(member_id: int, admin_id: int | None = None) -> None:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         if admin_id is None:
             conn.execute("DELETE FROM order_claims WHERE member_id=?", (int(member_id),))
         else:
@@ -663,7 +673,7 @@ def format_queue_duration(seconds: float) -> str:
 
 def save_order_queue_started(order_ref: str, member_id: int, member_name: str, queued_at: str) -> None:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         conn.execute(
             "INSERT INTO order_queue(order_ref,member_id,member_name,status,queued_at) "
             "VALUES(?,?,?,'WAITING_ADMIN',?) "
@@ -674,7 +684,7 @@ def save_order_queue_started(order_ref: str, member_id: int, member_name: str, q
 
 def mark_order_queue_processing(order_ref: str, process_started_at: str | None = None) -> None:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         conn.execute(
             "UPDATE order_queue SET process_started_at=COALESCE(process_started_at,?), "
             "status=CASE WHEN recap_sent_at IS NULL THEN 'PROCESSING' ELSE status END, "
@@ -685,7 +695,7 @@ def mark_order_queue_processing(order_ref: str, process_started_at: str | None =
 
 def mark_order_queue_completed(order_ref: str, recap_sent_at: str | None = None) -> None:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         conn.execute(
             "UPDATE order_queue SET recap_sent_at=COALESCE(recap_sent_at,?), "
             "status='COMPLETED',updated_at=CURRENT_TIMESTAMP WHERE order_ref=?",
@@ -697,7 +707,7 @@ def mark_order_queue_closed(order_ref: str, status: str = "CANCELLED") -> None:
     if status not in {"CANCELLED", "REJECTED"}:
         status = "CANCELLED"
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         conn.execute(
             "UPDATE order_queue SET status=?,updated_at=CURRENT_TIMESTAMP WHERE order_ref=? "
             "AND recap_sent_at IS NULL",
@@ -707,7 +717,7 @@ def mark_order_queue_closed(order_ref: str, status: str = "CANCELLED") -> None:
 
 def member_queue_status_text(member_id: int) -> str:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         active = conn.execute(
             "SELECT order_ref,member_name,status,queued_at,process_started_at,recap_sent_at "
             "FROM order_queue WHERE member_id=? AND status IN ('WAITING_ADMIN','PROCESSING') "
@@ -791,7 +801,7 @@ def get_member_reward_tiers(active_only: bool = True) -> list[tuple[str, str, in
     """Read admin-managed reward tiers and their recap baseline."""
     import sqlite3
     where = "WHERE is_active=1" if active_only else ""
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         rows = conn.execute(
             f"SELECT tier_key,label,target_success,free_pcs,effective_after_recap_id FROM member_reward_tiers {where} ORDER BY target_success ASC, created_at ASC"
         ).fetchall()
@@ -802,7 +812,7 @@ def get_member_reward_tiers(active_only: bool = True) -> list[tuple[str, str, in
 def get_member_reward_tier_progress(member_id: int, baseline_recap_id: int) -> int:
     """Count only successful PCS from recaps completed after this tier was configured."""
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         row = conn.execute(
             "SELECT COALESCE(SUM(success_count),0) FROM stage8_recap WHERE member_id=? AND id>?",
             (int(member_id), int(baseline_recap_id)),
@@ -813,7 +823,7 @@ def get_member_reward_tier_progress(member_id: int, baseline_recap_id: int) -> i
 def admin_reward_panel_text() -> str:
     tiers = get_member_reward_tiers(active_only=False)
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         rows = conn.execute(
             "SELECT tier_key,label,target_success,free_pcs,is_active FROM member_reward_tiers ORDER BY target_success ASC,created_at ASC"
         ).fetchall()
@@ -843,7 +853,7 @@ def admin_reward_panel_text() -> str:
 
 def admin_reward_panel_keyboard() -> InlineKeyboardMarkup:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         rows = conn.execute(
             "SELECT tier_key,label,is_active FROM member_reward_tiers ORDER BY target_success ASC,created_at ASC"
         ).fetchall()
@@ -866,7 +876,7 @@ def admin_reward_panel_keyboard() -> InlineKeyboardMarkup:
 
 def get_free_registration_balance(member_id: int) -> int:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         row = conn.execute(
             "SELECT balance_pcs FROM member_free_registration_wallet WHERE member_id=?",
             (int(member_id),),
@@ -877,7 +887,7 @@ def get_free_registration_balance(member_id: int) -> int:
 def member_reward_progress(member_id: int) -> tuple[int, list[tuple[str, str, int, int]], list[str]]:
     """Count completed successful registrations and return earned free-PCS milestones."""
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         row = conn.execute(
             "SELECT COALESCE(SUM(success_count),0) FROM stage8_recap WHERE member_id=?",
             (int(member_id),),
@@ -935,7 +945,7 @@ async def process_member_reward_milestones(bot, member_id: int) -> None:
     import sqlite3
     total, tiers, _earned = member_reward_progress(member_id)
     newly_awarded = []
-    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+    with db_connect(, timeout=30) as conn:
         for key, label, target, free_pcs, baseline in tiers:
             tier_progress = get_member_reward_tier_progress(member_id, baseline)
             if tier_progress >= target:
@@ -994,7 +1004,7 @@ def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple
     if wallet_amount < 0 or free_pcs_used < 0:
         raise ValueError("Debit atau pemakaian bonus tidak boleh negatif")
     import sqlite3
-    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+    with db_connect(, timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute("SELECT 1 FROM wallet_debit_ledger WHERE ref=?", (ref,)).fetchone()
         if existing:
@@ -1035,7 +1045,7 @@ def debit_wallet_once(ref: str, user_id: int, amount: int) -> tuple[int, bool]:
     if amount < 0:
         raise ValueError("Debit tidak boleh negatif")
     import sqlite3
-    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+    with db_connect(, timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
         exists = conn.execute("SELECT 1 FROM wallet_debit_ledger WHERE ref=?", (ref,)).fetchone()
         if exists:
@@ -1063,7 +1073,7 @@ def adjust_member_balance_once(user_id: int, delta: int, admin_id: int, note: st
     import sqlite3
     if int(user_id)<=0 or int(delta)==0: raise ValueError("ID member dan nominal perubahan harus valid.")
     ref=f"admin-adjust:{user_id}:{uuid.uuid4().hex}"
-    with sqlite3.connect(DB_PATH,timeout=30) as conn:
+    with db_connect(,timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
         row=conn.execute("SELECT balance FROM member_balances WHERE user_id=?",(int(user_id),)).fetchone()
         before=int(row[0]) if row else 0; after=before+int(delta)
@@ -1143,14 +1153,14 @@ async def admin_wallet_adjust_callback(update: Update, context: ContextTypes.DEF
 
 def get_setting(key: str, default: str = "") -> str:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         row = conn.execute("SELECT value FROM dse_settings WHERE key=?", (key,)).fetchone()
     return str(row[0]) if row else default
 
 
 def set_setting(key: str, value: str) -> None:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         conn.execute("INSERT INTO dse_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
 
 
@@ -1160,14 +1170,14 @@ def emergency_active() -> bool:
 
 def provider_status(key: str) -> str:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         row = conn.execute("SELECT status FROM provider_status WHERE provider_key=?", (key,)).fetchone()
     return str(row[0]) if row else "normal"
 
 
 def provider_status_info(key: str) -> dict:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         row = conn.execute(
             "SELECT status,note,changed_at FROM provider_status WHERE provider_key=?", (key,)
         ).fetchone()
@@ -1180,7 +1190,7 @@ def set_provider_status(key: str, status: str, note: str = "") -> None:
     if key not in PROVIDERS or status not in {"normal", "maintenance", "outage", "inactive"}:
         raise ValueError("Status/provider tidak valid")
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         conn.execute(
             "INSERT INTO provider_status(provider_key,status,note,changed_at) VALUES(?,?,?,?) "
             "ON CONFLICT(provider_key) DO UPDATE SET status=excluded.status,note=excluded.note,changed_at=excluded.changed_at",
@@ -1191,7 +1201,7 @@ def set_provider_status(key: str, status: str, note: str = "") -> None:
 def get_price(key: str, vip: bool = False) -> int:
     import sqlite3
     mode = "vip" if vip else "normal"
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         row = conn.execute("SELECT price FROM provider_prices WHERE provider_key=? AND mode=?", (key,mode)).fetchone()
     if row:
         return int(row[0])
@@ -1202,12 +1212,12 @@ def set_price(key: str, mode: str, price: int) -> None:
     if key not in PROVIDERS or mode not in {"normal","vip"} or not 1 <= int(price) <= 10000000:
         raise ValueError("Harga/provider tidak valid")
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         conn.execute("INSERT INTO provider_prices(provider_key,mode,price) VALUES(?,?,?) ON CONFLICT(provider_key,mode) DO UPDATE SET price=excluded.price", (key,mode,int(price)))
 
 def get_provider_promo(promo_id: int) -> dict | None:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         row = conn.execute(
             "SELECT id,provider_key,price,min_qty,starts_at,ends_at,is_active,created_by "
             "FROM provider_promos WHERE id=?",
@@ -1221,7 +1231,7 @@ def get_provider_promo(promo_id: int) -> dict | None:
 
 def list_provider_promos(limit: int = 30) -> list[dict]:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         rows = conn.execute(
             "SELECT id,provider_key,price,min_qty,starts_at,ends_at,is_active,created_by "
             "FROM provider_promos ORDER BY id DESC LIMIT ?",
@@ -1264,7 +1274,7 @@ def create_provider_promo(provider_key: str, price: int, min_qty: int,
     if not start or not end or start >= end:
         raise ValueError("Periode promo tidak valid.")
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         cur = conn.execute(
             "INSERT INTO provider_promos(provider_key,price,min_qty,starts_at,ends_at,is_active,created_by) "
             "VALUES(?,?,?,?,?,1,?)",
@@ -1298,7 +1308,7 @@ def update_provider_promo_field(promo_id: int, field: str, value) -> None:
     if not start or not end or start >= end:
         raise ValueError("Waktu mulai harus lebih awal daripada waktu berakhir.")
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         conn.execute(
             f"UPDATE provider_promos SET {field}=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
             (value,int(promo_id)),
@@ -1313,7 +1323,7 @@ def toggle_provider_promo(promo_id: int) -> bool:
     new_state = 0 if int(promo["is_active"]) else 1
     if new_state and parse_jakarta_datetime(promo["ends_at"]) <= dt_datetime.now(JAKARTA_TZ):
         raise ValueError("Promo sudah melewati waktu berakhir. Edit periode terlebih dahulu.")
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         conn.execute(
             "UPDATE provider_promos SET is_active=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
             (new_state,int(promo_id)),
@@ -1400,7 +1410,7 @@ def provider_promo_admin_list_text(promos: list[dict]) -> str:
 
 def get_balance(user_id: int) -> int:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         row = conn.execute("SELECT balance FROM member_balances WHERE user_id=?", (user_id,)).fetchone()
         return int(row[0]) if row else 0
 
@@ -1408,7 +1418,7 @@ def get_balance(user_id: int) -> int:
 def get_member_outstanding_due(user_id: int) -> int:
     """Total tagihan order yang belum lunas untuk member."""
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         row = conn.execute(
             "SELECT COALESCE(SUM(remaining_due),0) FROM stage8_recap WHERE member_id=? AND is_paid=0 AND remaining_due>0",
             (int(user_id),),
@@ -1427,7 +1437,7 @@ def add_balance(user_id: int, amount: int) -> int:
         raise ValueError("Nominal penambahan saldo harus positif")
     import sqlite3
     ref = f"manual-credit:{user_id}:{uuid.uuid4().hex}"
-    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+    with db_connect(, timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT balance FROM member_balances WHERE user_id=?", (user_id,)).fetchone()
         before = int(row[0]) if row else 0
@@ -1444,7 +1454,7 @@ def record_income(ref: str, amount: int, category: str, member_id: int | None = 
     if amount <= 0:
         raise ValueError("Nominal pemasukan harus lebih dari nol")
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         cur = conn.execute(
             "INSERT OR IGNORE INTO finance_income(ref,member_id,member_name,amount,category,note) VALUES(?,?,?,?,?,?)",
             (ref, member_id, member_name, int(amount), category, note),
@@ -1457,7 +1467,7 @@ def credit_member_topup_once(ref: str, member_id: int, amount: int, member_name:
     if amount <= 0:
         raise ValueError("Nominal top up harus lebih dari nol")
     import sqlite3
-    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+    with db_connect(, timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
         cur = conn.execute(
             "INSERT OR IGNORE INTO finance_income(ref,member_id,member_name,amount,category,note) VALUES(?,?,?,?,?,?)",
@@ -1482,7 +1492,7 @@ def finance_report(period: str = "all") -> tuple[int, int, list[tuple]]:
         where = "WHERE date(created_at, '+7 hours') = date('now', '+7 hours')"
     elif period == "month":
         where = "WHERE strftime('%Y-%m', created_at, '+7 hours') = strftime('%Y-%m', 'now', '+7 hours')"
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         total, count = conn.execute(f"SELECT COALESCE(SUM(amount),0), COUNT(*) FROM finance_income {where}").fetchone()
         rows = conn.execute(
             f"SELECT created_at,category,amount,member_name,note FROM finance_income {where} ORDER BY id DESC LIMIT 20"
@@ -1506,7 +1516,7 @@ def transaction_history_report(period: str = "all") -> tuple[int, int, list[tupl
     elif period == "month":
         date_filter_income = "WHERE strftime('%Y-%m', created_at, '+7 hours') = strftime('%Y-%m', 'now', '+7 hours')"
         date_filter_wallet = date_filter_income
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         income_total, income_count = conn.execute(
             f"SELECT COALESCE(SUM(amount),0),COUNT(*) FROM finance_income {date_filter_income}"
         ).fetchone()
@@ -1676,7 +1686,7 @@ async def safe_reply_text(message, text: str, **kwargs):
 async def clear_member_activity_messages(bot, user_id: int, chat_id: int) -> int:
     """Hapus hanya balasan sementara bot yang dibuat untuk member ini di chat grup yang sama."""
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         rows = conn.execute(
             "SELECT message_id FROM member_activity_messages WHERE user_id=? AND chat_id=?",
             (int(user_id), int(chat_id)),
@@ -1700,7 +1710,7 @@ async def send_member_activity_reply(message, user_id: int, text: str, **kwargs)
     sent = await safe_reply_text(message, text, **kwargs)
     if sent is not None:
         import sqlite3
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO member_activity_messages(user_id,chat_id,message_id) VALUES(?,?,?)",
                 (int(user_id), int(sent.chat_id), int(sent.message_id)),
@@ -2321,7 +2331,7 @@ def admin_group_panel_keyboard(group: str) -> InlineKeyboardMarkup:
 
 def register_member(user_id: int) -> None:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         conn.execute("INSERT OR IGNORE INTO member_registry(user_id) VALUES(?)", (int(user_id),))
 
 
@@ -2329,7 +2339,7 @@ def remember_member_identity(user) -> None:
     if not user or user.is_bot:
         return
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         conn.execute(
             "INSERT INTO member_directory(user_id,full_name,username) VALUES(?,?,?) "
             "ON CONFLICT(user_id) DO UPDATE SET full_name=excluded.full_name,username=excluded.username,updated_at=CURRENT_TIMESTAMP",
@@ -2340,14 +2350,14 @@ def remember_member_identity(user) -> None:
 def registered_member_ids() -> list[int]:
     """Promo pribadi hanya dikirim kepada member yang sudah memilih provider dan mengaktifkan notice."""
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         rows = conn.execute("SELECT user_id FROM member_notice_state WHERE enabled=1").fetchall()
     return [int(row[0]) for row in rows if row[0] is not None and int(row[0]) not in ADMIN_IDS]
 
 
 def set_member_notice_state(user_id: int, enabled: bool) -> None:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         conn.execute(
             "INSERT INTO member_notice_state(user_id,enabled) VALUES(?,?) "
             "ON CONFLICT(user_id) DO UPDATE SET enabled=excluded.enabled,updated_at=CURRENT_TIMESTAMP",
@@ -2362,7 +2372,7 @@ async def clear_member_notification(
 ) -> None:
     """Hapus hanya notifikasi promo pribadi yang sedang aktif; tidak menonaktifkan keikutsertaan promo."""
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         row = conn.execute(
             "SELECT chat_id,message_id FROM member_notifications WHERE user_id=?",
             (int(user_id),),
@@ -2392,7 +2402,7 @@ async def delete_member_notification(context: ContextTypes.DEFAULT_TYPE) -> None
     except Exception:
         logger.info("Notifikasi promo member %s telah berakhir atau sudah dihapus.", user_id)
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         conn.execute(
             "DELETE FROM member_notifications WHERE user_id=? AND message_id=?",
             (user_id, message_id),
@@ -2449,7 +2459,7 @@ async def _delete_member_promo_later(bot, data: dict, delay: int = 600) -> None:
     except Exception:
         logger.info("Notifikasi promo member %s tidak dapat dihapus setelah 10 menit.", user_id)
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         conn.execute(
             "DELETE FROM member_notifications WHERE user_id=? AND message_id=?",
             (user_id, message_id),
@@ -2494,7 +2504,7 @@ def build_scrolling_rules_gif() -> io.BytesIO:
 async def clear_group_animation_notice(bot) -> None:
     """Sembunyikan notifikasi saat member aktif di grup atau chat pribadi."""
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         previous = conn.execute("SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1").fetchone()
         conn.execute("DELETE FROM group_animation_notice WHERE slot=1")
     if previous:
@@ -2515,7 +2525,7 @@ async def delete_group_animation_notice(context: ContextTypes.DEFAULT_TYPE) -> N
     except Exception:
         logger.info("GIF notifikasi grup sudah terhapus atau tidak tersedia.")
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         conn.execute(
             "DELETE FROM group_animation_notice WHERE slot=1 AND chat_id=? AND message_id=?",
             (chat_id, message_id),
@@ -2540,7 +2550,7 @@ async def notify_members_new_promo(
         return
 
     chat_id = int(PROMO_GROUP_ID)
-    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+    with db_connect(, timeout=30) as conn:
         previous = conn.execute(
             "SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1"
         ).fetchone()
@@ -2616,7 +2626,7 @@ async def notify_members_new_promo(
         if animation_obj and getattr(animation_obj, "file_id", None):
             set_setting("group_tutorial_animation_file_id", animation_obj.file_id)
 
-    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+    with db_connect(, timeout=30) as conn:
         conn.execute(
             "INSERT INTO group_animation_notice(slot,chat_id,message_id) VALUES(1,?,?) "
             "ON CONFLICT(slot) DO UPDATE SET chat_id=excluded.chat_id,"
@@ -2713,7 +2723,7 @@ async def clear_member_tutorial_notification(
     if task and not task.done():
         task.cancel()
 
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         row = conn.execute(
             "SELECT chat_id,message_id FROM member_tutorial_notifications WHERE user_id=?",
             (user_id,),
@@ -2733,7 +2743,7 @@ async def _delete_tutorial_after_idle(bot, data: dict, delay: int = 600) -> None
     message_id = int(data["message_id"])
     chat_id = int(data.get("chat_id", user_id))
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         row = conn.execute(
             "SELECT message_id FROM member_tutorial_notifications WHERE user_id=?",
             (user_id,),
@@ -2754,7 +2764,7 @@ async def delete_member_tutorial_notification(context: ContextTypes.DEFAULT_TYPE
     message_id = int(data.get("message_id", 0))
     chat_id = int(data.get("chat_id", user_id))
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         row = conn.execute(
             "SELECT message_id FROM member_tutorial_notifications WHERE user_id=?",
             (user_id,),
@@ -2794,7 +2804,7 @@ async def send_member_tutorial_notice(
         chat_id=int(user_id), text=caption,
         parse_mode=ParseMode.HTML, reply_markup=keyboard,
     )
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         conn.execute(
             "INSERT INTO member_tutorial_notifications(user_id,chat_id,message_id) VALUES(?,?,?) "
             "ON CONFLICT(user_id) DO UPDATE SET chat_id=excluded.chat_id,"
@@ -2881,7 +2891,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                     parse_mode=ParseMode.HTML)
             elif action == "stats":
                 import sqlite3
-                with sqlite3.connect(DB_PATH) as conn:
+                with db_connect() as conn:
                     row = conn.execute(
                         "SELECT COUNT(*),COALESCE(SUM(success_count),0),COALESCE(SUM(failed_count),0),COALESCE(SUM(total_charge),0) FROM stage8_recap WHERE member_id=?",
                         (uid,)).fetchone()
@@ -2911,7 +2921,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 )
             elif action == "history":
                 import sqlite3
-                with sqlite3.connect(DB_PATH) as conn:
+                with db_connect() as conn:
                     rows = conn.execute(
                         "SELECT created_at,total_charge,success_count,failed_count,remaining_due FROM stage8_recap WHERE member_id=? ORDER BY id DESC LIMIT 10",
                         (uid,),
@@ -2925,7 +2935,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 await message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
             elif action == "topup_history":
                 import sqlite3
-                with sqlite3.connect(DB_PATH) as conn:
+                with db_connect() as conn:
                     rows = conn.execute(
                         "SELECT created_at,amount,ref FROM finance_income WHERE member_id=? AND category='TOP UP MEMBER' ORDER BY id DESC LIMIT 10",
                         (uid,),
@@ -3238,7 +3248,7 @@ async def group_member_menu_callback(update: Update, context: ContextTypes.DEFAU
         )
     elif action == "history":
         import sqlite3
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             rows = conn.execute(
                 "SELECT created_at,total_charge,success_count,failed_count,remaining_due FROM stage8_recap WHERE member_id=? ORDER BY id DESC LIMIT 10",
                 (uid,),
@@ -3254,7 +3264,7 @@ async def group_member_menu_callback(update: Update, context: ContextTypes.DEFAU
         await q.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
     elif action == "topup_history":
         import sqlite3
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             rows = conn.execute(
                 "SELECT created_at,amount,ref FROM finance_income WHERE member_id=? AND category='TOP UP MEMBER' ORDER BY id DESC LIMIT 10",
                 (uid,),
@@ -3269,7 +3279,7 @@ async def group_member_menu_callback(update: Update, context: ContextTypes.DEFAU
         await q.message.reply_text(member_queue_status_text(uid), parse_mode=ParseMode.HTML)
     elif action == "stats":
         import sqlite3
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             row = conn.execute(
                 "SELECT COUNT(*),COALESCE(SUM(success_count),0),COALESCE(SUM(failed_count),0),COALESCE(SUM(total_charge),0) FROM stage8_recap WHERE member_id=?",
                 (uid,),
@@ -3285,7 +3295,7 @@ async def group_member_menu_callback(update: Update, context: ContextTypes.DEFAU
         await q.message.reply_text(member_reward_text(uid), parse_mode=ParseMode.HTML)
     elif action == "ranking":
         import sqlite3
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             own_row = conn.execute(
                 "SELECT COALESCE(SUM(success_count),0) FROM stage8_recap WHERE member_id=?",
                 (uid,),
@@ -3383,7 +3393,7 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             reply_markup=cancel_keyboard())
     elif action == "history":
         import sqlite3
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             rows = conn.execute(
                 "SELECT created_at,total_charge,success_count,failed_count,remaining_due FROM stage8_recap WHERE member_id=? ORDER BY id DESC LIMIT 10",
                 (uid,),
@@ -3397,7 +3407,7 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await q.message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 MENU UTAMA", callback_data="menu:home")]]))
     elif action == "topup_history":
         import sqlite3
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             rows = conn.execute("SELECT created_at,amount,ref FROM finance_income WHERE member_id=? AND category='TOP UP MEMBER' ORDER BY id DESC LIMIT 10", (uid,)).fetchall()
         lines = ["🧾 RIWAYAT TOP UP TERBARU"]
         lines += [f"• {created} | Rp{int(amount):,} | {ref[-18:]}".replace(",", ".") for created, amount, ref in rows] if rows else ["Belum ada riwayat top up."]
@@ -3598,7 +3608,7 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         await q.message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons))
     elif action == "clear_orders":
         import sqlite3, json
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             rows = conn.execute(
                 "SELECT user_id,payload FROM pending_workflows WHERE kind='order'"
             ).fetchall()
@@ -3652,7 +3662,7 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         await q.message.reply_text("🔎 <b>CARI MEMBER</b>\nKirim ID Telegram, username (dengan/tanpa @), atau nama member.\nKetik /batal untuk membatalkan.", parse_mode=ParseMode.HTML)
     elif action == "activity":
         import sqlite3
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             rows = conn.execute("SELECT admin_id,action,target_member_id,detail,created_at FROM admin_activity_log ORDER BY id DESC LIMIT 30").fetchall()
         lines = ["🛡 <b>LOG AKTIVITAS ADMIN</b>", "━━━━━━━━━━━━━━━━━━"]
         if not rows:
@@ -3704,14 +3714,14 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         )
     elif action == "members":
         import sqlite3
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             count = conn.execute("SELECT COUNT(*) FROM member_balances").fetchone()[0]
             rows = conn.execute("SELECT user_id,balance FROM member_balances ORDER BY balance DESC LIMIT 15").fetchall()
         text = f"👥 DATA MEMBER\nJumlah akun bersaldo: {count}\n\n" + ("\n".join(f"• {mid}: Rp{int(bal):,}".replace(",", ".") for mid, bal in rows) or "Belum ada data saldo.")
         await q.message.edit_text(text, reply_markup=admin_main_keyboard())
     elif action == "balance":
         import sqlite3
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             total_balance = conn.execute("SELECT COALESCE(SUM(balance),0) FROM member_balances").fetchone()[0]
             member_count = conn.execute("SELECT COUNT(*) FROM member_balances").fetchone()[0]
             total_due = conn.execute("SELECT COALESCE(SUM(remaining_due),0) FROM stage8_recap WHERE is_paid=0 AND remaining_due>0").fetchone()[0]
@@ -3877,7 +3887,7 @@ async def admin_reward_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 await q.answer("Tingkatan hadiah tidak ditemukan.", show_alert=True)
                 return
             tier_key = parts[2]
-            with sqlite3.connect(DB_PATH) as conn:
+            with db_connect() as conn:
                 row = conn.execute(
                     "SELECT label,target_success,free_pcs FROM member_reward_tiers WHERE tier_key=?",
                     (tier_key,),
@@ -3910,7 +3920,7 @@ async def admin_reward_callback(update: Update, context: ContextTypes.DEFAULT_TY
             await q.answer("Tingkatan hadiah tidak ditemukan.", show_alert=True)
             return
         tier_key = parts[2]
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             row = conn.execute(
                 "SELECT is_active FROM member_reward_tiers WHERE tier_key=?",
                 (tier_key,),
@@ -3944,7 +3954,7 @@ async def admin_reward_callback(update: Update, context: ContextTypes.DEFAULT_TY
             await q.answer("Tingkatan hadiah tidak ditemukan.", show_alert=True)
             return
         tier_key = parts[2]
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             row = conn.execute(
                 "SELECT label,target_success,free_pcs FROM member_reward_tiers WHERE tier_key=?",
                 (tier_key,),
@@ -3969,7 +3979,7 @@ async def admin_reward_callback(update: Update, context: ContextTypes.DEFAULT_TY
             await q.answer("Tingkatan hadiah tidak ditemukan.", show_alert=True)
             return
         tier_key = parts[2]
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             cur = conn.execute("DELETE FROM member_reward_tiers WHERE tier_key=?", (tier_key,))
         
         await q.message.edit_text(
@@ -4013,7 +4023,7 @@ async def receive_member_reward_input(update: Update, context: ContextTypes.DEFA
     import sqlite3
     mode = draft.get("mode")
     tier_key = str(draft.get("tier_key") or "")
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         duplicate = conn.execute(
             "SELECT tier_key FROM member_reward_tiers WHERE target_success=? AND tier_key<>?",
             (target, tier_key if mode == "edit" else ""),
@@ -4198,7 +4208,7 @@ async def admin_provider_promo_callback(update: Update, context: ContextTypes.DE
     if action == "deleteyes":
         promo_id = int(parts[2])
         import sqlite3
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             conn.execute("DELETE FROM provider_promos WHERE id=?", (promo_id,))
         await q.message.edit_text(
             "✅ Promo berhasil dihapus. Provider akan hilang dari PANEL PROMO grup jika tidak memiliki promo aktif lain.",
@@ -4395,7 +4405,7 @@ def provider_prices_panel_keyboard() -> InlineKeyboardMarkup:
 
 def provider_price_history_text(limit: int = 15) -> str:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         rows = conn.execute(
             "SELECT provider_key,mode,old_price,new_price,changed_by,changed_at "
             "FROM provider_price_history ORDER BY id DESC LIMIT ?", (limit,)
@@ -4486,7 +4496,7 @@ async def admin_price_callback(update: Update, context: ContextTypes.DEFAULT_TYP
             return
         set_price(key, mode, new_price)
         import sqlite3
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             conn.execute(
                 "INSERT INTO provider_price_history(provider_key,mode,old_price,new_price,changed_by,changed_at) VALUES(?,?,?,?,?,?)",
                 (key, mode, old_price, new_price, q.from_user.id, now_jakarta_iso()),
@@ -5286,7 +5296,7 @@ async def receive_admin_rejection_text(update: Update, context: ContextTypes.DEF
         await msg.reply_text("Order sudah tidak tersedia atau telah diproses.")
         return True
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         conn.execute("INSERT INTO order_audit(order_ref,member_id,actor_id,action,detail) VALUES(?,?,?,'REJECT',?)",
                      (str(order.get("order_ref", "")), int(member_id), int(user.id), reason[:500]))
     notice = None
@@ -5393,7 +5403,7 @@ async def receive_admin_member_search(update: Update, context: ContextTypes.DEFA
         return True
     import sqlite3
     term = raw.lstrip("@").strip()
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         if term.isdigit():
             rows = conn.execute("SELECT d.user_id,d.full_name,d.username,COALESCE(b.balance,0) FROM member_directory d LEFT JOIN member_balances b ON b.user_id=d.user_id WHERE d.user_id=? LIMIT 10", (int(term),)).fetchall()
         else:
@@ -6235,7 +6245,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     member_id = int(raw_id)
     if action == "resend":
         import sqlite3
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             row = conn.execute("SELECT order_ref,member_name,total_charge,wallet_used,remaining_due,success_count,failed_count,details,is_paid FROM stage8_recap WHERE member_id=? ORDER BY id DESC LIMIT 1", (member_id,)).fetchone()
         if not row:
             await q.message.reply_text("Rekap tersimpan tidak ditemukan.")
@@ -6307,7 +6317,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
     if action == "history":
         import sqlite3
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             rows = conn.execute("SELECT created_at,success_count,failed_count,total_charge,remaining_due FROM stage8_recap WHERE member_id=? ORDER BY id DESC LIMIT 10", (member_id,)).fetchall()
         if not rows:
             await q.message.reply_text("📜 Belum ada riwayat rekap untuk member ini.")
@@ -6495,7 +6505,7 @@ async def stage8_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     mark_order_queue_completed(order_ref, now_jakarta_iso())
     await post_group_queue_status(context.bot)
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         recap_row = conn.execute("SELECT id FROM stage8_recap WHERE order_ref=?", (order_ref,)).fetchone()
     recap_id = int(recap_row[0]) if recap_row else 0
     if due > 0:
@@ -6566,7 +6576,7 @@ async def send_group_order_recap_once(bot, order_ref: str, member_id: int,
 
     async with GROUP_SUCCESS_RECAP_LOCK:
         try:
-            with sqlite3.connect(DB_PATH, timeout=30) as conn:
+            with db_connect(, timeout=30) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 existing = conn.execute(
                     "SELECT status, created_at FROM group_order_recap_notices WHERE order_ref=?",
@@ -6652,7 +6662,7 @@ async def send_group_order_recap_once(bot, order_ref: str, member_id: int,
                 )
 
             # Simpan ID pesan baru dan status terkirim setelah Telegram sukses.
-            with sqlite3.connect(DB_PATH, timeout=30) as conn:
+            with db_connect(, timeout=30) as conn:
                 conn.execute(
                     "INSERT INTO daily_success_recap_message(slot,day_key,chat_id,message_id) "
                     "VALUES(1,?,?,?) ON CONFLICT(slot) DO UPDATE SET "
@@ -6684,7 +6694,7 @@ async def send_group_order_recap_once(bot, order_ref: str, member_id: int,
             )
         except Exception:
             try:
-                with sqlite3.connect(DB_PATH, timeout=30) as conn:
+                with db_connect(, timeout=30) as conn:
                     conn.execute(
                         "UPDATE group_order_recap_notices SET status='failed' "
                         "WHERE order_ref=? AND status!='sent'",
@@ -6700,7 +6710,7 @@ async def send_group_order_recap_once(bot, order_ref: str, member_id: int,
 
 async def cleanup_daily_success_recap(context: ContextTypes.DEFAULT_TYPE) -> None:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         row=conn.execute("SELECT chat_id,message_id FROM daily_success_recap_message WHERE slot=1").fetchone()
         if row:
             try: await context.bot.delete_message(chat_id=int(row[0]),message_id=int(row[1]))
@@ -6722,7 +6732,7 @@ async def retry_pending_group_success_recaps(context: ContextTypes.DEFAULT_TYPE)
         return
 
     try:
-        with sqlite3.connect(DB_PATH, timeout=30) as conn:
+        with db_connect(, timeout=30) as conn:
             rows = conn.execute(
                 "SELECT n.order_ref, i.member_id, i.success_count, i.failed_count, i.remaining_balance "
                 "FROM group_order_recap_notices AS n "
@@ -6773,7 +6783,7 @@ async def stage8_dues_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     import sqlite3
     action = q.data.split(":")[2] if len(q.data.split(":")) > 2 else "0"
     if action == "history":
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             rows = conn.execute(
                 "SELECT recap_id,member_id,amount,admin_id,paid_at FROM stage8_dues_payments ORDER BY id DESC LIMIT 30"
             ).fetchall()
@@ -6799,7 +6809,7 @@ async def stage8_dues_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         page = max(0, int(action))
     except ValueError:
         page = 0
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         rows = conn.execute(
             "SELECT id,member_id,member_name,remaining_due,created_at FROM stage8_recap "
             "WHERE is_paid=0 AND remaining_due>0 ORDER BY id DESC"
@@ -6841,7 +6851,7 @@ async def stage8_dues_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
 async def stage8_dues_callback_refresh(q, context) -> None:
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         rows = conn.execute(
             "SELECT id,member_id,member_name,remaining_due,created_at FROM stage8_recap "
             "WHERE is_paid=0 AND remaining_due>0 ORDER BY id DESC"
@@ -6874,7 +6884,7 @@ async def stage8_member_paydue_callback(update: Update, context: ContextTypes.DE
         await q.answer("Referensi tagihan tidak valid.", show_alert=True)
         return
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         row = conn.execute(
             "SELECT remaining_due,is_paid,order_ref FROM stage8_recap WHERE id=? AND member_id=?",
             (recap_id, member_id),
@@ -6917,7 +6927,7 @@ async def stage8_paid_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     await q.answer()
     rid = int(q.data.split(":")[2])
     import sqlite3
-    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+    with db_connect(, timeout=30) as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT member_id,is_paid,remaining_due,member_name FROM stage8_recap WHERE id=?", (rid,)).fetchone()
         if not row or row[1]:
@@ -7177,7 +7187,7 @@ async def stage6_history_callback(update: Update, context: ContextTypes.DEFAULT_
         return
     await q.answer()
     import sqlite3
-    with sqlite3.connect(DB_PATH) as conn:
+    with db_connect() as conn:
         rows = conn.execute(
             "SELECT member_id,order_ref,action,amount,admin_id,reason,created_at FROM payment_verification_audit ORDER BY id DESC LIMIT 30"
         ).fetchall()
@@ -7230,7 +7240,7 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 await query.message.reply_text("Data pelunasan tidak cocok. Periksa kembali nominal dan referensi tagihan.")
                 return
             import sqlite3
-            with sqlite3.connect(DB_PATH, timeout=30) as conn:
+            with db_connect(, timeout=30) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 row = conn.execute(
                     "SELECT member_id,member_name,remaining_due,is_paid FROM stage8_recap WHERE id=?",
@@ -7293,7 +7303,7 @@ async def stage6_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             return
         record["income_recorded"] = True
         import sqlite3
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO payment_verification_audit(proof_ref,member_id,order_ref,action,amount,admin_id,reason) VALUES(?,?,?,?,?,?,?)",
                 (str(proof_ref), member_id, str(record.get("order_ref") or ""), "APPROVED", amount, int(query.from_user.id), "Disetujui setelah pemeriksaan admin"),
@@ -7377,7 +7387,7 @@ async def receive_admin_amount(update: Update, context: ContextTypes.DEFAULT_TYP
             return True
         import sqlite3
         proof_ref = str(pending.get("payment_ref") or pending.get("proof_file_id") or f"stage6:{reject_member_id}:{pending.get('chat_id')}:{pending.get('total')}")
-        with sqlite3.connect(DB_PATH) as conn:
+        with db_connect() as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO payment_verification_audit(proof_ref,member_id,order_ref,action,amount,admin_id,reason) VALUES(?,?,?,?,?,?,?)",
                 (proof_ref, int(reject_member_id), str(pending.get("order_ref") or ""), "REJECTED", 0, int(update.effective_user.id), reason[:240]),
@@ -7538,7 +7548,7 @@ def build_group_queue_status_caption() -> str:
     """Build the group queue summary from the same durable order records used by the admin panel."""
     import sqlite3
 
-    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+    with db_connect(, timeout=30) as conn:
         rows = conn.execute(
             "SELECT q.member_id,q.member_name,q.status,p.payload "
             "FROM order_queue AS q "
@@ -7678,7 +7688,7 @@ async def post_special_group_promo(context: ContextTypes.DEFAULT_TYPE) -> None:
         else:
             await notify_members_new_promo(context, "NOTIFIKASI BIOMETRIK DSE")
             import sqlite3
-            with sqlite3.connect(DB_PATH) as conn:
+            with db_connect() as conn:
                 row = conn.execute(
                     "SELECT chat_id,message_id FROM group_animation_notice WHERE slot=1"
                 ).fetchone()
