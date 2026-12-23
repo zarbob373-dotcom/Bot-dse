@@ -17,8 +17,8 @@ from telegram.constants import ChatAction
 from telegram.ext import ContextTypes
 
 logger = logging.getLogger("biometrik_dse.group_ai")
-_API_KEY = (os.getenv("OPENAI_API_KEY") or "").strip()
-_MODEL = (os.getenv("GROUP_AI_MODEL") or "gpt-4.1-mini").strip()
+_API_KEY = (os.getenv("MODEL_API_KEY") or "").strip()
+_MODEL = (os.getenv("GROUP_AI_MODEL") or "muse-spark-1.3").strip()
 _GROUP_ID = (os.getenv("PROMO_GROUP_ID") or os.getenv("ID_PROMO_GROUP") or os.getenv("ID_GROUP_PROMO") or "").strip()
 _BOT_USERNAME = (os.getenv("BOT_USERNAME") or "BioRegDSEBot").strip().lstrip("@").lower()
 _LAST_REPLY_BY_USER = {}
@@ -85,7 +85,7 @@ async def _ask_ai(question: str) -> str:
         "store": False,
     }
     request = urllib.request.Request(
-        "https://api.openai.com/v1/responses",
+        "https://api.meta.ai/v1/responses",
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={"Authorization": f"Bearer {_API_KEY}", "Content-Type": "application/json"},
         method="POST",
@@ -100,7 +100,7 @@ async def _ask_ai(question: str) -> str:
             try:
                 error_data = json.loads(exc.read(2048).decode("utf-8", errors="replace"))
                 error_message = str((error_data.get("error") or {}).get("message") or "")
-                error_message = re.sub(r"sk-[A-Za-z0-9_-]{8,}", "[REDACTED_API_KEY]", error_message)
+                error_message = re.sub(r"LLM_[A-Za-z0-9_-]{8,}", "[REDACTED_API_KEY]", error_message)
                 error_message = error_message[:400]
             except Exception:
                 error_message = ""
