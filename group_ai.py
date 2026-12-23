@@ -17,7 +17,8 @@ from telegram.constants import ChatAction
 from telegram.ext import ContextTypes
 
 logger = logging.getLogger("biometrik_dse.group_ai")
-_API_KEY = (os.getenv("MODEL_API_KEY") or "").strip()
+# Prefer the documented Meta variable; fall back to the pre-existing Railway variable name.
+_API_KEY = (os.getenv("MODEL_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip()
 _MODEL = (os.getenv("GROUP_AI_MODEL") or "muse-spark-1.3").strip()
 _GROUP_ID = (os.getenv("PROMO_GROUP_ID") or os.getenv("ID_PROMO_GROUP") or os.getenv("ID_GROUP_PROMO") or "").strip()
 _BOT_USERNAME = (os.getenv("BOT_USERNAME") or "BioRegDSEBot").strip().lstrip("@").lower()
