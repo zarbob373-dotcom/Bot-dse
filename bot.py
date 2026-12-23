@@ -108,6 +108,43 @@ def init_db() -> None:
             PRIMARY KEY(member_id,tier_key))""")
         conn.execute("""CREATE TABLE IF NOT EXISTS member_free_registration_wallet (
             member_id INTEGER PRIMARY KEY, balance_pcs INTEGER NOT NULL DEFAULT 0 CHECK(balance_pcs >= 0))""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS member_free_registration_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            member_id INTEGER NOT NULL,
+            event_type TEXT NOT NULL CHECK(event_type IN ('OPENING_BALANCE','REWARD_CREDIT','ORDER_DEBIT','ADMIN_ADJUSTMENT')),
+            delta_pcs INTEGER NOT NULL,
+            balance_after INTEGER NOT NULL CHECK(balance_after >= 0),
+            reference TEXT NOT NULL UNIQUE,
+            tier_key TEXT,
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_free_registration_ledger_member ON member_free_registration_ledger(member_id,id)")
+        conn.execute("""CREATE TRIGGER IF NOT EXISTS trg_free_registration_ledger_no_update
+            BEFORE UPDATE ON member_free_registration_ledger
+            BEGIN SELECT RAISE(ABORT,'Bonus ledger is immutable'); END""")
+        conn.execute("""CREATE TRIGGER IF NOT EXISTS trg_free_registration_ledger_no_delete
+            BEFORE DELETE ON member_free_registration_ledger
+            BEGIN SELECT RAISE(ABORT,'Bonus ledger is immutable'); END""")
+        # One-time opening snapshot: preserve current balances without fabricating old transactions.
+        ledger_seeded = conn.execute(
+            "SELECT value FROM dse_settings WHERE key='free_registration_ledger_initialized'"
+        ).fetchone()
+        if not ledger_seeded:
+            existing_wallets = conn.execute(
+                "SELECT member_id,balance_pcs FROM member_free_registration_wallet WHERE balance_pcs<>0"
+            ).fetchall()
+            for ledger_member_id, ledger_balance in existing_wallets:
+                conn.execute(
+                    "INSERT OR IGNORE INTO member_free_registration_ledger"
+                    "(member_id,event_type,delta_pcs,balance_after,reference,note) VALUES(?,?,?,?,?,?)",
+                    (int(ledger_member_id),'OPENING_BALANCE',int(ledger_balance),int(ledger_balance),
+                     f"opening:{int(ledger_member_id)}",
+                     "Saldo bonus saat buku besar permanen mulai diterapkan; transaksi historis sebelumnya tidak tersedia.")
+                )
+            conn.execute(
+                "INSERT OR REPLACE INTO dse_settings(key,value) VALUES('free_registration_ledger_initialized','1')"
+            )
         conn.execute("""CREATE TABLE IF NOT EXISTS stage8_recap (
             id INTEGER PRIMARY KEY AUTOINCREMENT, member_id INTEGER NOT NULL,
             member_name TEXT, total_charge INTEGER NOT NULL, wallet_used INTEGER NOT NULL,
@@ -1053,10 +1090,24 @@ async def process_member_reward_milestones(bot, member_id: int) -> None:
                     (int(member_id), key),
                 )
                 if cur.rowcount:
+                    before_row = conn.execute(
+                        "SELECT balance_pcs FROM member_free_registration_wallet WHERE member_id=?",
+                        (int(member_id),)
+                    ).fetchone()
+                    before_bonus = int(before_row[0]) if before_row else 0
+                    after_bonus = before_bonus + int(free_pcs)
                     conn.execute(
                         "INSERT INTO member_free_registration_wallet(member_id,balance_pcs) VALUES(?,?) "
                         "ON CONFLICT(member_id) DO UPDATE SET balance_pcs=balance_pcs+excluded.balance_pcs",
                         (int(member_id), int(free_pcs)),
+                    )
+                    conn.execute(
+                        "INSERT INTO member_free_registration_ledger"
+                        "(member_id,event_type,delta_pcs,balance_after,reference,tier_key,note) "
+                        "VALUES(?,?,?,?,?,?,?)",
+                        (int(member_id),'REWARD_CREDIT',int(free_pcs),after_bonus,
+                         f"reward:{int(member_id)}:{key}",str(key),
+                         f"Hadiah {label}; target {int(target)} PCS sukses.")
                     )
                     newly_awarded.append((label, target, free_pcs))
     if not newly_awarded:
@@ -1126,9 +1177,17 @@ def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple
         if wallet_amount:
             conn.execute("UPDATE member_balances SET balance=balance-? WHERE user_id=?", (wallet_amount, user_id))
         if free_pcs_used:
+            bonus_after = free_balance - int(free_pcs_used)
             conn.execute(
                 "UPDATE member_free_registration_wallet SET balance_pcs=balance_pcs-? WHERE member_id=?",
                 (int(free_pcs_used), int(user_id)),
+            )
+            conn.execute(
+                "INSERT INTO member_free_registration_ledger"
+                "(member_id,event_type,delta_pcs,balance_after,reference,note) VALUES(?,?,?,?,?,?)",
+                (int(user_id),'ORDER_DEBIT',-int(free_pcs_used),bonus_after,
+                 f"order:{ref}",
+                 f"Bonus dipakai pada order {ref}; pemakaian {int(free_pcs_used)} PCS.")
             )
         after = balance - int(wallet_amount)
         conn.execute("INSERT INTO wallet_debit_ledger(ref,user_id,amount) VALUES(?,?,?)", (ref,user_id,wallet_amount))
