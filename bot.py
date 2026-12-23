@@ -28,6 +28,7 @@ from telegram import (InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest, NetworkError, RetryAfter
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, TypeHandler, filters
+from group_ai import maybe_answer_group_question
 
 BASE_DIR = Path(__file__).resolve().parent
 try:
@@ -5925,6 +5926,8 @@ async def receive_ai_design_prompt(update: Update, context: ContextTypes.DEFAULT
 
 
 async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if await maybe_answer_group_question(update, context):
+        return
     if await receive_ai_repair_prompt(update, context):
         return
     if await receive_ai_design_prompt(update, context):
