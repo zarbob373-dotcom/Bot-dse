@@ -95,7 +95,16 @@ async def _ask_ai(question: str) -> str:
             with urllib.request.urlopen(request, timeout=25) as response:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            logger.warning("Group AI API returned HTTP %s.", exc.code)
+            # Log the provider's safe error message (never request headers or credentials)
+            # so authentication/configuration failures can be diagnosed without exposing the API key.
+            try:
+                error_data = json.loads(exc.read(2048).decode("utf-8", errors="replace"))
+                error_message = str((error_data.get("error") or {}).get("message") or "")
+                error_message = re.sub(r"sk-[A-Za-z0-9_-]{8,}", "[REDACTED_API_KEY]", error_message)
+                error_message = error_message[:400]
+            except Exception:
+                error_message = ""
+            logger.warning("Group AI API returned HTTP %s: %s", exc.code, error_message or "no provider message")
             raise RuntimeError("Layanan AI sedang tidak dapat menjawab. Silakan coba lagi nanti.") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError("Koneksi layanan AI sedang bermasalah. Silakan coba lagi nanti.") from exc
