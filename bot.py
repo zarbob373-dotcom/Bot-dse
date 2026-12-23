@@ -28,7 +28,6 @@ from telegram import (InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest, NetworkError, RetryAfter
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, TypeHandler, filters
-from group_ai import maybe_answer_group_question
 
 BASE_DIR = Path(__file__).resolve().parent
 try:
@@ -36,6 +35,9 @@ try:
     load_dotenv(BASE_DIR / ".env")
 except ImportError:
     pass
+
+# Load .env before importing group AI so its API key is read after environment setup.
+from group_ai import maybe_answer_group_question
 POSTER_PATH = BASE_DIR / "biometrik_dse_menu_gold.jpg"  # poster menu/provider tema hitam-emas
 VIP_POSTER_PATH = BASE_DIR / "promo_vip_dse.png"  # poster resmi promo VIP dari repository
 PROMO_GROUP_ID = (os.getenv("PROMO_GROUP_ID") or os.getenv("ID_PROMO_GROUP") or os.getenv("ID_GROUP_PROMO") or "").strip()
