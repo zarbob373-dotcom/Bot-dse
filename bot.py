@@ -44,6 +44,14 @@ BOT_USERNAME = os.getenv("BOT_USERNAME", "BioRegDSEBot").strip().lstrip("@")
 DANA_NUMBER = "089673476666"
 SPECIAL_PROMO_TEXT = (os.getenv("SPECIAL_PROMO_TEXT") or "⚡ PROMO KHUSUS BIOMETRIK DSE\n\nCek menu INFO & PROMO di chat pribadi bot untuk melihat informasi promo terbaru.").strip()
 ADMIN_IDS = {int(x.strip()) for x in (os.getenv("ADMIN_IDS") or os.getenv("ID_ADMIN") or "").split(",") if x.strip().isdigit()}
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
+OPENAI_MODEL = (os.getenv("OPENAI_MODEL") or "gpt-6-luna").strip()
+AI_COPY_SLOTS = {
+    "group_menu": {"label": "PANEL MENU DI GRUP", "default": "🟦 PANEL MENU BIOMETRIK DSE\n━━━━━━━━━━━━━━━━━━\nPilih layanan member di bawah ini. Data pribadi dibuka melalui chat pribadi bot."},
+    "group_order": {"label": "PANEL ORDER DI GRUP", "default": "🟨 PANEL ORDER BIOMETRIK DSE\n━━━━━━━━━━━━━━━━━━\nPilih NORMAL, VIP, atau PROMO. Harga provider tampil pada pilihan berikutnya.\n\n📋 Format LIST: nomor HP + spasi + 4 digit ICCID. Kirim data hanya di chat pribadi bot."},
+    "member_welcome": {"label": "PESAN PEMBUKA MEMBER", "default": "🤖 BIOMETRIK DSE\n━━━━━━━━━━━━━━━━━━\nUntuk memesan, pilih provider melalui PANEL ORDER di grup BIOMETRIK DSE. Setelah memilih NORMAL/VIP dan provider, chat ini akan meminta LIST Anda.\n\n🔐 Jangan kirim nomor telepon atau LIST di grup. Jangan bagikan PIN, kata sandi, atau OTP."},
+    "admin_welcome": {"label": "PESAN PEMBUKA ADMIN", "default": "⚙️ MENU UTAMA ADMIN — BIOMETRIK DSE\n━━━━━━━━━━━━━━━━━━\nMenu admin tersedia di bagian bawah kolom chat. Pilih panel yang ingin dibuka."},
+}
 
 # In production, fail closed when the persistent volume is missing.
 # Never silently create a temporary database: that can make existing balances look empty.
@@ -1179,6 +1187,83 @@ def set_setting(key: str, value: str) -> None:
         conn.execute("INSERT INTO dse_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
 
 
+def get_ai_copy_text(slot: str) -> str:
+    if slot not in AI_COPY_SLOTS:
+        raise ValueError("Slot teks AI tidak dikenal.")
+    return get_setting(f"ai_copy_{slot}", "").strip() or AI_COPY_SLOTS[slot]["default"]
+
+
+async def generate_ai_copy(slot: str, instruction: str) -> str:
+    """Generate plain Indonesian UI copy; this function has no access to bot actions."""
+    if slot not in AI_COPY_SLOTS:
+        raise ValueError("Slot teks AI tidak dikenal.")
+    if not OPENAI_API_KEY:
+        raise RuntimeError("OPENAI_API_KEY belum dipasang pada Environment Variables Railway.")
+    import urllib.request
+    import urllib.error
+
+    current_text = get_ai_copy_text(slot)
+    label = AI_COPY_SLOTS[slot]["label"]
+    instructions = (
+        "Anda adalah penulis UX untuk bot Telegram BIOMETRIK DSE. Tulis ulang HANYA teks tampilan. "
+        "Gunakan bahasa Indonesia, hierarki yang mudah dibaca di ponsel, emoji secukupnya, baris pendek, "
+        "dan pemisah sederhana. Kembalikan teks biasa saja, tanpa HTML, Markdown, kode, tautan, atau penjelasan. "
+        "Maksimal 700 karakter. JANGAN mengubah atau menjanjikan perubahan aturan bisnis, harga, saldo, order, "
+        "verifikasi pembayaran, keamanan, privasi, jadwal, maupun tombol/aksi bot. Jangan menambahkan fakta, "
+        "harga, nomor kontak, atau tautan baru. Pertahankan arti dan informasi penting dari teks saat ini. "
+        "Permintaan admin hanya arahan gaya penulisan, bukan izin untuk mengubah fungsi bot."
+    )
+    request_body = {
+        "model": OPENAI_MODEL,
+        "instructions": instructions,
+        "input": f"Area: {label}\nTeks saat ini:\n{current_text}\n\nArahan gaya admin:\n{instruction}",
+        "max_output_tokens": 450,
+        "store": False,
+    }
+    request = urllib.request.Request(
+        "https://api.openai.com/v1/responses",
+        data=json.dumps(request_body, ensure_ascii=False).encode("utf-8"),
+        headers={"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"},
+        method="POST",
+    )
+
+    def _send():
+        try:
+            with urllib.request.urlopen(request, timeout=35) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read(1200).decode("utf-8", errors="replace")
+            logger.warning("OpenAI API returned HTTP %s: %s", exc.code, detail[:500])
+            raise RuntimeError(
+                f"OpenAI API menolak permintaan (HTTP {exc.code}). Periksa API key, akses model, dan tagihan API."
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError("Tidak dapat terhubung ke layanan AI. Periksa koneksi server.") from exc
+
+    data = await asyncio.to_thread(_send)
+    pieces = []
+    direct_text = data.get("output_text")
+    if isinstance(direct_text, str) and direct_text.strip():
+        pieces.append(direct_text)
+    else:
+        for item in data.get("output", []):
+            if isinstance(item, dict) and item.get("type") == "message":
+                for part in item.get("content", []):
+                    if isinstance(part, dict) and part.get("type") == "output_text":
+                        pieces.append(str(part.get("text") or ""))
+    generated = "\n".join(piece.strip() for piece in pieces if piece.strip()).strip()
+    if generated.startswith(chr(96) * 3):
+        generated = generated.split("\n", 1)[-1]
+    if generated.endswith(chr(96) * 3):
+        generated = generated[:-3]
+    generated = re.sub(r"<[^>]{1,120}>", "", generated).replace("\x00", "").strip()
+    if not generated:
+        raise RuntimeError("AI tidak mengembalikan teks. Silakan coba dengan arahan yang lebih sederhana.")
+    if len(generated) > 900:
+        raise RuntimeError("Hasil AI terlalu panjang. Minta versi yang lebih singkat.")
+    return generated
+
+
 def emergency_active() -> bool:
     return get_setting("emergency_mode", "0") == "1"
 
@@ -2108,10 +2193,14 @@ async def group_panel_callback(update: Update, context: ContextTypes.DEFAULT_TYP
              InlineKeyboardButton("🔔 NOTIFIKASI", callback_data="gmenu:notifications")],
             [InlineKeyboardButton("💬 BANTUAN ADMIN", callback_data="gmenu:contact")],
         ])
+        menu_copy = get_setting("ai_copy_group_menu", "").strip()
+        menu_text = menu_copy or (
+            "🟦 <b>PANEL MENU BIOMETRIK DSE</b>\n"
+            "Pilih layanan member di bawah ini. Data pribadi dibuka melalui chat pribadi bot."
+        )
         await send_member_activity_reply(
-            query.message, query.from_user.id,
-            "🟦 <b>PANEL MENU BIOMETRIK DSE</b>\nPilih layanan member di bawah ini. Data pribadi dibuka melalui chat pribadi bot.",
-            parse_mode=ParseMode.HTML, reply_markup=keyboard,
+            query.message, query.from_user.id, menu_text,
+            parse_mode=None if menu_copy else ParseMode.HTML, reply_markup=keyboard,
         )
 
 
@@ -2134,12 +2223,15 @@ async def group_order_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         [InlineKeyboardButton("📋 FORMAT LIST", callback_data="gpanel:listformat")],
         [InlineKeyboardButton("👨‍💻 HUBUNGI ADMIN", url="https://t.me/botdsebio")],
     ])
-    await send_member_activity_reply(
-        query.message, query.from_user.id,
+    order_copy = get_setting("ai_copy_group_order", "").strip()
+    order_text = order_copy or (
         "🟨 <b>PANEL ORDER BIOMETRIK DSE</b>\n"
         "Pilih NORMAL, VIP, atau PROMO. Harga provider ditampilkan pada pilihan berikutnya.\n\n"
-        "📋 Format LIST: nomor HP + spasi + 4 digit ICCID. Kirim data hanya di chat pribadi bot.",
-        parse_mode=ParseMode.HTML, reply_markup=keyboard,
+        "📋 Format LIST: nomor HP + spasi + 4 digit ICCID. Kirim data hanya di chat pribadi bot."
+    )
+    await send_member_activity_reply(
+        query.message, query.from_user.id, order_text,
+        parse_mode=None if order_copy else ParseMode.HTML, reply_markup=keyboard,
     )
 
 
@@ -2322,6 +2414,7 @@ def admin_persistent_keyboard() -> ReplyKeyboardMarkup:
             [KeyboardButton("👥 PANEL MEMBER & KEUANGAN")],
             [KeyboardButton("⚙️ PANEL PROVIDER & PROMO")],
             [KeyboardButton("📋 PANEL ORDER & PEMBAYARAN")],
+            [KeyboardButton("🤖 AI DESIGN MENU & TEKS")],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -2337,6 +2430,7 @@ def admin_main_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("⚙️ PROVIDER & PROMO", callback_data="admin:group_provider")],
         [InlineKeyboardButton("📋 ORDER & PEMBAYARAN", callback_data="admin:group_order")],
         [InlineKeyboardButton("📢 BUAT PEMBERITAHUAN GRUP", callback_data="admin:notice")],
+        [InlineKeyboardButton("🤖 AI DESIGN MENU & TEKS", callback_data="admin:ai_design")],
     ])
 
 
@@ -2885,21 +2979,26 @@ async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
     if user.id in ADMIN_IDS:
         # Keyboard permanen selalu berada di bawah kolom chat admin.
-        await message.reply_text(
+        admin_copy = get_setting("ai_copy_admin_welcome", "").strip()
+        admin_text = admin_copy or (
             "⚙️ <b>MENU UTAMA ADMIN — BIOMETRIK DSE</b>\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "Menu admin tersedia di bagian bawah kolom chat. Pilih panel yang ingin dibuka:",
-            parse_mode=ParseMode.HTML,
+            "Menu admin tersedia di bagian bawah kolom chat. Pilih panel yang ingin dibuka:"
+        )
+        await message.reply_text(
+            admin_text,
+            parse_mode=None if admin_copy else ParseMode.HTML,
             reply_markup=admin_persistent_keyboard(),
         )
         return
-    await message.reply_text(
+    member_copy = get_setting("ai_copy_member_welcome", "").strip()
+    member_text = member_copy or (
         "🤖 <b>BIOMETRIK DSE</b>\n\n"
         "Untuk memesan, pilih provider melalui <b>PANEL ORDER</b> di grup BIOMETRIK DSE.\n"
         "Setelah memilih NORMAL/VIP dan provider, chat ini akan langsung meminta LIST Anda.\n\n"
-        "🔐 Jangan kirim nomor telepon atau LIST di grup. Jangan bagikan PIN, kata sandi, atau OTP.",
-        parse_mode=ParseMode.HTML,
+        "🔐 Jangan kirim nomor telepon atau LIST di grup. Jangan bagikan PIN, kata sandi, atau OTP."
     )
+    await message.reply_text(member_text, parse_mode=None if member_copy else ParseMode.HTML)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3135,6 +3234,7 @@ async def admin_reply_keyboard_handler(update: Update, context: ContextTypes.DEF
         "👥 PANEL MEMBER & KEUANGAN": "group_member",
         "⚙️ PANEL PROVIDER & PROMO": "group_provider",
         "📋 PANEL ORDER & PEMBAYARAN": "group_order",
+        "🤖 AI DESIGN MENU & TEKS": "ai_design",
     }
     action = actions.get((message.text or "").strip())
     if not action:
@@ -3635,7 +3735,95 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
     await q.answer()
     action = q.data.split(":", 1)[1]
-    if action == "notice":
+    if action == "ai_design":
+        rows = []
+        for slot, item in AI_COPY_SLOTS.items():
+            rows.append([
+                InlineKeyboardButton(f"✨ {item['label']}", callback_data=f"admin:ai_design_slot_{slot}"),
+                InlineKeyboardButton("♻️ RESET", callback_data=f"admin:ai_design_reset_{slot}"),
+            ])
+        rows.append([InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")])
+        await q.message.edit_text(
+            "🤖 AI DESIGN MENU & TEKS\n━━━━━━━━━━━━━━━━━━\n"
+            "AI hanya menyusun ulang tulisan pada area pilihan. Tombol, transaksi, saldo, order, "
+            "verifikasi pembayaran, database, dan aturan bot tidak dapat diubah dari fitur ini.\n\n"
+            "Alur: pilih area → tulis arahan gaya → tinjau hasil → tekan SIMPAN. "
+            "Tidak ada perubahan sebelum admin menyetujuinya.\n\n"
+            f"Model AI: {html.escape(OPENAI_MODEL)}\n"
+            f"Status API: {'✅ API KEY TERPASANG' if OPENAI_API_KEY else '⚠️ API KEY BELUM DIPASANG'}",
+            reply_markup=InlineKeyboardMarkup(rows),
+        )
+    elif action.startswith("ai_design_slot_"):
+        slot = action.removeprefix("ai_design_slot_")
+        if slot not in AI_COPY_SLOTS:
+            await q.message.reply_text("Area teks tidak dikenal.")
+            return
+        context.user_data["ai_design_slot"] = slot
+        context.user_data["awaiting_ai_design_prompt"] = True
+        await q.message.reply_text(
+            f"✨ AI DESIGN — {AI_COPY_SLOTS[slot]['label']}\n━━━━━━━━━━━━━━━━━━\n"
+            f"Teks yang berlaku saat ini:\n\n{get_ai_copy_text(slot)}\n\n"
+            "Kirim arahan gaya, misalnya: “buat lebih premium, rapi, mudah dibaca di layar HP, emoji secukupnya”.\n"
+            "AI hanya membuat draf teks. Admin harus menekan SIMPAN setelah melihat pratinjau.\n\n"
+            "Batas arahan 800 karakter. Ketik /batal untuk membatalkan."
+        )
+    elif action == "ai_design_save":
+        draft = context.user_data.get("ai_design_draft")
+        if not isinstance(draft, dict) or draft.get("slot") not in AI_COPY_SLOTS:
+            await q.message.reply_text("Draf AI tidak ditemukan. Silakan buat draf baru.")
+            return
+        slot = draft["slot"]
+        approved_text = str(draft.get("text") or "").strip()
+        if not approved_text or len(approved_text) > 900:
+            await q.message.reply_text("Draf tidak valid atau terlalu panjang. Silakan buat ulang.")
+            return
+        set_setting(f"ai_copy_{slot}", approved_text)
+        log_admin_activity(q.from_user.id, "AI_UI_COPY_SAVED", None, f"slot={slot}; chars={len(approved_text)}")
+        for key in ("ai_design_draft", "ai_design_slot", "awaiting_ai_design_prompt"):
+            context.user_data.pop(key, None)
+        await q.message.edit_text(
+            f"✅ TEKS BERHASIL DISIMPAN\nArea: {AI_COPY_SLOTS[slot]['label']}\n"
+            "Perubahan hanya berlaku pada teks tampilan area tersebut. Muat ulang menu untuk melihatnya.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🤖 KEMBALI KE AI DESIGN", callback_data="admin:ai_design")],
+                [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+            ]),
+        )
+    elif action == "ai_design_retry":
+        draft = context.user_data.get("ai_design_draft") or {}
+        slot = draft.get("slot") or context.user_data.get("ai_design_slot")
+        if slot not in AI_COPY_SLOTS:
+            await q.message.reply_text("Pilih area teks terlebih dahulu.")
+            return
+        context.user_data["ai_design_slot"] = slot
+        context.user_data["awaiting_ai_design_prompt"] = True
+        await q.message.reply_text(f"Kirim arahan baru untuk {AI_COPY_SLOTS[slot]['label']}.\nKetik /batal untuk membatalkan.")
+    elif action == "ai_design_cancel":
+        for key in ("ai_design_draft", "ai_design_slot", "awaiting_ai_design_prompt"):
+            context.user_data.pop(key, None)
+        await q.message.edit_text(
+            "❌ Draf AI dibatalkan. Tidak ada teks yang diubah.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🤖 KEMBALI KE AI DESIGN", callback_data="admin:ai_design")],
+                [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+            ]),
+        )
+    elif action.startswith("ai_design_reset_"):
+        slot = action.removeprefix("ai_design_reset_")
+        if slot not in AI_COPY_SLOTS:
+            await q.message.reply_text("Area teks tidak dikenal.")
+            return
+        set_setting(f"ai_copy_{slot}", "")
+        log_admin_activity(q.from_user.id, "AI_UI_COPY_RESET", None, f"slot={slot}")
+        await q.message.edit_text(
+            f"♻️ Teks {AI_COPY_SLOTS[slot]['label']} dikembalikan ke teks bawaan. "
+            "Tidak ada data transaksi atau saldo yang disentuh.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🤖 KEMBALI KE AI DESIGN", callback_data="admin:ai_design")],
+                [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+            ]),
+        )
+    elif action == "notice":
         context.user_data.pop("admin_group_notice_draft", None)
         context.user_data["admin_group_notice_waiting"] = True
         await q.message.reply_text(
@@ -5546,7 +5734,61 @@ async def receive_admin_member_search(update: Update, context: ContextTypes.DEFA
     return True
 
 
+async def receive_ai_design_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Handle an admin-only AI copy prompt before the ordinary text/order handlers."""
+    if not context.user_data.get("awaiting_ai_design_prompt"):
+        return False
+    message, user, chat = update.effective_message, update.effective_user, update.effective_chat
+    if not message or not user or not chat or user.id not in ADMIN_IDS or chat.type != "private":
+        return False
+    instruction = (message.text or "").strip()
+    if not instruction or instruction.startswith("/"):
+        await message.reply_text("Kirim arahan teks biasa, atau gunakan /batal untuk membatalkan.")
+        return True
+    if len(instruction) > 800:
+        await message.reply_text("Arahan maksimal 800 karakter. Ringkas arahan lalu kirim ulang.")
+        return True
+    slot = context.user_data.get("ai_design_slot")
+    if slot not in AI_COPY_SLOTS:
+        context.user_data.pop("awaiting_ai_design_prompt", None)
+        await message.reply_text("Area teks tidak ditemukan. Buka ulang menu AI DESIGN.")
+        return True
+    if not OPENAI_API_KEY:
+        context.user_data.pop("awaiting_ai_design_prompt", None)
+        await message.reply_text(
+            "⚠️ AI BELUM TERHUBUNG\nFitur ini memerlukan OPENAI_API_KEY pada Environment Variables Railway. "
+            "Jangan kirim API key ke chat bot. Tambahkan key melalui pengaturan Variables Railway, "
+            "lalu lakukan redeploy. Setelah itu buka kembali AI DESIGN."
+        )
+        return True
+    context.user_data["awaiting_ai_design_prompt"] = False
+    status = await message.reply_text("🤖 AI sedang menyusun draf teks…")
+    try:
+        generated = await generate_ai_copy(slot, instruction)
+    except Exception as exc:
+        logger.exception("AI menu text generation failed for admin %s.", user.id)
+        await status.edit_text(f"❌ AI belum berhasil membuat draf. {str(exc)}\nCoba lagi dengan arahan lebih sederhana atau ketik /batal.")
+        context.user_data["awaiting_ai_design_prompt"] = True
+        return True
+    context.user_data["ai_design_draft"] = {"slot": slot, "text": generated}
+    preview = (
+        f"🧾 PRATINJAU TEKS AI — {AI_COPY_SLOTS[slot]['label']}\n━━━━━━━━━━━━━━━━━━\n"
+        f"{generated}\n\nPeriksa kembali ejaan dan isi. Teks belum diterapkan sampai Anda menekan SIMPAN."
+    )
+    await status.edit_text(
+        preview,
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("✅ SIMPAN & TERAPKAN", callback_data="admin:ai_design_save")],
+            [InlineKeyboardButton("🔄 BUAT ULANG", callback_data="admin:ai_design_retry")],
+            [InlineKeyboardButton("❌ BATALKAN", callback_data="admin:ai_design_cancel")],
+        ]),
+    )
+    return True
+
+
 async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if await receive_ai_design_prompt(update, context):
+        return
     if await receive_admin_group_notice(update, context):
         return
     if await receive_admin_member_search(update, context):
@@ -7592,7 +7834,7 @@ async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if update.effective_user.id not in ADMIN_IDS:
             await clear_member_notification(context, update.effective_user.id)
     collecting_mid = context.user_data.get("stage8_collect_member")
-    for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "awaiting_special_promo_text", "awaiting_special_promo_photo", "special_promo_input_mode", "provider_promo_draft", "active_provider_promo_id", "active_provider_promo_price", "active_provider_promo_min_qty", "reject_order_member", "reject_prompt_message_id", "emergency_pending", "provider_status_pending", "admin_wallet_adjust_step", "admin_wallet_adjust_draft", "member_reward_draft"):
+    for key in ("selected_providers", "vip_requested", "awaiting_number_list", "submitted_number_list", "awaiting_payment", "awaiting_transfer_proof", "stage6_amount_for", "stage8_collect_member", "stage8_input_section", "stage8_success", "stage8_failed", "stage8_draft", "awaiting_standalone_topup_amount", "standalone_topup_requested", "payment_kind", "price_edit_target", "awaiting_special_promo_text", "awaiting_special_promo_photo", "special_promo_input_mode", "provider_promo_draft", "active_provider_promo_id", "active_provider_promo_price", "active_provider_promo_min_qty", "reject_order_member", "reject_prompt_message_id", "emergency_pending", "provider_status_pending", "admin_wallet_adjust_step", "admin_wallet_adjust_draft", "member_reward_draft", "ai_design_slot", "awaiting_ai_design_prompt", "ai_design_draft"):
         context.user_data.pop(key, None)
     if collecting_mid is not None:
         PENDING_STAGE8_COLLECTING.discard(int(collecting_mid))
@@ -8067,7 +8309,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(stage8_member_paydue_callback, pattern=r"^stage8:paydue:\d+$"))
     # Hapus kartu notifikasi admin setelah tombol aksi dipakai; panel navigasi tetap.
     app.add_handler(CallbackQueryHandler(remove_clicked_admin_notification, pattern=r"^(stage5:|stage6:(amount|approve|reject):|stage8:(send|cancel|inputall|allok|allfail|preview|copy|history|resend):)"), group=1)
-    app.add_handler(MessageHandler(filters.Regex(r"^(👥 PANEL MEMBER & KEUANGAN|⚙️ PANEL PROVIDER & PROMO|📋 PANEL ORDER & PEMBAYARAN)$"), admin_reply_keyboard_handler))
+    app.add_handler(MessageHandler(filters.Regex(r"^(👥 PANEL MEMBER & KEUANGAN|⚙️ PANEL PROVIDER & PROMO|📋 PANEL ORDER & PEMBAYARAN|🤖 AI DESIGN MENU & TEKS)$"), admin_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.Regex(r"^(🟦 PANEL MENU|🟨 PANEL ORDER)$"), member_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
     app.add_handler(MessageHandler(filters.Document.ALL, receive_number_list))
