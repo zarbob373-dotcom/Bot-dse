@@ -2415,6 +2415,7 @@ def admin_persistent_keyboard() -> ReplyKeyboardMarkup:
             [KeyboardButton("⚙️ PANEL PROVIDER & PROMO")],
             [KeyboardButton("📋 PANEL ORDER & PEMBAYARAN")],
             [KeyboardButton("🤖 AI DESIGN MENU & TEKS")],
+            [KeyboardButton("🛠️ AI PERBAIKAN BOT")],
         ],
         resize_keyboard=True,
         one_time_keyboard=False,
@@ -2431,6 +2432,7 @@ def admin_main_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("📋 ORDER & PEMBAYARAN", callback_data="admin:group_order")],
         [InlineKeyboardButton("📢 BUAT PEMBERITAHUAN GRUP", callback_data="admin:notice")],
         [InlineKeyboardButton("🤖 AI DESIGN MENU & TEKS", callback_data="admin:ai_design")],
+        [InlineKeyboardButton("🛠️ AI PERBAIKAN BOT", callback_data="admin:repair")],
     ])
 
 
@@ -3235,6 +3237,7 @@ async def admin_reply_keyboard_handler(update: Update, context: ContextTypes.DEF
         "⚙️ PANEL PROVIDER & PROMO": "group_provider",
         "📋 PANEL ORDER & PEMBAYARAN": "group_order",
         "🤖 AI DESIGN MENU & TEKS": "ai_design",
+        "🛠️ AI PERBAIKAN BOT": "repair",
     }
     action = actions.get((message.text or "").strip())
     if not action:
@@ -3723,6 +3726,114 @@ async def receive_admin_group_notice(update: Update, context: ContextTypes.DEFAU
     return True
 
 
+async def ai_repair_audit_text() -> str:
+    """Read-only runtime audit. Never writes to the production database."""
+    import sqlite3, shutil
+    checks = []
+    try:
+        with db_connect(timeout=5) as conn:
+            result = conn.execute("PRAGMA quick_check").fetchone()
+            checks.append(("SQLite quick_check", str(result[0]) if result else "tidak ada hasil", bool(result and str(result[0]).lower() == "ok")))
+            tables = {str(row[0]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            for table in ("member_balances", "stage8_recap", "dse_settings", "pending_workflows", "wallet_transactions"):
+                checks.append((f"Tabel {table}", "tersedia" if table in tables else "TIDAK DITEMUKAN", table in tables))
+    except Exception as exc:
+        checks.append(("Koneksi database", f"GAGAL: {type(exc).__name__}: {str(exc)[:180]}", False))
+    checks.append(("BOT_TOKEN", "terpasang" if BOT_TOKEN else "belum dipasang", bool(BOT_TOKEN)))
+    checks.append(("OPENAI_API_KEY", "terpasang" if OPENAI_API_KEY else "belum dipasang", bool(OPENAI_API_KEY)))
+    try:
+        usage = shutil.disk_usage(str(DB_DIR))
+        free_mb = usage.free // (1024 * 1024)
+        checks.append(("Ruang disk volume", f"{free_mb} MB tersedia", free_mb >= 50))
+    except Exception as exc:
+        checks.append(("Ruang disk volume", f"tidak dapat dibaca ({type(exc).__name__})", False))
+    lines = ["🛠️ <b>AUDIT INTERNAL BIOMETRIK DSE</b>", "━━━━━━━━━━━━━━━━━━"]
+    for name, detail, ok in checks:
+        lines.append(f"{'✅' if ok else '⚠️'} {html.escape(name)}: <b>{html.escape(detail)}</b>")
+    failed = sum(1 for _, _, ok in checks if not ok)
+    lines += ["━━━━━━━━━━━━━━━━━━", f"Temuan yang perlu diperiksa: <b>{failed}</b>",
+              "Audit ini hanya membaca status runtime dan database; tidak mengubah saldo, order, atau data member."]
+    return "\n".join(lines)
+
+
+async def generate_ai_repair_diagnosis(problem: str) -> str:
+    """Ask AI for a diagnosis only; no code execution, file writes, or production actions."""
+    if not OPENAI_API_KEY:
+        raise RuntimeError("OPENAI_API_KEY belum dipasang pada Environment Variables Railway.")
+    import urllib.request, urllib.error
+    audit = await ai_repair_audit_text()
+    payload = {
+        "model": OPENAI_MODEL,
+        "store": False,
+        "max_output_tokens": 650,
+        "instructions": (
+            "Anda adalah asisten diagnosis teknis bot Telegram BIOMETRIK DSE. Berikan diagnosis dalam bahasa Indonesia, "
+            "jelaskan kemungkinan penyebab, langkah pemeriksaan aman, dan tes yang disarankan. Jangan mengaku telah memperbaiki. "
+            "Anda tidak memiliki akses ke server, GitHub, file, shell, database, Telegram, atau Railway. "
+            "Jangan meminta token, password, API key, nomor telepon, LIST member, atau data pribadi. "
+            "Jangan menyarankan menghapus/menginisialisasi database, mengubah saldo/order, atau mengubah aturan transaksi. "
+            "Jika bukti tidak cukup, nyatakan perlu log tambahan. Format ringkas dengan judul dan daftar langkah."
+        ),
+        "input": f"Keluhan admin:\n{problem[:1800]}\n\nAudit runtime (hasil baca-saja):\n{audit}",
+    }
+    request = urllib.request.Request(
+        "https://api.openai.com/v1/responses",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    def _send():
+        try:
+            with urllib.request.urlopen(request, timeout=35) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"OpenAI API menolak permintaan (HTTP {exc.code}). Periksa API key dan tagihan API.") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError("Tidak dapat terhubung ke layanan AI.") from exc
+    data = await asyncio.to_thread(_send)
+    result = str(data.get("output_text") or "").strip()
+    if not result:
+        for item in data.get("output", []):
+            if isinstance(item, dict) and item.get("type") == "message":
+                for part in item.get("content", []):
+                    if isinstance(part, dict) and part.get("type") == "output_text":
+                        result += str(part.get("text") or "")
+    result = result.strip()
+    if not result:
+        raise RuntimeError("AI tidak mengembalikan diagnosis. Silakan coba lagi.")
+    return result[:3500]
+
+
+async def receive_ai_repair_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    message = update.effective_message
+    user = update.effective_user
+    if not context.user_data.get("awaiting_ai_repair_prompt"):
+        return False
+    if not message or not user or user.id not in ADMIN_IDS or message.chat.type != "private":
+        return False
+    raw = (message.text or "").strip()
+    if raw.lower() in {"/batal", "batal", "cancel"}:
+        context.user_data.pop("awaiting_ai_repair_prompt", None)
+        await message.reply_text("❌ Permintaan diagnosis dibatalkan. Tidak ada perubahan pada bot.")
+        return True
+    if len(raw) < 5:
+        await message.reply_text("Jelaskan gejala minimal 5 karakter. Jangan kirim token, API key, password, atau data member.")
+        return True
+    context.user_data.pop("awaiting_ai_repair_prompt", None)
+    await message.reply_text("🔎 AI sedang memeriksa keluhan dan status runtime. Mohon tunggu…")
+    try:
+        diagnosis = await generate_ai_repair_diagnosis(raw)
+        log_admin_activity(user.id, "AI_REPAIR_DIAGNOSIS", None, f"chars={len(raw)}")
+        await message.reply_text("🧠 <b>HASIL DIAGNOSIS AI</b>\n━━━━━━━━━━━━━━━━━━\n" + html.escape(diagnosis),
+                                 parse_mode=ParseMode.HTML,
+                                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛠️ KEMBALI KE AI PERBAIKAN", callback_data="admin:repair")]]))
+    except Exception as exc:
+        logger.exception("AI repair diagnosis failed.")
+        await message.reply_text(f"❌ Diagnosis gagal: {html.escape(str(exc)[:300])}", parse_mode=ParseMode.HTML,
+                                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 KEMBALI", callback_data="admin:repair")]]))
+    return True
+
+
 async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     if not q or not q.data:
@@ -3735,7 +3846,34 @@ async def admin_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
     await q.answer()
     action = q.data.split(":", 1)[1]
-    if action == "ai_design":
+    if action == "repair":
+        context.user_data.pop("awaiting_ai_repair_prompt", None)
+        await q.message.edit_text(
+            "🛠️ <b>AI PERBAIKAN BOT BIOMETRIK DSE</b>\n━━━━━━━━━━━━━━━━━━\n"
+            "AI membantu memeriksa gejala, membaca hasil audit internal, dan memberi langkah diagnosis.\n\n"
+            "1. AUDIT BOT — pemeriksaan baca-saja database dan konfigurasi.\n"
+            "2. DIAGNOSIS AI — tulis tombol/menu/error yang bermasalah.\n\n"
+            "🔐 Batas keamanan: AI belum diberi akses mengubah kode, menjalankan perintah server, atau menyentuh transaksi. "
+            "Perubahan kode nantinya harus diuji terpisah dan disetujui admin sebelum rilis produksi.\n\n"
+            f"Status API AI: {'✅ TERPASANG' if OPENAI_API_KEY else '⚠️ BELUM TERPASANG'}",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔍 AUDIT BOT SEKARANG", callback_data="admin:repair_audit")],
+                [InlineKeyboardButton("🧠 LAPORKAN KERUSAKAN KE AI", callback_data="admin:repair_describe")],
+                [InlineKeyboardButton("🔙 PANEL ADMIN", callback_data="admin:home")],
+            ]),
+        )
+    elif action == "repair_audit":
+        await q.message.reply_text(await ai_repair_audit_text(), parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 KEMBALI", callback_data="admin:repair")]]))
+    elif action == "repair_describe":
+        context.user_data["awaiting_ai_repair_prompt"] = True
+        await q.message.reply_text(
+            "🧠 <b>JELASKAN KERUSAKAN BOT</b>\n━━━━━━━━━━━━━━━━━━\n"
+            "Contoh: tombol LANJUTKAN tidak merespons, bot berhenti setelah menerima LIST, atau muncul pesan error.\n\n"
+            "Jangan kirim token, API key, password, nomor telepon, LIST member, atau data pribadi.\n"
+            "Ketik /batal untuk membatalkan.", parse_mode=ParseMode.HTML)
+    elif action == "ai_design":
         rows = []
         for slot, item in AI_COPY_SLOTS.items():
             rows.append([
@@ -5787,6 +5925,8 @@ async def receive_ai_design_prompt(update: Update, context: ContextTypes.DEFAULT
 
 
 async def receive_number_list(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if await receive_ai_repair_prompt(update, context):
+        return
     if await receive_ai_design_prompt(update, context):
         return
     if await receive_admin_group_notice(update, context):
@@ -8309,7 +8449,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(stage8_member_paydue_callback, pattern=r"^stage8:paydue:\d+$"))
     # Hapus kartu notifikasi admin setelah tombol aksi dipakai; panel navigasi tetap.
     app.add_handler(CallbackQueryHandler(remove_clicked_admin_notification, pattern=r"^(stage5:|stage6:(amount|approve|reject):|stage8:(send|cancel|inputall|allok|allfail|preview|copy|history|resend):)"), group=1)
-    app.add_handler(MessageHandler(filters.Regex(r"^(👥 PANEL MEMBER & KEUANGAN|⚙️ PANEL PROVIDER & PROMO|📋 PANEL ORDER & PEMBAYARAN|🤖 AI DESIGN MENU & TEKS)$"), admin_reply_keyboard_handler))
+    app.add_handler(MessageHandler(filters.Regex(r"^(👥 PANEL MEMBER & KEUANGAN|⚙️ PANEL PROVIDER & PROMO|📋 PANEL ORDER & PEMBAYARAN|🤖 AI DESIGN MENU & TEKS|🛠️ AI PERBAIKAN BOT)$"), admin_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.Regex(r"^(🟦 PANEL MENU|🟨 PANEL ORDER)$"), member_reply_keyboard_handler))
     app.add_handler(MessageHandler(filters.PHOTO, receive_payment_proof))
     app.add_handler(MessageHandler(filters.Document.ALL, receive_number_list))
