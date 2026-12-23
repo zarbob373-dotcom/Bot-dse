@@ -17,17 +17,17 @@ from telegram.constants import ChatAction
 from telegram.ext import ContextTypes
 
 logger = logging.getLogger("biometrik_dse.group_ai")
-# Prefer the documented Meta variable; fall back to the pre-existing Railway variable name.
-_API_KEY = (os.getenv("MODEL_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip()
-_MODEL = (os.getenv("GROUP_AI_MODEL") or "muse-spark-1.3").strip()
+# Use the OpenAI Responses API with the existing Railway OpenAI key.
+_API_KEY = (os.getenv("OPENAI_API_KEY") or "").strip()
+_MODEL = (os.getenv("OPENAI_MODEL") or os.getenv("GROUP_AI_MODEL") or "gpt-6-luna").strip()
 _GROUP_ID = (os.getenv("PROMO_GROUP_ID") or os.getenv("ID_PROMO_GROUP") or os.getenv("ID_GROUP_PROMO") or "").strip()
 _BOT_USERNAME = (os.getenv("BOT_USERNAME") or "BioRegDSEBot").strip().lstrip("@").lower()
 
 # Safe startup diagnostic: report only presence and provider-format status, never the key.
 if not _API_KEY:
-    logger.warning("Meta Model API key check: missing")
+    logger.warning("OpenAI API key check: missing")
 else:
-    logger.info("Meta Model API key check: present=%s expected_meta_prefix=%s", True, _API_KEY.startswith("LLM_"))
+    logger.info("OpenAI API key check: present=%s ", True)
 _LAST_REPLY_BY_USER = {}
 _LAST_GROUP_REPLY = 0.0
 _LOCK = asyncio.Lock()
@@ -92,7 +92,7 @@ async def _ask_ai(question: str) -> str:
         "store": False,
     }
     request = urllib.request.Request(
-        "https://api.meta.ai/v1/responses",
+        "https://api.openai.com/v1/responses",
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={"Authorization": f"Bearer {_API_KEY}", "Content-Type": "application/json"},
         method="POST",
@@ -100,7 +100,7 @@ async def _ask_ai(question: str) -> str:
     def _send():
         try:
             with urllib.request.urlopen(request, timeout=25) as response:
-                logger.info("Meta Model API request succeeded: HTTP %s model=%s", response.status, _MODEL)
+                logger.info("OpenAI Responses API request succeeded: HTTP %s model=%s", response.status, _MODEL)
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             # Log the provider's safe error message (never request headers or credentials)
