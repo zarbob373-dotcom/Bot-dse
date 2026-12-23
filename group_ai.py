@@ -22,6 +22,12 @@ _API_KEY = (os.getenv("MODEL_API_KEY") or os.getenv("OPENAI_API_KEY") or "").str
 _MODEL = (os.getenv("GROUP_AI_MODEL") or "muse-spark-1.3").strip()
 _GROUP_ID = (os.getenv("PROMO_GROUP_ID") or os.getenv("ID_PROMO_GROUP") or os.getenv("ID_GROUP_PROMO") or "").strip()
 _BOT_USERNAME = (os.getenv("BOT_USERNAME") or "BioRegDSEBot").strip().lstrip("@").lower()
+
+# Safe startup diagnostic: report only presence and provider-format status, never the key.
+if not _API_KEY:
+    logger.warning("Meta Model API key check: missing")
+else:
+    logger.info("Meta Model API key check: present=%s expected_meta_prefix=%s", True, _API_KEY.startswith("LLM_"))
 _LAST_REPLY_BY_USER = {}
 _LAST_GROUP_REPLY = 0.0
 _LOCK = asyncio.Lock()
@@ -94,6 +100,7 @@ async def _ask_ai(question: str) -> str:
     def _send():
         try:
             with urllib.request.urlopen(request, timeout=25) as response:
+                logger.info("Meta Model API request succeeded: HTTP %s model=%s", response.status, _MODEL)
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             # Log the provider's safe error message (never request headers or credentials)
@@ -169,6 +176,7 @@ async def maybe_answer_group_question(update: Update, context: ContextTypes.DEFA
         answer = await _ask_ai(text)
         await message.reply_text("🤖 <b>AI ASISTEN BIOMETRIK DSE</b>\n━━━━━━━━━━━━━━━━━━\n" + html.escape(answer),
                                  parse_mode="HTML", disable_web_page_preview=True)
+        logger.info("Group AI answer delivered successfully to Telegram group.")
     except Exception as exc:
         logger.warning("Group AI reply failed: %s", type(exc).__name__)
         await message.reply_text(
