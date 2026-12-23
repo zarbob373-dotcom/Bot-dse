@@ -275,6 +275,79 @@ def init_db() -> None:
             )
 
 
+def audit_member_reward_integrity() -> None:
+    """Read-only aggregate audit of reward tiers, awards, recap progress and free balances."""
+    import sqlite3
+    try:
+        with db_connect() as conn:
+            tiers = conn.execute(
+                "SELECT tier_key,label,target_success,free_pcs,is_active,effective_after_recap_id "
+                "FROM member_reward_tiers ORDER BY target_success ASC,created_at ASC"
+            ).fetchall()
+            recap = conn.execute(
+                "SELECT COUNT(*),COALESCE(MAX(id),0),COALESCE(SUM(success_count),0),"
+                "COALESCE(SUM(failed_count),0) FROM stage8_recap"
+            ).fetchone()
+            wallets = conn.execute(
+                "SELECT COUNT(*),COALESCE(SUM(balance_pcs),0),"
+                "COALESCE(MAX(balance_pcs),0),"
+                "COALESCE(SUM(CASE WHEN balance_pcs<0 THEN 1 ELSE 0 END),0) "
+                "FROM member_free_registration_wallet"
+            ).fetchone()
+            award_count = int(conn.execute(
+                "SELECT COUNT(*) FROM member_reward_awards"
+            ).fetchone()[0] or 0)
+            orphan_awards = int(conn.execute(
+                "SELECT COUNT(*) FROM member_reward_awards a "
+                "LEFT JOIN member_reward_tiers t ON t.tier_key=a.tier_key "
+                "WHERE t.tier_key IS NULL"
+            ).fetchone()[0] or 0)
+            tier_audit = []
+            for key,label,target,free_pcs,is_active,baseline in tiers:
+                awarded = int(conn.execute(
+                    "SELECT COUNT(*) FROM member_reward_awards WHERE tier_key=?",
+                    (str(key),)
+                ).fetchone()[0] or 0)
+                eligible_unawarded = 0
+                if int(is_active):
+                    eligible_unawarded = int(conn.execute(
+                        "SELECT COUNT(*) FROM ("
+                        " SELECT r.member_id FROM stage8_recap r WHERE r.id>? "
+                        " GROUP BY r.member_id HAVING SUM(r.success_count)>=?"
+                        ") p LEFT JOIN member_reward_awards a "
+                        "ON a.member_id=p.member_id AND a.tier_key=? "
+                        "WHERE a.member_id IS NULL",
+                        (int(baseline or 0),int(target),str(key))
+                    ).fetchone()[0] or 0)
+                tier_audit.append({
+                    "key": str(key),
+                    "label": str(label),
+                    "active": bool(is_active),
+                    "target_success": int(target),
+                    "free_pcs": int(free_pcs),
+                    "baseline_recap_id": int(baseline or 0),
+                    "includes_preexisting_recaps": int(baseline or 0) == 0 and int(recap[1] or 0) > 0,
+                    "awarded_members": awarded,
+                    "eligible_not_yet_awarded": eligible_unawarded,
+                })
+        report = {
+            "recap_rows": int(recap[0] or 0),
+            "latest_recap_id": int(recap[1] or 0),
+            "total_success_pcs": int(recap[2] or 0),
+            "total_failed_pcs": int(recap[3] or 0),
+            "reward_award_rows": award_count,
+            "orphan_award_rows": orphan_awards,
+            "free_wallet_members": int(wallets[0] or 0),
+            "outstanding_free_pcs": int(wallets[1] or 0),
+            "largest_member_free_pcs": int(wallets[2] or 0),
+            "negative_free_wallets": int(wallets[3] or 0),
+            "tiers": tier_audit,
+        }
+        logger.info("READ_ONLY_REWARD_AUDIT %s", json.dumps(report,ensure_ascii=False,separators=(",",":")))
+    except Exception:
+        logger.exception("READ_ONLY_REWARD_AUDIT_FAILED")
+
+
 
 def log_admin_activity(admin_id: int, action: str, target_member_id: int | None = None, detail: str = "") -> None:
     """Catat aktivitas admin tanpa pernah menggagalkan aksi utama bot."""
@@ -8403,6 +8476,7 @@ def main() -> None:
         raise SystemExit("BOT_TOKEN belum diatur pada Environment Variables.")
 
     init_db()
+    audit_member_reward_integrity()
     restore_pending_workflows()
     app = (
         Application.builder()
