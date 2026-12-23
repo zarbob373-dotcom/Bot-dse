@@ -2,7 +2,8 @@
 import asyncio, json, logging, os, re, time, urllib.request
 
 logger = logging.getLogger("biometrik_dse.group_ai")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+MODEL_API_KEY = os.getenv("MODEL_API_KEY", "").strip()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip() or (MODEL_API_KEY if MODEL_API_KEY.startswith("AIza") else "")
 GEMINI_MODEL = (os.getenv("GEMINI_MODEL") or "gemini-3.8-flash").strip()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 OPENAI_MODEL = (os.getenv("OPENAI_MODEL") or "gpt-6-luna").strip()
@@ -11,6 +12,7 @@ PROMO_GROUP_ID = (os.getenv("PROMO_GROUP_ID") or os.getenv("ID_PROMO_GROUP") or 
 AI_ENABLED = os.getenv("GROUP_AI_ENABLED", "1").strip().lower() not in ("0", "false", "no")
 COOLDOWN = max(5, int(os.getenv("GROUP_AI_COOLDOWN", "20")))
 _last, _last_group_reply, _lock = {}, 0.0, asyncio.Lock()
+logger.info("Group AI config: enabled=%s provider=%s model=%s group_id_configured=%s", AI_ENABLED, "Gemini" if GEMINI_API_KEY else ("OpenAI" if OPENAI_API_KEY else "none"), GEMINI_MODEL if GEMINI_API_KEY else OPENAI_MODEL, bool(PROMO_GROUP_ID))
 
 SYSTEM = """Kamu CS grup Telegram BIOMETRIK DSE. Jawab bahasa Indonesia santai, singkat, jelas, maksimal 6 baris pendek.
 Fakta:
