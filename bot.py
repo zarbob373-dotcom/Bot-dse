@@ -120,6 +120,18 @@ def init_db() -> None:
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )""")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_free_registration_ledger_member ON member_free_registration_ledger(member_id,id)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS member_free_registration_lots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            member_id INTEGER NOT NULL,
+            grant_ref TEXT NOT NULL UNIQUE,
+            tier_key TEXT,
+            granted_pcs INTEGER NOT NULL CHECK(granted_pcs > 0),
+            remaining_pcs INTEGER NOT NULL CHECK(remaining_pcs >= 0),
+            granted_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','EXPIRED','DEPLETED'))
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_free_registration_lots_member_expiry ON member_free_registration_lots(member_id,status,expires_at,id)")
         conn.execute("""CREATE TRIGGER IF NOT EXISTS trg_free_registration_ledger_no_update
             BEFORE UPDATE ON member_free_registration_ledger
             BEGIN SELECT RAISE(ABORT,'Bonus ledger is immutable'); END""")
@@ -166,6 +178,31 @@ def init_db() -> None:
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS dse_settings (
             key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
+        # Legacy bonus balances have no reliable grant timestamp. Disable them once,
+        # preserve their history in the immutable ledger, and never carry them forward.
+        expiry_migration = conn.execute(
+            "SELECT value FROM dse_settings WHERE key='free_registration_24h_initialized'"
+        ).fetchone()
+        if not expiry_migration:
+            legacy_rows = conn.execute(
+                "SELECT member_id,balance_pcs FROM member_free_registration_wallet WHERE balance_pcs>0"
+            ).fetchall()
+            for legacy_member, legacy_balance in legacy_rows:
+                legacy_member, legacy_balance = int(legacy_member), int(legacy_balance)
+                conn.execute(
+                    "UPDATE member_free_registration_wallet SET balance_pcs=0 WHERE member_id=?",
+                    (legacy_member,)
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO member_free_registration_ledger"
+                    "(member_id,event_type,delta_pcs,balance_after,reference,note) VALUES(?,?,?,?,?,?)",
+                    (legacy_member,'ADMIN_ADJUSTMENT',-legacy_balance,0,
+                     f"legacy-bonus-disabled:{legacy_member}",
+                     "Saldo bonus lama dinonaktifkan saat kebijakan masa berlaku 24 jam diterapkan; tanggal pemberian historis tidak tersedia.")
+                )
+            conn.execute(
+                "INSERT OR REPLACE INTO dse_settings(key,value) VALUES('free_registration_24h_initialized','1')"
+            )
         conn.execute("""CREATE TABLE IF NOT EXISTS member_registry (
             user_id INTEGER PRIMARY KEY, first_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS member_directory (
@@ -1010,14 +1047,70 @@ def admin_reward_panel_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(buttons)
 
 
-def get_free_registration_balance(member_id: int) -> int:
-    import sqlite3
-    with db_connect() as conn:
-        row = conn.execute(
+def expire_free_registration_bonuses(conn, member_id: int | None = None) -> int:
+    """Expire 24-hour bonus lots atomically and append an immutable audit entry."""
+    now = dt_datetime.now(ZoneInfo("UTC")).isoformat(timespec="seconds")
+    sql = ("SELECT id,member_id,remaining_pcs FROM member_free_registration_lots "
+           "WHERE status='ACTIVE' AND remaining_pcs>0 AND expires_at<=?")
+    params = [now]
+    if member_id is not None:
+        sql += " AND member_id=?"
+        params.append(int(member_id))
+    rows = conn.execute(sql + " ORDER BY member_id,id", tuple(params)).fetchall()
+    expired_by_member = {}
+    for lot_id, uid, remaining in rows:
+        amount = int(remaining)
+        conn.execute(
+            "UPDATE member_free_registration_lots SET remaining_pcs=0,status='EXPIRED' WHERE id=? AND status='ACTIVE'",
+            (int(lot_id),)
+        )
+        if amount:
+            expired_by_member[int(uid)] = expired_by_member.get(int(uid), 0) + amount
+    for uid, amount in expired_by_member.items():
+        current = conn.execute(
             "SELECT balance_pcs FROM member_free_registration_wallet WHERE member_id=?",
-            (int(member_id),),
+            (uid,)
         ).fetchone()
-    return int(row[0]) if row else 0
+        before = int(current[0]) if current else 0
+        after = max(0, before - amount)
+        conn.execute(
+            "UPDATE member_free_registration_wallet SET balance_pcs=? WHERE member_id=?",
+            (after, uid)
+        )
+        conn.execute(
+            "INSERT INTO member_free_registration_ledger"
+            "(member_id,event_type,delta_pcs,balance_after,reference,note) VALUES(?,?,?,?,?,?)",
+            (uid,'ADMIN_ADJUSTMENT',-amount,after,
+             f"bonus-expired:{uid}:{now}",
+             f"Bonus kedaluwarsa otomatis setelah 24 jam; {amount} PCS.")
+        )
+    return sum(expired_by_member.values())
+
+
+def get_free_registration_balance(member_id: int) -> int:
+    with db_connect(timeout=30) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        expire_free_registration_bonuses(conn, int(member_id))
+        row = conn.execute(
+            "SELECT COALESCE(SUM(remaining_pcs),0) FROM member_free_registration_lots "
+            "WHERE member_id=? AND status='ACTIVE' AND expires_at>?",
+            (int(member_id), dt_datetime.now(ZoneInfo("UTC")).isoformat(timespec="seconds")),
+        ).fetchone()
+        conn.commit()
+    return int(row[0] or 0)
+
+
+async def cleanup_expired_free_registration_bonuses(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Periodic expiry sweep for all members; each expiry is auditable."""
+    try:
+        with db_connect(timeout=30) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            expired = expire_free_registration_bonuses(conn)
+            conn.commit()
+        if expired:
+            logger.info("BONUS 24 JAM EXPIRED: %s PCS dicatat di ledger.", expired)
+    except Exception:
+        logger.exception("Gagal menjalankan pembersihan bonus gratis kedaluwarsa.")
 
 
 def member_reward_progress(member_id: int) -> tuple[int, list[tuple[str, str, int, int]], list[str]]:
@@ -1044,7 +1137,7 @@ def member_reward_text(member_id: int) -> str:
         "🎁 <b>HADIAH GRATIS REGISTRASI DSE</b>",
         "━━━━━━━━━━━━━━━━━━",
         f"📊 Total registrasi sukses sepanjang waktu: <b>{total} PCS</b>",
-        f"🎟️ Sisa bonus gratis tersedia: <b>{total_free} PCS</b>",
+        f"🎟️ Bonus aktif (masa berlaku 24 jam): <b>{total_free} PCS</b>",
         "",
         "🎁 <b>PROGRES HADIAH AKTIF</b>",
     ]
@@ -1072,7 +1165,7 @@ def member_reward_text(member_id: int) -> str:
         lines.append("\n🎉 Semua tingkatan hadiah aktif sudah dicapai atau diterima!")
     else:
         lines.append("\n⏸ Saat ini tidak ada tingkatan hadiah aktif.")
-    lines.append("\n🤖 Bonus otomatis mengurangi tagihan order berikutnya. PCS gagal tidak dihitung dan tidak memakai bonus.")
+    lines.append("\n⏳ Setiap bonus berlaku 24 jam sejak diberikan dan kedaluwarsa otomatis. Bonus lama tidak digabung. PCS gagal tidak memakai bonus.")
     return "\n".join(lines)
 
 
@@ -1096,6 +1189,15 @@ async def process_member_reward_milestones(bot, member_id: int) -> None:
                     ).fetchone()
                     before_bonus = int(before_row[0]) if before_row else 0
                     after_bonus = before_bonus + int(free_pcs)
+                    granted_at = dt_datetime.now(ZoneInfo("UTC"))
+                    expires_at = (granted_at + __import__("datetime").timedelta(hours=24)).isoformat(timespec="seconds")
+                    grant_ref = f"reward:{int(member_id)}:{key}"
+                    conn.execute(
+                        "INSERT OR IGNORE INTO member_free_registration_lots"
+                        "(member_id,grant_ref,tier_key,granted_pcs,remaining_pcs,granted_at,expires_at,status) "
+                        "VALUES(?,?,?,?,?,?,?,'ACTIVE')",
+                        (int(member_id),grant_ref,str(key),int(free_pcs),int(free_pcs),granted_at.isoformat(timespec="seconds"),expires_at)
+                    )
                     conn.execute(
                         "INSERT INTO member_free_registration_wallet(member_id,balance_pcs) VALUES(?,?) "
                         "ON CONFLICT(member_id) DO UPDATE SET balance_pcs=balance_pcs+excluded.balance_pcs",
@@ -1163,11 +1265,13 @@ def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple
             return (int(row[0]) if row else 0), False
         row = conn.execute("SELECT balance FROM member_balances WHERE user_id=?", (user_id,)).fetchone()
         balance = int(row[0]) if row else 0
+        expire_free_registration_bonuses(conn, int(user_id))
         free_row = conn.execute(
-            "SELECT balance_pcs FROM member_free_registration_wallet WHERE member_id=?",
-            (int(user_id),),
+            "SELECT COALESCE(SUM(remaining_pcs),0) FROM member_free_registration_lots "
+            "WHERE member_id=? AND status='ACTIVE' AND expires_at>?",
+            (int(user_id), dt_datetime.now(ZoneInfo("UTC")).isoformat(timespec="seconds")),
         ).fetchone()
-        free_balance = int(free_row[0]) if free_row else 0
+        free_balance = int(free_row[0] or 0) if free_row else 0
         if wallet_amount > balance:
             conn.rollback()
             raise ValueError("Saldo tidak mencukupi untuk debit")
@@ -1177,17 +1281,37 @@ def finalize_order_once(ref: str, user_id: int, wallet_amount: int, recap: tuple
         if wallet_amount:
             conn.execute("UPDATE member_balances SET balance=balance-? WHERE user_id=?", (wallet_amount, user_id))
         if free_pcs_used:
+            remaining_to_debit = int(free_pcs_used)
+            lots = conn.execute(
+                "SELECT id,remaining_pcs FROM member_free_registration_lots "
+                "WHERE member_id=? AND status='ACTIVE' AND remaining_pcs>0 AND expires_at>? "
+                "ORDER BY expires_at ASC,id ASC",
+                (int(user_id), dt_datetime.now(ZoneInfo("UTC")).isoformat(timespec="seconds")),
+            ).fetchall()
+            for lot_id, lot_remaining in lots:
+                if remaining_to_debit <= 0:
+                    break
+                take = min(remaining_to_debit, int(lot_remaining))
+                new_lot_balance = int(lot_remaining) - take
+                conn.execute(
+                    "UPDATE member_free_registration_lots SET remaining_pcs=?,status=? WHERE id=?",
+                    (new_lot_balance, 'DEPLETED' if new_lot_balance == 0 else 'ACTIVE', int(lot_id)),
+                )
+                remaining_to_debit -= take
+            if remaining_to_debit:
+                conn.rollback()
+                raise ValueError("Bonus aktif berubah atau kedaluwarsa; silakan proses ulang order.")
             bonus_after = free_balance - int(free_pcs_used)
             conn.execute(
-                "UPDATE member_free_registration_wallet SET balance_pcs=balance_pcs-? WHERE member_id=?",
-                (int(free_pcs_used), int(user_id)),
+                "UPDATE member_free_registration_wallet SET balance_pcs=? WHERE member_id=?",
+                (bonus_after, int(user_id)),
             )
             conn.execute(
                 "INSERT INTO member_free_registration_ledger"
                 "(member_id,event_type,delta_pcs,balance_after,reference,note) VALUES(?,?,?,?,?,?)",
                 (int(user_id),'ORDER_DEBIT',-int(free_pcs_used),bonus_after,
                  f"order:{ref}",
-                 f"Bonus dipakai pada order {ref}; pemakaian {int(free_pcs_used)} PCS.")
+                 f"Bonus aktif dipakai FIFO berdasarkan kedaluwarsa pada order {ref}; {int(free_pcs_used)} PCS.")
             )
         after = balance - int(wallet_amount)
         conn.execute("INSERT INTO wallet_debit_ledger(ref,user_id,amount) VALUES(?,?,?)", (ref,user_id,wallet_amount))
@@ -8425,6 +8549,12 @@ async def post_init(app: Application) -> None:
             interval=10,
             first=10,
             name="cleanup_expired_group_provider_promo_10s",
+        )
+        app.job_queue.run_repeating(
+            cleanup_expired_free_registration_bonuses,
+            interval=60,
+            first=5,
+            name="cleanup_expired_free_registration_bonuses_60s",
         )
         logger.info("Promo dasar tetap aktif tiap 2 jam; poster promo khusus admin dan GIF bergantian setiap 1 menit selama promo provider aktif.")
         # Pastikan panel utama grup selalu tersedia setelah bot mulai.
